@@ -65,6 +65,11 @@ export function reportClientApply (ctx, slots) {
       hasSidebarRightTabs: !!safeGet(ctx, 'sidebarRightTabs'),
       hasSessions: !!safeGet(ctx, 'sessions')
     })
+    // 页面端每次（热）加载都探测一次卡片接口：不必等用户打开看板，就能从 dev.log 确认真实宿主里路由是否可用
+    request('/cards').then(
+      data => hello({ event: 'probe.cards', ok: true, count: Array.isArray(data?.list) ? data.list.length : null }),
+      err => hello({ event: 'probe.cards', ok: false, status: err?.status ?? null, code: err?.code ?? null, message: String(err?.message ?? err).slice(0, 200) })
+    )
   } catch {}
 }
 

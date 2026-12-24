@@ -126,7 +126,7 @@ test('routes：有卡片服务时多注册一条前缀路由，没有时只有�
   assert.deepEqual([...ctx.routes.keys()].sort(), [
     `exact ${API_BASE}/dev/client-hello`,
     `exact ${API_BASE}/health`,
-    `prefix ${API_BASE}/`
+    `prefix ${API_BASE}`
   ])
   for (const route of ctx.routes.values()) assert.equal(route.auth, 'required')
   dispose()
@@ -351,7 +351,7 @@ test('host 入口：装配存储与路由，卸载时落盘，重新加载能读
 
     let ctx = fakeCtx()
     host.apply(ctx, {})
-    const api = ctx.routes.get(`prefix ${API_BASE}/`)
+    const api = ctx.routes.get(`prefix ${API_BASE}`)
     assert.equal(typeof api?.handler, 'function', '入口应注册卡片接口的前缀路由')
     let res = fakeRes()
     await api.handler(fakeReq('POST', `${API_BASE}/cards`, sample({ title: '要落盘的卡片' })), res)
@@ -380,7 +380,7 @@ test('host 入口：装配存储与路由，卸载时落盘，重新加载能读
     ctx = fakeCtx()
     assert.doesNotThrow(() => host.apply(ctx, {}))
     res = fakeRes()
-    await ctx.routes.get(`prefix ${API_BASE}/`).handler(fakeReq('GET', `${API_BASE}/cards`), res)
+    await ctx.routes.get(`prefix ${API_BASE}`).handler(fakeReq('GET', `${API_BASE}/cards`), res)
     assert.deepEqual(res.json().data.list, [])
     const backups = fs.readdirSync(paths.dataDir).filter(name => name.startsWith('cards.json.corrupt-'))
     assert.equal(backups.length, 1)
