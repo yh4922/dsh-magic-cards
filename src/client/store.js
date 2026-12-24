@@ -23,8 +23,10 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 /**
  * 把宿主返回的运行时信息整理成固定形状
  * @param {unknown} runtime
- * @returns {{ data: object, status: object, history: object, pendingAuth: any[], secrets: Record<string, boolean> }}
- * secrets 记录各个密钥参数是否已经设置（只有是否，没有值）；宿主没给时是空对象，即都按未设置
+ * @returns {{ data: object, status: object, history: object, pendingAuth: any[], authorized: any[] | null, secrets: Record<string, boolean>, rules: Record<string, { lastFiredAt?: number | null, matched?: boolean }> }}
+ * secrets 记录各个密钥参数是否已经设置（只有是否，没有值）；宿主没给时是空对象，即都按未设置。
+ * authorized 是宿主列出的已授权项，没给时为 null（页面改用规格里的敏感内容减去待授权的来推算）。
+ * rules 是各条告警规则的状态（上次触发时间、当前是否满足）
  */
 export function normalizeRuntime (runtime) {
   const source = isObject(runtime) ? runtime : {}
@@ -33,7 +35,9 @@ export function normalizeRuntime (runtime) {
     status: isObject(source.status) ? source.status : {},
     history: isObject(source.history) ? source.history : {},
     pendingAuth: Array.isArray(source.pendingAuth) ? source.pendingAuth : [],
-    secrets: isObject(source.secrets) ? source.secrets : {}
+    authorized: Array.isArray(source.authorized) ? source.authorized : null,
+    secrets: isObject(source.secrets) ? source.secrets : {},
+    rules: isObject(source.rules) ? source.rules : {}
   }
 }
 
@@ -421,7 +425,21 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     const next = normalizeRuntime(runtime)
     // 刷新接口返回的运行时信息不一定带「密钥是否已设置」，没带就沿用已知的，不能因为点了一次刷新就显示成未设置
     if (!isObject(runtime?.secrets)) next.secrets = current.runtime.secrets
+    if (!isObject(runtime?.rules)) next.rules = current.runtime.rules
     return swapRuntime(id, { ...current, runtime: next })
+  }
+
+  /**
+   * 只改一个密钥参数「是否已设置」的标记（宿主的密钥接口没有带回运行时信息时用）。仓库里从来不放密钥的值
+   * @param {string} id
+   * @param {string} key 参数键
+   * @param {boolean} isSet
+   * @returns {boolean} 卡片是否存在
+   */
+  function setSecretFlag (id, key, isSet) {
+    const current = index.get(id)
+    if (!current || typeof key !== 'string' || key === '') return false
+    return swapRuntime(id, { ...current, runtime: { ...current.runtime, secrets: { ...current.runtime.secrets, [key]: isSet === true } } })
   }
 
   /**
@@ -552,6 +570,23 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     setState({ spotlight: null })
   }
 
+  /**
+   * 定位到一张卡片：必要时换筛选让它出现在看板上，再滚动到可见并短暂高亮（点通知时用）
+   * @param {string} id
+   * @returns {'shown' | 'hidden' | null} 卡片在「已隐藏」里时为 hidden；卡片不存在时为 null
+   */
+  function locateCard (id) {
+    const entry = index.get(id)
+    if (!entry) return null
+    const hidden = entry.card.hidden === true
+    let filter = state.filter
+    if (hidden) filter = FILTER_HIDDEN
+    // 当前筛选（已隐藏、或某个它没有的标签）下看不到它时回到「全部」
+    else if (filter.kind === 'hidden' || (filter.kind === 'tag' && !(Array.isArray(entry.card.tags) && entry.card.tags.includes(filter.tag)))) filter = FILTER_ALL
+    setState({ filter, spotlight: { id, seq: ++spotSeq } })
+    return hidden ? 'hidden' : 'shown'
+  }
+
   return {
     getState: () => state,
     subscribe (listener) {
@@ -592,6 +627,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     patchCard,
     removeEntry,
     setRuntime,
+    setSecretFlag,
     applyCardData,
     applyLayouts,
     markLayoutPending,
@@ -604,6 +640,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     dismissToast,
     setViewing,
     clearSpotlight,
+    locateCard,
     /** 看板此刻是否正显示着 */
     isViewing: () => viewingSince !== null
   }

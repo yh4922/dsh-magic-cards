@@ -12,14 +12,17 @@ const SEPARATOR_HEIGHT = 11
 const MENU_CHROME = 12
 
 /**
- * 一张卡片的菜单项。置顶 / 隐藏两项随卡片当前状态换文案
+ * 一张卡片的菜单项。置顶 / 隐藏两项随卡片当前状态换文案；有内容等着授权时最前面多一项「查看并授权（N）」
  * @param {any} card
- * @returns {Array<{ key: string, icon?: string, label?: string, danger?: boolean, separator?: boolean }>} label 是文案键
+ * @param {any} [runtime]
+ * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, separator?: boolean }>} label 是文案键，params 是文案里的占位值
  */
-export function menuItems (card) {
+export function menuItems (card, runtime) {
   const pinned = card?.pinned === true
   const hidden = card?.hidden === true
+  const pending = Array.isArray(runtime?.pendingAuth) ? runtime.pendingAuth.length : 0
   return [
+    ...(pending > 0 ? [{ key: 'auth', icon: 'lock', label: 'menuAuth', params: { n: pending } }, { key: 'sep0', separator: true }] : []),
     { key: 'refresh', icon: 'refresh', label: 'menuRefresh' },
     { key: 'ai', icon: 'spark', label: 'menuAi' },
     { key: 'settings', icon: 'gear', label: 'menuSettings' },

@@ -21,6 +21,7 @@ import {
   VIEW_DEBOUNCE_MS,
   WS_PATH
 } from '../src/client/live.js'
+import { createNotifyStore } from '../src/client/notify.js'
 import { createBoardStore, LOCK_KEY, mergeLoaded, normalizeEntry, visibleLayouts } from '../src/client/store.js'
 import { HISTORY_DEFAULT, HISTORY_MAX } from '../src/shared/limits.js'
 
@@ -166,15 +167,20 @@ test('applyCardData：按数据源合并数据与状态，历史按卡片声明�
 test('handleFrame：收到帧 → 状态变更', () => {
   const calls = []
   const store = { setLive: patch => calls.push(['live', patch]), applyCardData: frame => calls.push(['data', frame.id]) }
-  const env = { store, reload: () => calls.push(['reload']), now: () => 1000 }
+  const notify = { applyNew: (item, unread) => calls.push(['notify.new', item.id, unread]), applyState: unread => calls.push(['notify.state', unread]) }
+  const env = { store, notify, reload: () => calls.push(['reload']), now: () => 1000 }
   assert.equal(handleFrame({ type: 'hello', serverTime: 1500, clientId: 'c1' }, env), 'hello')
   assert.equal(handleFrame({ type: 'card.data', id: 'a', sourceId: 'main', data: 1 }, env), 'card.data')
   assert.equal(handleFrame({ type: 'card.data' }, env), 'card.data', '缺 id 的推送被忽略')
   assert.equal(handleFrame({ type: 'cards.changed', reason: 'update', ids: ['a'] }, env), 'cards.changed')
   assert.equal(handleFrame({ type: 'pong' }, env), 'pong')
-  assert.equal(handleFrame({ type: 'notify.new' }, env), null, '不认识的帧类型忽略')
+  assert.equal(handleFrame({ type: 'notify.new', item: { id: 'n1' }, unread: 3 }, env), 'notify.new')
+  assert.equal(handleFrame({ type: 'notify.state', unread: 0 }, env), 'notify.state')
+  assert.equal(handleFrame({ type: 'future.frame' }, env), null, '不认识的帧类型忽略')
   assert.equal(handleFrame(null, env), null)
-  assert.deepEqual(calls, [['live', { clientId: 'c1', clockOffset: 500 }], ['data', 'a'], ['reload']])
+  assert.deepEqual(calls, [['live', { clientId: 'c1', clockOffset: 500 }], ['data', 'a'], ['reload'], ['notify.new', 'n1', 3], ['notify.state', 0]])
+  // 没接通知仓库的连接（单独挂载看板的老用法）：通知帧认得但不处理，也不抛错
+  assert.equal(handleFrame({ type: 'notify.new', item: { id: 'n2' } }, { store, reload: () => {} }), 'notify.new')
   handleFrame({ type: 'hello' }, env)
   assert.deepEqual(calls.at(-1), ['live', { clientId: null, clockOffset: 0 }])
 })
@@ -476,5 +482,84 @@ test('实时客户端：运行环境没有 WebSocket 或构造失败时不抛错
   timers.advance(1000)
   assert.equal(attempts, 2, '构造失败同样按退避重试')
   blocked.stop()
+  assert.equal(timers.pending(), 0)
+})
+
+test('应用级连接：看板没显示时连着但不可见、不订阅卡片，只收通知；看板挂载后复用同一条连接切成可见', async () => {
+  const timers = fakeTimers()
+  const { sockets, FakeSocket } = fakeSockets()
+  let cardLoads = 0
+  let notifyLoads = 0
+  const store = createBoardStore({ initial: { status: 'ready', list: [entryOf('a')] }, api: { listCards: async () => { cardLoads++; return { list: [entryOf('a')] } }, createCard: async () => ({}) }, storage: null })
+  const notify = createNotifyStore({ api: { listNotifications: async () => { notifyLoads++; return { list: [], unread: 0 } }, markNotificationsRead: async () => ({ unread: 0 }) }, isPageVisible: () => true, watchVisibility: () => () => {} })
+  let pageVisible = true
+  let onVisibility = null
+  const live = createLiveClient({ store, notify, boardShown: false, url: 'ws://host/ws', WebSocketImpl: FakeSocket, timers, isPageVisible: () => pageVisible, watchVisibility: listener => { onVisibility = listener; return () => {} } })
+  const views = index => sockets[index].sent.filter(frame => frame.type === 'view')
+
+  live.start()
+  assert.equal(live.isRunning(), true)
+  assert.equal(live.isBoardShown(), false)
+  sockets[0].open()
+  assert.deepEqual(views(0), [{ type: 'view', visible: false, ids: [] }], '看板没显示：上报不可见，不带任何卡片')
+
+  // 看板卸载期间：通知照收，cards.changed 不触发拉列表
+  sockets[0].receive({ type: 'notify.new', item: { id: 'n1', at: '2026-12-24T10:00:00.000Z', title: '构建机连续 3 次检查失败', level: 'err', read: false }, unread: 1 })
+  assert.equal(notify.getUnread(), 1, '看板卸载后通知仓库仍在更新')
+  assert.equal(notify.getState().list[0].title, '构建机连续 3 次检查失败')
+  sockets[0].receive({ type: 'cards.changed', reason: 'update', ids: ['a'] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cardLoads, 0, '看板没显示时不拉卡片列表（它挂载时会自己拉）')
+  live.setIds(['a'])
+  timers.advance(VIEW_DEBOUNCE_MS)
+  assert.equal(views(0).length, 1, '看板没显示时视口变化不上报')
+
+  // 看板挂载：同一条连接，立刻切成可见
+  live.setBoardShown(true)
+  assert.equal(sockets.length, 1, '复用同一条连接')
+  assert.deepEqual(views(0).at(-1), { type: 'view', visible: true, ids: ['a'] }, '不等防抖，马上告诉宿主可以推数据了')
+  live.setBoardShown(true)
+  assert.equal(views(0).length, 2, '重复切换不重复上报')
+  sockets[0].receive({ type: 'cards.changed', reason: 'update', ids: ['a'] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cardLoads, 1, '看板显示着时 cards.changed 照常重新拉列表')
+
+  // 整个页面切到后台：连接保持，上报不可见
+  pageVisible = false
+  onVisibility()
+  timers.advance(VIEW_DEBOUNCE_MS)
+  assert.deepEqual(views(0).at(-1), { type: 'view', visible: false, ids: ['a'] })
+  assert.equal(sockets[0].closed, null, '页面在后台时不断开')
+  pageVisible = true
+  onVisibility()
+  timers.advance(VIEW_DEBOUNCE_MS)
+
+  // 看板卸载：连接留着，只切回不可见
+  live.setBoardShown(false)
+  assert.deepEqual(views(0).at(-1), { type: 'view', visible: false, ids: [] })
+  assert.equal(sockets[0].closed, null)
+  assert.equal(store.getState().live.status, 'connected')
+  sockets[0].receive({ type: 'notify.state', unread: 0 })
+  assert.equal(notify.getUnread(), 0)
+
+  // 断线重连：通知要重新拉一次对账；卡片列表在看板没显示时不拉
+  sockets[0].drop()
+  timers.advance(1000)
+  sockets[1].open()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(notifyLoads, 1, '重连后重新拉通知')
+  assert.equal(cardLoads, 1)
+  assert.deepEqual(views(1), [{ type: 'view', visible: false, ids: [] }])
+
+  // 连不上期间的兜底轮询也带上通知
+  sockets[1].drop()
+  timers.advance(POLL_FALLBACK_MS)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(notifyLoads >= 2, '实时连接断着时定时拉通知，角标不至于停住')
+  assert.equal(cardLoads, 1)
+
+  live.stop()
+  assert.equal(live.isRunning(), false)
+  assert.equal(store.getState().live.status, 'idle')
   assert.equal(timers.pending(), 0)
 })

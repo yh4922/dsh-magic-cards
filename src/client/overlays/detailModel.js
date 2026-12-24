@@ -1,5 +1,5 @@
 /*
- * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行
+ * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行、运行记录
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/detailModel.js
@@ -14,6 +14,8 @@ const pad2 = value => String(value).padStart(2, '0')
 export const CHART_BOX = Object.freeze({ width: 346, height: 132, top: 14, bottom: 14 })
 /** 原始数据最多显示的字符数，再长就截断（抽屉里放不下，也没人会读完） */
 export const RAW_MAX_CHARS = 20000
+/** 抽屉开着期间有新数据到达时，运行记录最多隔这么久重新拉一次 */
+export const RUNS_REFRESH_MS = 5000
 
 /**
  * 数字的展示文本：最多两位小数，整数部分加千分位。不用 toLocaleString，结果不随机器语言变化
@@ -182,7 +184,8 @@ export function sourceRows (card, runtime) {
     let state = 'off'
     let text = t('runNever')
     if (last) {
-      if (last.pending === true) text = t('runPending')
+      // pending 的数据源还没出结果：宿主给了原因（如「待授权」）就用它，否则是正在运行
+      if (last.pending === true) text = toText(last.error) || t('runPending')
       else if (last.ok === false) {
         state = 'err'
         text = toText(last.error) || t('runFailed')
@@ -243,21 +246,87 @@ export function describeCondition (when, depth = 0) {
 /**
  * 一条告警规则的只读展示内容
  * @param {unknown} rule
- * @returns {{ id: string, when: Array<{ text: string, pill: boolean }>, actions: string[], cooldown: string }}
+ * @param {Record<string, { lastFiredAt?: unknown, matched?: unknown }>} [states] runtime.rules：各条规则的上次触发时间与当前是否满足
+ * @returns {{ id: string, when: Array<{ text: string, pill: boolean }>, actions: string[], cooldown: string, firedAt: number | null, matched: boolean | null }}
+ * firedAt 为 null 表示没触发过（或宿主没给状态）；matched 为 null 表示不知道当前是否满足
  */
-export function describeRule (rule) {
+export function describeRule (rule, states) {
   const source = isObject(rule) ? rule : {}
   const actions = (Array.isArray(source.actions) ? source.actions : []).filter(isObject).map(action => {
     const key = `act_${toText(action.type)}`
     return t(key) === key ? toText(action.type) : t(key)
   })
   const minutes = typeof source.cooldownMin === 'number' && Number.isFinite(source.cooldownMin) ? source.cooldownMin : 0
+  const id = toText(source.id)
+  const state = isObject(states) && Object.hasOwn(states, id) && isObject(states[id]) ? states[id] : null
   return {
-    id: toText(source.id),
+    id,
     when: describeCondition(source.when),
     actions,
-    cooldown: minutes > 0 ? t('ruleCooldown', { text: durationText(minutes * 60) }) : t('ruleNoCooldown')
+    cooldown: minutes > 0 ? t('ruleCooldown', { text: durationText(minutes * 60) }) : t('ruleNoCooldown'),
+    firedAt: state ? toTime(state.lastFiredAt) : null,
+    matched: state && typeof state.matched === 'boolean' ? state.matched : null
   }
+}
+
+/**
+ * 耗时的文字：不到一秒写毫秒，否则写秒（一位小数）
+ * @param {unknown} ms
+ * @returns {string} 不是有效的耗时时返回空串
+ */
+export function elapsedText (ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
+  return ms < 1000 ? t('elapsedMs', { n: Math.round(ms) }) : t('elapsedSec', { n: round(ms / 1000, 1) })
+}
+
+/**
+ * 运行记录的展示行。数据源执行与动作执行分开标注；失败、跳过、待授权都带上原因
+ * @param {unknown} list GET /cards/:id/runs 的 list（新的在前）
+ * @returns {Array<{ key: string, kind: 'source' | 'action', at: number | null, state: 'ok' | 'err' | 'off', label: string, text: string, elapsed: string, count: number }>}
+ * state：ok 成功、err 失败、off 跳过或待授权（没有真的执行）
+ */
+export function runRows (list) {
+  return (Array.isArray(list) ? list : []).filter(isObject).map((run, index) => {
+    const isAction = run.kind === 'action'
+    const skipped = toText(run.skipped)
+    const reason = toText(run.message) || toText(run.error)
+    let state = 'ok'
+    let text
+    if (run.pending === true) {
+      state = 'off'
+      text = t('runAuthPending')
+    } else if (skipped || run.skipped === true) {
+      state = 'off'
+      text = skipped ? t('runSkippedWhy', { reason: skipped }) : t('runSkipped')
+    } else if (run.ok === false) {
+      state = 'err'
+      text = reason || t('runFailed')
+    } else {
+      text = reason || t('runOk')
+    }
+    let label
+    if (isAction) {
+      const type = toText(run.type) || toText(run.action)
+      const name = t(`act_${type}`) === `act_${type}` ? type : t(`act_${type}`)
+      const trigger = run.trigger === 'rule'
+        ? t('runByRule', { id: toText(run.ruleId) })
+        : t(run.trigger === 'test' ? 'runByTest' : 'runByClick')
+      label = t('runAction', { name, trigger })
+    } else {
+      label = t('runSource', { id: toText(run.sourceId) })
+    }
+    const at = toTime(run.at)
+    return {
+      key: `${index}:${toText(run.at)}`,
+      kind: isAction ? 'action' : 'source',
+      at,
+      state,
+      label,
+      text,
+      elapsed: elapsedText(run.ms),
+      count: Number.isInteger(run.count) && run.count > 1 ? run.count : 1
+    }
+  })
 }
 
 /**

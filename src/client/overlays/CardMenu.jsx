@@ -22,8 +22,8 @@ export function CardMenu ({ store, actions, id, anchor, bounds }) {
   useOverlayFocus(ref)
   useOverlayKeys(ref, () => store.closeOverlay())
   if (!entry) return null
-  const { card } = entry
-  const items = menuItems(card)
+  const { card, runtime } = entry
+  const items = menuItems(card, runtime)
   const { left, top } = menuPosition({ anchor, size: menuSize(items), bounds })
   const close = () => store.closeOverlay()
 
@@ -31,6 +31,7 @@ export function CardMenu ({ store, actions, id, anchor, bounds }) {
   function run (key) {
     close()
     switch (key) {
+      case 'auth': actions.openAuth(id); break
       case 'refresh': actions.refresh(id); break
       case 'ai': actions.requestAiModify(id); break
       case 'settings': store.openOverlay({ kind: 'settings', id }); break
@@ -89,7 +90,7 @@ export function CardMenu ({ store, actions, id, anchor, bounds }) {
               onPointerEnter={() => setActive(index)}
               onClick={() => run(item.key)}
             >
-              <Icon name={item.icon} />{t(item.label)}
+              <Icon name={item.icon} />{t(item.label, item.params)}
             </div>
           )
         })}

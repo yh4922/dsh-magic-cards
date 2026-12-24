@@ -1,5 +1,5 @@
 /*
- * @Description: 看板页面：工具栏、筛选栏、卡片网格与各浮层，以及加载中 / 出错 / 空看板三种状态；挂载期间维持实时连接
+ * @Description: 看板页面：工具栏（含通知铃铛）、筛选栏、卡片网格与各浮层，以及加载中 / 出错 / 空看板三种状态；挂载期间把应用级的实时连接切成可见
  * @Author: Yohann
  * @Date: 2026-12-24 15:45:00
  * @FilePath: /src/client/board/Board.jsx
@@ -7,10 +7,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { boardHeight } from '../../shared/layout.js'
 import { request } from '../api.js'
+import { appLive } from '../app.js'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
 import { t, useLocaleTick } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { createLiveClient } from '../live.js'
+import { badgeText, notifyStore } from '../notify.js'
 import { Overlays } from '../overlays/Overlays.jsx'
 import { reportBoardMounted, reportCardsLoaded } from '../probe.js'
 import { boardStore, selectEntries, summarize } from '../store.js'
@@ -34,13 +36,13 @@ function prefersReducedMotion () {
 }
 
 /**
- * 工具栏：标题、卡片数与隐藏数、锁定布局、通知（占位）、导出看板、一键排版、新建卡片
- * @param {{ summary: { visible: number, hidden: number } | null, overLimit: number | null, locked: boolean, canArrange: boolean, ready: boolean, actions: any, onNew: () => void, lang?: unknown }} props
- * summary 为空表示还没有数据，不显示数量；lang 只用来在切换语言时重渲染
+ * 工具栏：标题、卡片数与隐藏数、锁定布局、通知、导出看板、一键排版、新建卡片
+ * @param {{ summary: { visible: number, hidden: number } | null, overLimit: number | null, locked: boolean, canArrange: boolean, ready: boolean, unread: number, notifyOpen: boolean, actions: any, onNew: () => void, lang?: unknown }} props
+ * summary 为空表示还没有数据，不显示数量；unread 是未读通知数；lang 只用来在切换语言时重渲染
  */
-const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange, ready, actions, onNew }) {
-  const soon = name => t('comingSoon', { name })
+const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange, ready, unread, notifyOpen, actions, onNew }) {
   const hasCards = summary !== null && summary.visible + summary.hidden > 0
+  const badge = badgeText(unread)
   return (
     <header className='mc-head'>
       <h1 className='mc-title'>{t('title')}</h1>
@@ -50,8 +52,11 @@ const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange,
       {overLimit !== null && <span className='mc-tag warn' role='status'>{t('softLimit', { n: overLimit })}</span>}
       <span className='mc-sp' />
       <button className={locked ? 'mc-ibtn on' : 'mc-ibtn'} type='button' disabled={!ready} aria-pressed={locked} title={t(locked ? 'unlockLayout' : 'lockLayout')} aria-label={t('lockLayout')} onClick={actions.toggleLock}><Icon name='lock' /></button>
-      {/* 通知中心随动作与告警一起接入，先禁用占位 */}
-      <button className='mc-ibtn bell' type='button' disabled title={soon(t('notifications'))} aria-label={t('notifications')}><Icon name='bell' /></button>
+      {/* 通知与卡片列表无关：列表还没读到、甚至读失败时也能打开 */}
+      <button className={notifyOpen ? 'mc-ibtn bell on' : 'mc-ibtn bell'} type='button' title={t('notifications')} aria-label={badge ? t('notificationsUnread', { n: badge }) : t('notifications')} aria-haspopup='dialog' aria-expanded={notifyOpen} onClick={actions.openNotifications}>
+        <Icon name='bell' />
+        {badge && <span className='mc-dot-n' aria-hidden='true'>{badge}</span>}
+      </button>
       <button className='mc-ibtn' type='button' disabled={!hasCards} title={t('exportBoard')} aria-label={t('exportBoard')} onClick={() => actions.exportCards()}><Icon name='export' /></button>
       <button className='mc-btn' type='button' disabled={!canArrange} title={locked ? t('arrangeLocked') : undefined} onClick={actions.arrange}><Icon name='arrange' />{t('autoArrange')}</button>
       <button className='mc-btn pri' type='button' disabled={!ready} onClick={onNew}><Icon name='plus' />{t('newCard')}</button>
@@ -82,14 +87,17 @@ function EmptyState ({ seed, onSeed }) {
 
 /**
  * 看板主体。store 由外部传入，渲染测试可以注入带示例数据的仓库而不走网络
- * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore> }} props
+ * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore>, live?: ReturnType<typeof createLiveClient> }} props
+ * notify 是通知仓库，缺省用页面的单例；live 是应用级的实时连接，没给时看板自己建一条、卸载时断开（单独挂载看板时用）
  */
-export function BoardView ({ store }) {
+export function BoardView ({ store, notify = notifyStore, live }) {
   const lang = useLocaleTick()
   // 订阅的是看板级快照：某张卡片的数据推送只会让那张卡片重渲染，不会走到这里
   const state = useSyncExternalStore(store.subscribeBoard, store.getBoardState, store.getBoardState)
+  // 只订阅未读数：通知列表的变化（弹层自己订阅）不会让整个看板重渲染
+  const unread = useSyncExternalStore(notify.subscribe, notify.getUnread, notify.getUnread)
   const { status, list, filter, seed, error, locked, draft, overlay, toast, spotlight } = state
-  const actions = useMemo(() => createBoardActions({ store }), [store])
+  const actions = useMemo(() => createBoardActions({ store, notify }), [store, notify])
   const tracker = useMemo(() => createViewTracker(), [])
   const pageRef = useRef(null)
   const scrollRef = useRef(null)
@@ -105,24 +113,36 @@ export function BoardView ({ store }) {
   }, [])
 
   useEffect(() => {
-    // 实时连接只在看板挂载期间保持：视口内的卡片交给它上报，卸载时它会告诉宿主页面已不可见再断开
+    // 实时连接是应用级的，插件加载后就连着；看板挂载期间把它切成可见，并把视口内的卡片交给它上报
     tracker.setRoot(scrollRef.current)
     // 记下这次挂载的时刻：之后才由 AI 建出来的卡片会被滚动到可见并高亮；切走期间建好的不打扰，回来照常刷新即可
     store.setViewing(Date.now())
-    const live = createLiveClient({ store })
-    tracker.setOnChange(ids => live.setIds(ids))
-    live.setIds(tracker.ids())
-    live.start()
+    const own = live ? null : createLiveClient({ store, notify })
+    const client = live ?? own
+    tracker.setOnChange(ids => client.setIds(ids))
+    // 入口没能把连接启动起来（比如 apply 中途出错）时在这里补上；已经启动的话这一句什么也不做
+    client.start()
+    client.setBoardShown(true)
+    client.setIds(tracker.ids())
+    // 看板显示期间来了新通知：弹一条轻提示。页面在后台时不弹，回来时角标和铃铛上的数字已经说明了
+    const offArrival = notify.onArrival(item => {
+      let hidden = false
+      try { hidden = document.visibilityState === 'hidden' } catch {}
+      if (!hidden) actions.notifyArrived(item)
+    })
     return () => {
+      offArrival()
       tracker.setOnChange(null)
       tracker.disconnect()
-      live.stop()
+      // 自己建的连接随看板断开；应用级的连接留着收通知，只告诉宿主看板不显示了
+      if (own) own.stop()
+      else client.setBoardShown(false)
       store.setViewing(null)
       // 仓库是单例，页面卸载后状态还在：菜单的位置、提示的定时器都只对这一次挂载有意义，一并收掉
       store.closeOverlay()
       store.dismissToast()
     }
-  }, [store, tracker])
+  }, [store, tracker, notify, live, actions])
 
   useEffect(() => {
     if (!spotlight) return undefined
@@ -241,6 +261,8 @@ export function BoardView ({ store }) {
           // 一键排版改的是保存的位置；在临时视图里点了看不出变化，所以只在「全部」下可用
           canArrange={hasCards && canDrag && summary.visible > 0}
           ready={ready}
+          unread={unread}
+          notifyOpen={overlay?.kind === 'notify'}
           actions={actions}
           onNew={onNew}
           lang={lang}
@@ -248,7 +270,7 @@ export function BoardView ({ store }) {
         {hasCards && <Filters summary={summary} filter={filter} live={state.live.status} onChange={onFilter} lang={lang} />}
         {body}
       </div>
-      <Overlays store={store} actions={actions} overlay={overlay} toast={toast} seeding={seed.status === 'running'} />
+      <Overlays store={store} actions={actions} notify={notify} overlay={overlay} toast={toast} seeding={seed.status === 'running'} />
     </div>
   )
 }
@@ -261,7 +283,7 @@ export function Board () {
   return (
     <div className='mcx'>
       <ErrorBoundary fallback={message => <p className='mc-crash' role='alert'>{t('boardCrashed', { error: message })}</p>}>
-        <BoardView store={boardStore} />
+        <BoardView store={boardStore} notify={notifyStore} live={appLive} />
       </ErrorBoundary>
     </div>
   )

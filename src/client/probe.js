@@ -8,8 +8,13 @@ import { version as reactVersion } from 'react'
 import { request } from './api.js'
 import { hostBridge, safeGet } from './host.js'
 import { hostStreamBaseUrl, liveUrl } from './live.js'
+import { notifyStore } from './notify.js'
+import { boardStore } from './store.js'
 
 export { safeGet }
+
+/** 应用级连接最多等这么久出结果，到点还没连上就按当时的状态上报 */
+const M6_PROBE_TIMEOUT_MS = 5000
 
 /**
  * 尽力枚举 ctx 上能看到的服务名（最多 80 个）
@@ -69,38 +74,63 @@ export function reportClientApply (ctx, slots) {
     )
     // 顺带让宿主检查一次开发期自检文件；接口不存在或失败都无所谓
     request('/dev/selftest', { body: {} }).catch(() => {})
-    probeRealtime()
   } catch {}
 }
 
 /**
- * 探测实时通道：连上并收到 hello 帧即算可用，随后立刻断开。
- * 宿主对 WebSocket 升级的鉴权只有在真实环境里才能确认，所以放在加载时自动做一次。
+ * 上报角标槽位是否注册成功、应用级的实时连接是否建立（事件名 probe.m6）。
+ * 宿主对 WebSocket 升级的鉴权只有在真实环境里才能确认：等连接连上（或确定连不上、或超时）后报一次，
+ * 用的就是页面真正在用的那条连接，不再另开一条探测连接
+ * @param {{ badge: string, live: string }} flags 入口记下的结果；角标槽位是异步注入的，上报时读到的是当时的值
+ * @param {{ store?: { getState: Function, subscribe: Function }, notify?: { getState: Function }, timeoutMs?: number }} [parts] 测试时替换
+ * @returns {() => void} 取消还没发出的上报
  */
-function probeRealtime () {
+export function watchM6 (flags, { store = boardStore, notify = notifyStore, timeoutMs = M6_PROBE_TIMEOUT_MS } = {}) {
+  let done = false
+  let timer = null
+  let off = () => {}
+  const finish = () => {
+    if (done) return
+    done = true
+    if (timer !== null) clearTimeout(timer)
+    try { off() } catch {}
+    try {
+      const live = store.getState().live
+      const state = notify.getState()
+      hello({
+        event: 'probe.m6',
+        badgeSlot: flags?.badge ?? null,
+        appLive: flags?.live ?? null,
+        liveStatus: live?.status ?? null,
+        connected: live?.status === 'connected',
+        clientId: live?.clientId ?? null,
+        via: hostStreamBaseUrl() ? 'streamBaseUrl' : 'location',
+        url: liveUrl(),
+        // 只报数量与状态，不报通知的内容
+        notify: { status: state?.status ?? null, unread: state?.unread ?? null, count: Array.isArray(state?.list) ? state.list.length : null }
+      })
+    } catch {}
+  }
+  /** 有结论了：确定连不上，或者已经连上并收到了宿主的 hello 帧（带来 clientId） */
+  const settled = () => {
+    const live = store.getState().live
+    return live?.status === 'offline' || (live?.status === 'connected' && typeof live.clientId === 'string')
+  }
   try {
-    if (typeof WebSocket !== 'function') return
-    const url = liveUrl()
-    if (!url) return
-    const via = hostStreamBaseUrl() ? 'streamBaseUrl' : 'location'
-    const socket = new WebSocket(url)
-    let done = false
-    const finish = payload => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      hello({ event: 'probe.ws', via, ...payload })
-      try { socket.close() } catch {}
+    if (settled()) {
+      finish()
+    } else {
+      off = store.subscribe(() => { if (settled()) finish() })
+      timer = setTimeout(finish, timeoutMs)
     }
-    const timer = setTimeout(() => finish({ ok: false, message: '5 秒内没有收到 hello 帧' }), 5000)
-    socket.onmessage = event => {
-      let frame = null
-      try { frame = JSON.parse(String(event.data)) } catch {}
-      if (frame?.type === 'hello') finish({ ok: true, clientId: frame.clientId ?? null })
-    }
-    socket.onerror = () => finish({ ok: false, message: '连接出错' })
-    socket.onclose = event => finish({ ok: false, message: `连接被关闭 code=${event?.code ?? ''}` })
-  } catch {}
+  } catch {
+    finish()
+  }
+  return () => {
+    done = true
+    if (timer !== null) clearTimeout(timer)
+    try { off() } catch {}
+  }
 }
 
 /**

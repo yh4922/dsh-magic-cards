@@ -18,6 +18,19 @@ const MENU_GAP = 4
 const GRIP_ZONE = 20
 
 /**
+ * 动作交给宿主执行期间，在卡片上打一个忙碌标记（样式表据此给出轻微的反馈）。
+ * 直接改节点属性而不走状态：卡片是按 id 订阅、带 memo 的，不值得为一次点击多传一个属性
+ * @param {Element | null} el 卡片根节点
+ * @param {unknown} pending 动作收尾后结束的 Promise
+ */
+function markBusy (el, pending) {
+  if (!el) return
+  try { el.setAttribute('data-busy', '') } catch {}
+  const done = () => { try { el.removeAttribute('data-busy') } catch {} }
+  Promise.resolve(pending).then(done, done)
+}
+
+/**
  * 这次按下是不是落在缩放手柄上
  * @param {{ target: Element, clientX: number, clientY: number }} event
  * @param {Element} el 卡片根节点
@@ -246,9 +259,10 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     const { session, outcome } = dragEnd(current.session)
     current.session = session
     const moved = current.session.phase === 'moved'
+    const el = current.el
     finish(true)
     if (outcome.type === 'click') {
-      actions.activate(session.id)
+      markBusy(el, actions.activate(session.id))
     } else if (outcome.type === 'commit') {
       settle(() => { actions.commitLayout(outcome.changes) })
     } else {
@@ -300,12 +314,15 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
       })
       return
     }
-    if (event.target.closest('[data-act="restore"]')) {
-      actions.setHidden(id, false)
-      return
+    // 卡片里带 data-act 的按钮：恢复显示、查看并授权、内容里的操作按钮。它们都不算点击卡片
+    const act = event.target.closest('[data-act]')
+    const kind = act?.getAttribute('data-act')
+    if (kind === 'restore') actions.setHidden(id, false)
+    else if (kind === 'auth') actions.openAuth(id)
+    else if (kind === 'widget') {
+      const index = Number(act.getAttribute('data-index'))
+      if (Number.isInteger(index)) markBusy(el, actions.pressButton(id, index))
     }
-    // 卡片内容里的操作按钮组件要等动作系统接入，先给个说明
-    if (event.target.closest('.mc-cb button')) actions.unsupported('cardButton')
   }
 
   function onKeyDown (event) {
@@ -313,7 +330,7 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     if (event.key !== 'Enter' && event.key !== ' ') return
     if (!event.target.matches?.('[data-card-id]')) return
     event.preventDefault()
-    actions.activate(event.target.getAttribute('data-card-id'))
+    markBusy(event.target, actions.activate(event.target.getAttribute('data-card-id')))
   }
 
   const ghost = draft ? draft.items[draft.id] : null

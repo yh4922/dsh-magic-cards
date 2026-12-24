@@ -545,3 +545,53 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
   /* 不做动画：这两秒里静态描边 */
   .mcx .mc-card[data-new] { animation: none; border-color: var(--dsh-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsh-accent) 16%, transparent); }
 }
+
+/* ---------- 动作、告警、授权与通知 ---------- */
+/* 只给读屏听的文字 */
+.mcx .mc-vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* 通知弹层：列表可滚动 */
+.mcx .mc-pop { display: flex; flex-direction: column; max-height: min(520px, calc(100% - var(--dsh-frame-top-clearance, 0px) - 72px)); }
+.mcx .mc-pop:focus { outline: 0; }
+.mcx .mc-ph { flex: none; gap: 8px; }
+.mcx .mc-pl { min-height: 0; overflow: auto; }
+.mcx .mc-ni:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: -2px; }
+.mcx .mc-ni p { overflow-wrap: anywhere; }
+.mcx .mc-ni p.bd { margin-top: 2px; font-weight: 400; color: var(--mc-sub); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.mcx .mc-pe { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 20px 32px; border-top: 1px solid var(--mc-hair); text-align: center; }
+.mcx .mc-pe p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--mc-sub); overflow-wrap: anywhere; }
+.mcx .mc-pw { padding: 8px 16px; border-top: 1px solid var(--mc-hair); font-size: 12px; color: var(--mc-err-ink); overflow-wrap: anywhere; }
+/* 可以点的标签（待授权）：长得还是标签，行为是按钮 */
+.mcx .mc-tagbtn { border: 0; font-family: inherit; cursor: pointer; }
+.mcx .mc-tagbtn:hover { filter: brightness(.96); }
+.mcx .mc-tagbtn:focus-visible, .mcx .mc-code.full:focus-visible, .mcx .mc-ck:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: 2px; }
+/* 不显示标题栏的卡片：待授权标签单独占一行，放在内容上面 */
+.mcx .mc-card > .mc-pend { position: relative; z-index: 1; display: flex; flex: none; margin-bottom: 6px; }
+.mcx .mc-card.sk-image > .mc-pend { padding: 12px 12px 0; }
+/* 密钥会被用在哪里：填写之前先看清楚 */
+.mcx .mc-use { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--mc-faint); font-size: 12px; line-height: 1.5; color: var(--mc-sub); }
+.mcx .mc-use ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.mcx .mc-use li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--dsh-fg); }
+.mcx .mc-use li b { font-weight: 500; overflow-wrap: anywhere; }
+/* 动作交给宿主执行期间的轻微反馈 */
+.mcx .mc-card[data-busy] { cursor: progress; opacity: .78; transition: opacity .15s var(--mc-ease); }
+.mcx .mc-card[data-busy] .mc-btn { pointer-events: none; }
+/* 授权确认：逐项列出，内容完整显示、可以滚动、可以选中 */
+.mcx .mc-authi { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--mc-hair); font-size: 13px; }
+.mcx .mc-authi > label { flex-wrap: wrap; row-gap: 4px; cursor: default; }
+.mcx .mc-code.full { max-height: 168px; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.mcx .mc-ck { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--dsh-accent); cursor: pointer; }
+/* 规则与动作的编辑表单 */
+.mcx .mc-rule.bad { border-color: color-mix(in oklch, var(--mc-err) 55%, transparent); }
+.mcx .mc-rule.edit { gap: 10px; background: color-mix(in srgb, var(--mc-faint) 45%, transparent); }
+.mcx .mc-act { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--mc-hair); }
+.mcx .mc-conds { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--dsh-line); }
+.mcx .mc-row.top { align-items: flex-start; flex-wrap: nowrap; }
+.mcx .mc-grow { flex: 1 1 auto; min-width: 0; }
+.mcx .mc-in.w120 { width: 124px; flex: none; }
+.mcx .mc-in.mc-fld { width: 132px; flex: 1 1 132px; }
+.mcx textarea.mc-ta { height: 58px; min-height: 34px; resize: vertical; }
+.mcx .mc-ibtn.up .mc-i { transform: rotate(180deg); }
+.mcx .mc-secret .mc-btn { flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mcx .mc-card[data-busy] { transition: none; }
+}

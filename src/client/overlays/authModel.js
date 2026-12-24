@@ -1,0 +1,214 @@
+/*
+ * @Description: 授权的数据整理（纯函数）：待授权 / 已授权项的可读说明、对话框里的勾选与提交体、按位置查授权状态
+ * @Author: Yohann
+ * @Date: 2026-12-24 19:05:00
+ * @FilePath: /src/client/overlays/authModel.js
+ */
+import { t } from '../i18n.js'
+import { toText } from '../widgets/calc.js'
+import { describeSchedule, durationText } from './detailModel.js'
+
+export const AUTH_KINDS = Object.freeze(['command', 'file', 'webhook', 'email'])
+/** 需要人工授权才会执行的动作类型 */
+export const AUTH_ACTION_TYPES = Object.freeze(['webhook', 'email', 'command'])
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const text = value => (typeof value === 'string' ? value : '')
+
+/**
+ * 把宿主给的一项授权内容整理成固定形状
+ * @param {unknown} raw
+ * @returns {{ kind: string, where: string, value: string, fingerprint: string } | null} 没有位置时返回 null
+ */
+export function normalizeAuthItem (raw) {
+  if (!isObject(raw)) return null
+  const where = text(raw.where)
+  if (where === '') return null
+  return { kind: AUTH_KINDS.includes(raw.kind) ? raw.kind : 'command', where, value: toText(raw.value), fingerprint: text(raw.fingerprint) }
+}
+
+/**
+ * 这张卡片待授权的内容
+ * @param {any} runtime
+ * @returns {Array<{ kind: string, where: string, value: string, fingerprint: string }>}
+ */
+export function pendingItems (runtime) {
+  return (Array.isArray(runtime?.pendingAuth) ? runtime.pendingAuth : []).map(normalizeAuthItem).filter(Boolean)
+}
+
+/**
+ * 这张卡片已授权的内容，以宿主给的 authorized 为准。
+ * 宿主没给（版本较旧）时不去推算：「不在待授权里」不等于「已授权」，没有依据就不显示「已授权」
+ * @param {any} runtime
+ * @returns {Array<{ kind: string, where: string, value: string, fingerprint: string }>}
+ */
+export function grantedItems (runtime) {
+  return (Array.isArray(runtime?.authorized) ? runtime.authorized : []).map(normalizeAuthItem).filter(Boolean)
+}
+
+/**
+ * 按位置查授权状态，设置与详情抽屉用它在数据源、动作旁边标「待授权」或给出「撤销授权」
+ * @param {any} runtime
+ * @returns {Map<string, { state: 'pending' | 'granted', item: { kind: string, where: string, value: string, fingerprint: string } }>}
+ */
+export function authByWhere (runtime) {
+  const map = new Map()
+  for (const item of grantedItems(runtime)) map.set(item.where, { state: 'granted', item })
+  // 待授权的后写：同一位置两边都有时（内容刚改过）以待授权为准
+  for (const item of pendingItems(runtime)) map.set(item.where, { state: 'pending', item })
+  return map
+}
+
+/**
+ * 位置拆开：是哪个数据源、哪条规则的第几个动作、点击事件，还是卡片上的哪个按钮
+ * @param {string} where 如 sources.main、onClick、rules.r1.actions.0、view.children.2.action
+ * @returns {{ scope: 'source', sourceId: string } | { scope: 'click' } | { scope: 'rule', ruleId: string, index: number } | { scope: 'button', index: number } | { scope: 'other' }}
+ */
+export function parseWhere (where) {
+  const raw = text(where)
+  if (raw === 'onClick') return { scope: 'click' }
+  const source = /^sources\.(.+)$/.exec(raw)
+  if (source) return { scope: 'source', sourceId: source[1] }
+  const rule = /^rules\.(.+)\.actions\.(\d+)$/.exec(raw)
+  if (rule) return { scope: 'rule', ruleId: rule[1], index: Number(rule[2]) }
+  const button = /^view\.children\.(\d+)\.action$/.exec(raw)
+  if (button) return { scope: 'button', index: Number(button[1]) }
+  return { scope: 'other' }
+}
+
+/**
+ * 位置的可读说明：哪个数据源、第几条规则的第几个动作、点击卡片时、卡片上的哪个按钮
+ * @param {string} where
+ * @param {any} card
+ * @returns {string}
+ */
+export function describeWhere (where, card) {
+  const at = parseWhere(where)
+  if (at.scope === 'click') return t('whereClick')
+  if (at.scope === 'source') return t('whereSource', { id: at.sourceId })
+  if (at.scope === 'rule') {
+    const rules = Array.isArray(card?.rules) ? card.rules : []
+    const order = rules.findIndex(rule => isObject(rule) && rule.id === at.ruleId)
+    // 规则在列表里找得到时说「第几条」，找不到（数字下标、规则已被删）时只能报出标识
+    return order === -1
+      ? t('whereRuleId', { id: at.ruleId, m: at.index + 1 })
+      : t('whereRule', { n: order + 1, m: at.index + 1 })
+  }
+  if (at.scope === 'button') {
+    const child = Array.isArray(card?.view?.children) ? card.view.children[at.index] : null
+    const label = isObject(child) ? toText(child.label) : ''
+    return label ? t('whereButton', { label }) : t('whereButtonN', { n: at.index + 1 })
+  }
+  return text(where)
+}
+
+/**
+ * 规格里这个位置上的对象（数据源或动作），用来补充工作目录、执行计划、超时这些说明
+ * @param {string} where
+ * @param {any} card
+ * @returns {{ source?: any, action?: any }}
+ */
+export function specAt (where, card) {
+  const at = parseWhere(where)
+  if (at.scope === 'click') return { action: isObject(card?.onClick) ? card.onClick : undefined }
+  if (at.scope === 'source') {
+    const sources = Array.isArray(card?.sources) ? card.sources : []
+    return { source: sources.find(source => isObject(source) && source.id === at.sourceId) }
+  }
+  if (at.scope === 'rule') {
+    const rule = (Array.isArray(card?.rules) ? card.rules : []).find(item => isObject(item) && item.id === at.ruleId)
+    const action = Array.isArray(rule?.actions) ? rule.actions[at.index] : undefined
+    return { action: isObject(action) ? action : undefined }
+  }
+  if (at.scope === 'button') {
+    const child = Array.isArray(card?.view?.children) ? card.view.children[at.index] : null
+    return { action: isObject(child?.action) ? child.action : undefined }
+  }
+  return {}
+}
+
+/**
+ * 授权对话框里的一项：类型、位置说明、完整内容，以及从规格里补充的几行说明
+ * @param {{ kind: string, where: string, value: string, fingerprint: string }} item
+ * @param {any} card
+ * @returns {{ key: string, kind: string, kindText: string, where: string, whereText: string, value: string, fingerprint: string, danger: boolean, details: Array<{ label: string, text: string, mono?: boolean }> }}
+ * danger 为真的（本机命令）要给出醒目的风险提示
+ */
+export function authView (item, card) {
+  const { source, action } = specAt(item.where, card)
+  const details = []
+  if (item.kind === 'command') {
+    const cwd = toText(source ? source.config?.cwd : action?.cwd)
+    if (cwd) details.push({ label: t('authCwd'), text: cwd, mono: true })
+    const timeoutMs = source ? source.config?.timeoutMs : action?.timeoutMs
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) details.push({ label: t('authTimeout'), text: t('authTimeoutText', { text: durationText(timeoutMs / 1000) }) })
+  }
+  if (source) details.push({ label: t('authSchedule'), text: describeSchedule(source.schedule) })
+  return {
+    // 同一位置的内容改了之后指纹会变，用它做 key 才不会把旧的勾选状态带到新内容上
+    key: item.fingerprint || `${item.where}:${item.value}`,
+    kind: item.kind,
+    kindText: t(`authKind_${item.kind}`),
+    where: item.where,
+    whereText: describeWhere(item.where, card),
+    value: item.value,
+    fingerprint: item.fingerprint,
+    danger: item.kind === 'command',
+    details
+  }
+}
+
+/**
+ * 授权对话框要列出的全部内容
+ * @param {any} card
+ * @param {any} runtime
+ * @returns {ReturnType<typeof authView>[]}
+ */
+export function authViews (card, runtime) {
+  return pendingItems(runtime).map(item => authView(item, card))
+}
+
+/**
+ * 勾选 / 取消勾选一项
+ * @param {string[]} checked 已勾选的 key
+ * @param {string} key
+ * @returns {string[]} 新数组
+ */
+export function toggleChecked (checked, key) {
+  return checked.includes(key) ? checked.filter(item => item !== key) : [...checked, key]
+}
+
+/**
+ * 授权接口的提交体。总是提交用户看到的那几项的指纹，而不是笼统的「全部」：
+ * 对话框开着的时候卡片被改了，新冒出来的内容用户没看过，不能顺带授权掉。
+ * 只有宿主没给指纹（版本较旧）而用户又选了全部时，才退回 'all'
+ * @param {ReturnType<typeof authView>[]} views 对话框里列出的全部内容
+ * @param {string[] | 'all'} checked 勾选的 key；'all' 表示「全部授权」
+ * @returns {{ fingerprints: string[] | 'all' } | null} 没有可提交的内容时返回 null
+ */
+export function authorizeBody (views, checked) {
+  const picked = checked === 'all' ? views : views.filter(view => checked.includes(view.key))
+  if (picked.length === 0) return null
+  if (picked.every(view => view.fingerprint)) return { fingerprints: picked.map(view => view.fingerprint) }
+  return picked.length === views.length ? { fingerprints: 'all' } : null
+}
+
+/**
+ * 撤销授权的提交体：有指纹用指纹，没有就按位置
+ * @param {{ where: string, fingerprint: string }} item
+ * @returns {{ fingerprint: string } | { where: string }}
+ */
+export function revokeBody (item) {
+  return item.fingerprint ? { fingerprint: item.fingerprint } : { where: item.where }
+}
+
+/**
+ * 授权对话框的标题：只有一项时直接问这一类能力，多项时报数量
+ * @param {ReturnType<typeof authView>[]} views
+ * @param {string} title 卡片标题
+ * @returns {string}
+ */
+export function authTitle (views, title) {
+  if (views.length === 1) return t(`authAsk_${views[0].kind}`)
+  return t('authAskMany', { title, n: views.length })
+}

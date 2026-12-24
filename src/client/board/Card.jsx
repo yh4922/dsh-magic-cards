@@ -32,7 +32,8 @@ function CardHead ({ card, runtime, flags }) {
       {flags.ai && <span className='mc-tag acc'>{t('aiRefresh')}</span>}
       <span className='mc-sp' />
       {flags.hidden && <span className='mc-tag'>{t('paused')}</span>}
-      {!flags.hidden && flags.pending && <span className='mc-tag warn'>{t('pendingAuth')}</span>}
+      {/* 标签本身就是入口：点它打开授权确认（点击由网格统一处理） */}
+      {!flags.hidden && flags.pending && <button className='mc-tag warn mc-tagbtn' type='button' data-act='auth' title={t('menuAuthPlain')}>{t('pendingAuth')}</button>}
       {!flags.hidden && !flags.pending && at !== null && <span className='mc-meta swap'><Ago at={at} /></span>}
     </div>
   )
@@ -62,13 +63,16 @@ function CardBody ({ entry, layout, inView, menuOpen, observe }) {
   return (
     <article className={className} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe}>
       {flags.showTitle && <CardHead card={card} runtime={runtime} flags={flags} />}
+      {/* 不显示标题栏的卡片没有地方放「待授权」标签：单独占一行放在内容上面，不盖住内容 */}
+      {!flags.showTitle && flags.pending && !flags.hidden && <div className='mc-pend'><button className='mc-tag warn mc-tagbtn' type='button' data-act='auth' title={t('menuAuthPlain')}>{t('pendingAuth')}</button></div>}
       {cover && <CoverPhoto item={cover} />}
       {(rest.length > 0 || isHtml) && (
         <div className='mc-cb'>
           {isHtml && <div className='mc-sand'><Icon name='canvas' />{t('htmlViewSoon')}</div>}
           {rest.map(({ item, index }) => {
             const Widget = resolveWidget(item.type)
-            return <Widget key={index} item={item} ctx={ctx} />
+            // index 是组件在 view.children 里的位置：按钮组件靠它告诉宿主要执行哪个动作
+            return <Widget key={index} item={item} ctx={ctx} index={index} />
           })}
         </div>
       )}

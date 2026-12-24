@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片的展示模型（纯函数）：模板展开、状态标记、类名与网格定位样式
+ * @Description: 卡片的展示模型（纯函数）：模板展开、状态标记、类名与网格定位样式、点击动作的去向与宿主返回结果的处理决策
  * @Author: Yohann
  * @Date: 2026-12-24 16:15:00
  * @FilePath: /src/client/board/model.js
@@ -60,7 +60,8 @@ export function countAlerts (children, runtime) {
   }
   const status = isObject(runtime?.status) ? runtime.status : {}
   for (const key of Object.keys(status)) {
-    if (isObject(status[key]) && status[key].ok === false) count++
+    // 等着授权的数据源还没运行过，不算「异常」：卡片上已经有「待授权」的标记了
+    if (isObject(status[key]) && status[key].ok === false && status[key].pending !== true) count++
   }
   return count
 }
@@ -134,17 +135,45 @@ export function cardStyle (flags, layout) {
 }
 
 /**
- * 点击卡片时要做什么。本里程碑只支持打开详情与打开链接，其余动作类型原样报出来由界面提示「暂未支持」
+ * 点击卡片时要做什么。打开详情不必问宿主；其余动作一律交给宿主的点击接口，由它执行或告诉页面怎么执行
  * @param {any} card
  * @param {any} runtime
- * @returns {{ type: 'detail' } | { type: 'link', url: string | null } | { type: 'unsupported', name: string }}
- * link 的 url 已展开模板并只放行 http / https，不合法时为 null
+ * @returns {{ type: 'detail' } | { type: 'link', url: string | null } | { type: 'remote', name: string }}
+ * link 的 url 是页面自己展开模板得到的（只放行 http / https，不合法时为 null），只在宿主的点击接口不可用时兜底用
  */
 export function clickAction (card, runtime) {
   const action = isObject(card?.onClick) ? card.onClick : { type: 'detail' }
   if (action.type === 'detail' || action.type === undefined) return { type: 'detail' }
   if (action.type === 'link') return { type: 'link', url: safeHref(renderDeep(action.url, cardScope(card, runtime))) }
-  return { type: 'unsupported', name: String(action.type) }
+  return { type: 'remote', name: String(action.type) }
+}
+
+/**
+ * 宿主的点击 / 执行动作接口返回之后，页面该做什么（纯函数）
+ * @param {unknown} result POST /cards/:id/click 或 /actions/run 的结果
+ * @returns {{ do: 'detail' } | { do: 'link', url: string, target: 'browser' | 'sidebar' } | { do: 'auth', message: string } | { do: 'session', session: object, message: string } | { do: 'result', ok: boolean, message: string } | { do: 'invalid', reason: 'link' | 'shape' }}
+ * detail / link 由页面执行；auth 表示这个动作还没授权，要打开授权对话框；
+ * session 表示宿主为这次动作开了会话，页面要跳过去（或把没发出去的首条消息交到用户手里）；result 是宿主已经执行完的结果；
+ * invalid 表示返回的内容用不了（链接不是 http / https，或结构不认识）
+ */
+export function clickOutcome (result) {
+  if (!isObject(result)) return { do: 'invalid', reason: 'shape' }
+  const message = typeof result.message === 'string' ? result.message : ''
+  // 待授权优先于其他字段：没授权的动作不该在页面上被执行
+  if (result.pending === true) return { do: 'auth', message }
+  if (isObject(result.client)) {
+    if (result.client.type === 'detail') return { do: 'detail' }
+    if (result.client.type === 'link') {
+      // 地址来自卡片规格与抓取到的数据，只放行 http / https
+      const url = safeHref(result.client.url)
+      if (!url) return { do: 'invalid', reason: 'link' }
+      return { do: 'link', url, target: result.client.target === 'sidebar' ? 'sidebar' : 'browser' }
+    }
+    return { do: 'invalid', reason: 'shape' }
+  }
+  if (isObject(result.session)) return { do: 'session', session: result.session, message }
+  if (typeof result.ok === 'boolean') return { do: 'result', ok: result.ok, message }
+  return { do: 'invalid', reason: 'shape' }
 }
 
 /**

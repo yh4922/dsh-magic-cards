@@ -73,7 +73,8 @@ function setup (list, { fail = {}, now = () => 1000 } = {}) {
     saveLayout: async items => call('saveLayout', [items], { updated: items.length, ids: items.map(item => item.id) }),
     refreshCard: async id => call('refreshCard', [id], { runtime: { data: { main: { v: 2 } }, status: { main: { ok: true, at: 5 } }, history: {}, pendingAuth: [] } }),
     exportCards: async ids => call('exportCards', [ids], { version: 1, exportedAt: 'now', cards: store.getState().list.filter(entry => !ids || ids.includes(entry.card.id)).map(entry => entry.card) }),
-    importCards: async payload => call('importCards', [payload], { imported: 2, cards: [{}, {}], skipped: [{ index: 2, errors: [] }] })
+    importCards: async payload => call('importCards', [payload], { imported: 2, cards: [{}, {}], skipped: [{ index: 2, errors: [] }] }),
+    clickCard: async id => call('clickCard', [id], { ok: true, message: '' })
   }
   const store = createBoardStore({ api: fakeApi, initial: { status: 'ready', list }, storage: null })
   const undo = createUndoStack({ now })
@@ -205,7 +206,7 @@ test('clickAction / cardLink：点击动作与可打开的链接', () => {
   assert.deepEqual(clickAction({ onClick: { type: 'link', url: '{{params.url}}' }, params: { values: { url: ' https://a.b/c ' } } }, runtime), { type: 'link', url: 'https://a.b/c' })
   assert.deepEqual(clickAction({ onClick: { type: 'link', url: 'javascript:alert(1)' } }, runtime), { type: 'link', url: null }, '只放行 http / https')
   assert.deepEqual(clickAction({ onClick: { type: 'link', url: '{{main.missing}}' } }, runtime), { type: 'link', url: null })
-  assert.deepEqual(clickAction({ onClick: { type: 'command', command: 'rm -rf /' } }, runtime), { type: 'unsupported', name: 'command' })
+  assert.deepEqual(clickAction({ onClick: { type: 'command', command: 'rm -rf /' } }, runtime), { type: 'remote', name: 'command' }, '其余动作交给宿主')
 
   assert.equal(cardLink({ onClick: { type: 'link', url: 'https://click.example.com' } }, runtime), 'https://click.example.com', '点击动作的链接优先')
   assert.equal(cardLink({ onClick: { type: 'detail' } }, runtime), 'https://example.com/item/7', '其次是数据里的 url / link / href')
@@ -262,23 +263,25 @@ test('接口封装：路径、方法与请求体', async () => {
   assert.equal(api.CODE_LAYOUT_CONFLICT, 1002)
 })
 
-test('操作：点击卡片 —— 打开详情、打开链接、其余动作提示暂未支持', () => {
-  const { store, actions, opened, toast } = setup([
+test('操作：点击卡片 —— 打开详情不问宿主；宿主没有点击接口时链接由页面兜底打开', async () => {
+  const missing = new api.ApiError('HTTP 404', { kind: 'http', status: 404 })
+  const { store, actions, opened, toast, calls } = setup([
     entryOf('a'),
     entryOf('b', { onClick: { type: 'link', url: 'https://example.com/{{main.id}}' } }, { data: { main: { id: 42 } } }),
     entryOf('c', { onClick: { type: 'link', url: 'javascript:alert(1)' } }),
     entryOf('d', { onClick: { type: 'session', prompt: '看看' } })
-  ])
-  actions.activate('a')
+  ], { fail: { clickCard: missing } })
+  assert.equal(await actions.activate('a'), true)
   assert.deepEqual(store.getState().overlay, { kind: 'detail', id: 'a' })
-  actions.activate('b')
+  assert.deepEqual(calls, [], '打开详情不请求宿主')
+  assert.equal(await actions.activate('b'), true)
   assert.deepEqual(opened, ['https://example.com/42'])
-  actions.activate('c')
+  await actions.activate('c')
   assert.equal(opened.length, 1, '不安全的地址不打开')
   assert.equal(toast().text, '链接地址不可用，只能打开 http 或 https 地址')
-  actions.activate('d')
-  assert.equal(toast().text, '点击动作「session」暂未支持，后续版本提供')
-  assert.doesNotThrow(() => actions.activate('不存在'))
+  assert.equal(await actions.activate('d'), false)
+  assert.equal(toast().text, '执行动作失败：卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。', '其余动作宿主做不了就如实提示')
+  assert.equal(await actions.activate('不存在'), false)
   actions.unsupported('menuAi')
   assert.equal(toast().text, '让 AI 修改暂未支持，后续版本提供')
 })
@@ -632,8 +635,14 @@ test('详情：主数值、数据源状态、告警规则与原始数据', () =>
     id: 'r1',
     when: [{ text: 'main.price', pill: true }, { text: '发生变化', pill: true }],
     actions: ['桌面通知', 'Webhook', 'future'],
-    cooldown: '冷却 12 小时'
+    cooldown: '冷却 12 小时',
+    firedAt: null,
+    matched: null
   })
+  const states = { r1: { lastFiredAt: '2026-12-24T06:00:00.000Z', matched: true }, r2: { lastFiredAt: null, matched: false } }
+  assert.deepEqual([describeRule({ id: 'r1' }, states).firedAt, describeRule({ id: 'r1' }, states).matched], [Date.parse('2026-12-24T06:00:00.000Z'), true], '带上宿主给的上次触发时间与当前是否满足')
+  assert.deepEqual([describeRule({ id: 'r2' }, states).firedAt, describeRule({ id: 'r2' }, states).matched], [null, false])
+  assert.equal(describeRule({ id: 'toString' }, states).matched, null, '规则 id 撞上原型上的名字也不会取错')
   assert.equal(describeRule({ cooldownMin: 0 }).cooldown, '无冷却')
   assert.equal(describeRule({ cooldownMin: 1.5 }).cooldown, '冷却 90 秒')
   assert.doesNotThrow(() => describeRule(null))

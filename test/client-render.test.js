@@ -113,11 +113,11 @@ test('看板：示例数据渲染出工具栏、筛选计数与全部可见卡�
   assert.match(html, /<button class="mc-chip on"[^>]*aria-pressed="true"[^>]*>全部/)
   const head = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
   assert.match(head, /<button class="mc-ibtn" type="button" aria-pressed="false" title="锁定布局" aria-label="锁定布局">/, '锁定布局是开关，默认未锁定')
-  assert.match(head, /<button class="mc-ibtn bell" type="button" disabled="" title="通知（后续版本提供）" aria-label="通知">/, '通知中心仍是占位')
+  assert.match(head, /<button class="mc-ibtn bell" type="button" title="通知" aria-label="通知" aria-haspopup="dialog" aria-expanded="false"><svg[^>]*>.*?<\/svg><\/button>/, '没有未读时铃铛上不带数字')
   assert.match(head, /<button class="mc-ibtn" type="button" title="导出整个看板为 JSON" aria-label="导出整个看板为 JSON">/)
   assert.match(head, /<button class="mc-btn" type="button"><svg.*?<\/svg>一键排版<\/button>/, '一键排版可用')
   assert.match(head, /<button class="mc-btn pri" type="button"><svg.*?<\/svg>新建卡片<\/button>/)
-  assert.equal(head.split('disabled=""').length - 1, 1, '工具栏里只有通知按钮是禁用的')
+  assert.equal(head.includes('disabled=""'), false, '工具栏里没有禁用的按钮')
   assert.ok(html.includes('<span class="mc-vline"></span><span class="mc-live off" role="status">实时更新未连接</span></nav>'), '筛选栏右侧显示实时连接状态')
 
   const cards = articles(html)
@@ -151,7 +151,8 @@ test('看板：锁定布局、连接状态、软上限与筛选视图下的工�
 
   const loading = renderBoard({ status: 'loading' })
   const head = loading.slice(loading.indexOf('<header'), loading.indexOf('</header>'))
-  assert.equal(head.split('disabled=""').length - 1, 5, '还没有数据时工具栏的按钮都不可用')
+  assert.equal(head.split('disabled=""').length - 1, 4, '还没有数据时工具栏的按钮都不可用，只有通知与卡片列表无关、照常能打开')
+  assert.equal(/<button class="mc-ibtn bell"[^>]*disabled/.test(head), false)
 
   const many = renderBoard({ status: 'ready', list: sampleEntries(), softLimit: 12 })
   assert.ok(many.includes('<span class="mc-tag warn" role="status">卡片超过 12 张，可能影响性能</span>'), '13 张卡片超过了软上限 12')
@@ -244,7 +245,7 @@ test('看板：示例卡片的内容与设计稿一致', () => {
 
   const cache = find('清理构建缓存')
   assert.ok(cache.includes('<div class="mc-code"><span class="clamp">Remove-Item &#x27;D:\\build\\.cache&#x27; -Recurse -Force</span></div>'))
-  assert.ok(cache.includes('<button class="mc-btn sm" type="button">查看并授权</button>'))
+  assert.match(cache, /<button class="mc-btn sm" type="button" data-act="widget" data-index="\d+">查看并授权<\/button>/, '按钮带着它在规格里的位置，点击由网格统一处理')
   assert.ok(cache.includes('每天 03:00'))
 
   const chat = find('本周会话')
@@ -324,10 +325,19 @@ test('看板：加载中、出错（404 / 网络）与空看板', () => {
 test('卡片：置顶、项目标记、待授权、AI 刷新、图标与数据源失败', () => {
   const pending = renderCard({ title: '清理构建缓存', icon: 'term', pinned: true, projectId: 'ws_1' }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
   assert.match(pending, /^<article class="mc-card is-pending"/)
-  assert.ok(pending.includes('<span class="mc-tag warn">待授权</span>'))
+  assert.ok(pending.includes('<button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权</button>'), '待授权标签就是打开授权确认的入口')
   assert.ok(pending.includes('mc-pin') && pending.includes('mc-proj') && pending.includes('aria-label="已关联项目"'))
   assert.equal(pending.includes('mc-meta'), false, '待授权时右侧显示标记而不是更新时间')
   assert.match(pending, /<div class="mc-ch"><svg class="mc-i s14" viewBox="0 0 24 24" aria-hidden="true"><rect /)
+  // 不显示标题栏的卡片也要看得出待授权：标签浮在卡片角上；隐藏的卡片不提示
+  const bare = renderCard({ title: '清理构建缓存', showTitle: false }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
+  assert.match(bare, /^<article class="mc-card no-h is-pending"[^>]*><div class="mc-pend"><button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权<\/button><\/div>/, '标签单独占一行放在内容上面，不盖住内容')
+  // 等着授权的数据源还没运行过：不算「异常」，不会同时挂一个红色的异常数
+  const waiting = renderCard({ title: '清理构建缓存' }, { status: { main: { ok: false, pending: true, error: '待授权' } }, pendingAuth: [{ kind: 'command', where: 'sources.main', value: 'x' }] })
+  assert.equal(waiting.includes('项异常'), false)
+  assert.equal(waiting.includes('is-alert'), false)
+  assert.equal(renderCard({ title: '清理构建缓存', showTitle: false, hidden: true }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] }).includes('mc-pend'), false)
+  assert.equal(renderCard({ title: '普通卡片', showTitle: false }).includes('待授权'), false)
 
   const plain = renderCard({ title: '没有图标' })
   assert.match(plain, /<div class="mc-ch"><strong>没有图标<\/strong><span class="mc-sp"><\/span><\/div>/)
@@ -451,7 +461,12 @@ test('组件：照设计稿样张的结构输出', () => {
   // 服务端渲染会在最前面加一条图片预加载的 <link>，这里只比组件自己的输出
   assert.ok(figure.endsWith('<figure class="mc-fig"><img src="https://example.com/a.jpg" alt="风景" draggable="false"/></figure><div class="mc-cf"><span class="mc-ell">周末出游 · 第 3 张，共 12 张</span></div>'))
 
-  assert.equal(renderWidget({ type: 'button', label: '查看并授权' }), '<div class="mc-row"><span class="mc-sp"></span><button class="mc-btn sm" type="button">查看并授权</button></div>')
+  assert.equal(renderWidget({ type: 'button', label: '查看并授权' }), '<div class="mc-row"><span class="mc-sp"></span><button class="mc-btn sm" type="button" data-act="widget">查看并授权</button></div>')
+  assert.equal(
+    renderToStaticMarkup(createElement(ui.resolveWidget('button'), { item: { type: 'button', label: '重启', aside: '<b>每天</b>', action: { type: 'command', command: 'rm -rf /' } }, ctx: { history: {} }, index: 3 })),
+    '<div class="mc-row"><span class="mc-sub mc-tn mc-s12 mc-ell">&lt;b&gt;每天&lt;/b&gt;</span><span class="mc-sp"></span><button class="mc-btn sm" type="button" data-act="widget" data-index="3">重启</button></div>',
+    '按钮只带位置，不把动作的内容写进页面'
+  )
   assert.equal(renderWidget({ type: 'caption', text: '每 30 分钟' }), '<div class="mc-cf"><span class="mc-ell">每 30 分钟</span></div>')
   assert.equal(renderWidget({ type: 'caption', text: '已超限', tone: 'err' }), '<div class="mc-cf err"><span class="mc-ell">已超限</span></div>')
   assert.equal(renderWidget({ type: 'caption', text: '距发版', tone: 'kicker' }), '<span class="mc-kicker">距发版</span>')

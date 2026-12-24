@@ -1,5 +1,5 @@
 /*
- * @Description: 看板上的各种操作：点击卡片、刷新、复制、置顶、隐藏、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
+ * @Description: 看板上的各种操作：点击卡片与执行动作、授权与撤销、密钥、通知、刷新、复制、置顶、隐藏、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/board/actions.js
@@ -9,12 +9,16 @@ import * as defaultApi from '../api.js'
 import { downloadJson, exportFileName, importSummary, readJsonFile } from '../download.js'
 import { hostBridge, planNavigation } from '../host.js'
 import { t } from '../i18n.js'
+import { notifyStore } from '../notify.js'
+import { pendingItems, revokeBody } from '../overlays/authModel.js'
 import { normalizeTemplates, sessionBody } from '../overlays/sessionModel.js'
 import { toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
 import { diffLayouts } from './drag.js'
-import { clickAction } from './model.js'
+import { clickAction, clickOutcome } from './model.js'
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /**
  * 把错误说成人话：接口不存在（宿主还没重载插件）和连不上宿主各有明确的提示
@@ -40,15 +44,17 @@ export function titleOf (card) {
 
 /**
  * 创建看板操作集。所有操作自己消化错误并用轻提示告知，不向界面抛异常
- * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number }, host?: ReturnType<typeof import('../host.js').createHostBridge> }} options
- * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），host 是宿主服务桥（打开会话、切换主区），测试时替换
+ * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number }, host?: ReturnType<typeof import('../host.js').createHostBridge>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore> }} options
+ * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），host 是宿主服务桥（打开会话、切换主区），notify 是通知仓库，测试时替换
  */
-export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {}, host = hostBridge }) {
+export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {}, host = hostBridge, notify = notifyStore }) {
   const openWindow = env.open ?? (url => window.open(url, '_blank', 'noopener'))
   const download = env.download ?? downloadJson
   const now = env.now ?? Date.now
   /** 宿主的模板列表，拿到一次就不再拉 */
   let templates = null
+  /** 正在等宿主执行动作的卡片：同一张卡片上一次点击没回来之前，再点不重复发 */
+  const running = new Set()
 
   const toast = (text, extra) => store.showToast({ text, ...extra })
   const errorText = err => describeError(toErrorState(err))
@@ -149,16 +155,289 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 点击卡片
-   * @param {string} id
+   * 把宿主为某个动作开的会话交到用户手里：能跳就跳过去，首条消息没发出去时填进输入框，实在不行让用户自己复制
+   * @param {string} id 卡片 id
+   * @param {object} session 宿主返回的 { sessionId, sent, draft, workspaceId, cwd, reason? }
+   * @param {string} message 宿主对这次动作的说明
+   * @returns {Promise<boolean>} 是否已经跳到会话
    */
-  function activate (id) {
+  async function followSession (id, session, message) {
+    let plan
+    try {
+      plan = await host.navigate(session)
+    } catch {
+      plan = planNavigation(session, {})
+    }
+    if (plan.status === 'failed') {
+      toast(t('actionFailed', { error: message || t(plan.notice) }))
+      return false
+    }
+    if (plan.status === 'manual') {
+      // 复用「让 AI 修改」对话框里「请手动复制首条消息」的那一屏
+      store.openOverlay({
+        kind: 'aiModify',
+        id,
+        initial: { manual: { notice: plan.notice, reason: typeof session.reason === 'string' ? session.reason : '', draft: plan.draft, sessionId: plan.sessionId, canOpen: plan.canOpen } }
+      })
+      return false
+    }
+    // 已经切到会话时看板随即卸载，这条提示只有还停在看板上才看得到
+    if (plan.notice && store.isViewing()) toast(t(plan.notice), { duration: 6000 })
+    return plan.status === 'navigated'
+  }
+
+  /**
+   * 按宿主返回的结果收尾：页面端动作在这里执行，宿主端动作显示结果，待授权则打开授权对话框
+   * @param {string} id
+   * @param {ReturnType<typeof clickOutcome>} outcome
+   * @returns {Promise<boolean>} 动作是否完成
+   */
+  async function settle (id, outcome) {
+    switch (outcome.do) {
+      case 'detail':
+        store.openOverlay({ kind: 'detail', id })
+        return true
+      case 'link': {
+        let inSidebar = false
+        if (outcome.target === 'sidebar') {
+          try { inSidebar = host.openInSidebar(outcome.url) === true } catch {}
+        }
+        // 右侧栏的浏览器用不了（宿主没有这个服务、没有会话）时退回新窗口
+        if (!inSidebar) openLink(outcome.url)
+        return true
+      }
+      case 'auth':
+        if (!openAuth(id)) toast(outcome.message || t('authNeeded'))
+        return false
+      case 'session':
+        return followSession(id, outcome.session, outcome.message)
+      case 'result':
+        toast(outcome.ok ? (outcome.message || t('actionDone')) : t('actionFailed', { error: outcome.message || t('runFailed') }))
+        return outcome.ok
+      default:
+        toast(t(outcome.reason === 'link' ? 'linkInvalid' : 'actionUnknown'))
+        return false
+    }
+  }
+
+  /**
+   * 请宿主执行一个动作并收尾。同一张卡片同时只发一个请求
+   * @param {string} id
+   * @param {() => Promise<unknown>} call 发请求的函数
+   * @param {(err: unknown) => boolean} [fallback] 请求失败时的退路，处理掉了返回 true
+   * @returns {Promise<boolean>} 动作是否完成；被防连点挡掉时为 false
+   */
+  async function execute (id, call, fallback) {
+    if (running.has(id)) return false
+    running.add(id)
+    let data
+    try {
+      data = await call()
+    } catch (err) {
+      running.delete(id)
+      if (fallback?.(err)) return true
+      fail('runActionOp', err)
+      return false
+    }
+    running.delete(id)
+    return settle(id, clickOutcome(data))
+  }
+
+  /**
+   * 点击卡片。打开详情不问宿主；其余动作交给宿主的点击接口，返回的 Promise 在动作收尾后才结束（界面据此显示忙碌状态）
+   * @param {string} id
+   * @returns {Promise<boolean>} 动作是否完成
+   */
+  async function activate (id) {
     const entry = store.getEntry(id)
-    if (!entry) return
+    if (!entry) return false
     const action = clickAction(entry.card, entry.runtime)
-    if (action.type === 'detail') store.openOverlay({ kind: 'detail', id })
-    else if (action.type === 'link') openLink(action.url)
-    else toast(t('clickUnsupported', { name: action.name }))
+    if (action.type === 'detail') {
+      store.openOverlay({ kind: 'detail', id })
+      return true
+    }
+    return execute(id, () => api.clickCard(id), err => {
+      // 宿主还没有点击接口（旧版本）时，打开链接这一种页面自己也能做
+      if (action.type !== 'link' || !(err?.status === 404 && err?.kind !== 'api')) return false
+      openLink(action.url)
+      return true
+    })
+  }
+
+  /**
+   * 点击卡片内容里的按钮组件。走与卡片点击相同的执行路径，由宿主按位置找到动作并执行
+   * @param {string} id
+   * @param {number} index 按钮在 view.children 里的下标
+   * @returns {Promise<boolean>}
+   */
+  async function pressButton (id, index) {
+    const entry = store.getEntry(id)
+    if (!entry) return false
+    const child = Array.isArray(entry.card.view?.children) ? entry.card.view.children[index] : null
+    const action = isObject(child) && isObject(child.action) ? child.action : null
+    if (!action) {
+      // 没配动作的按钮：卡片有内容等着授权时它就是「查看并授权」的入口，否则说明一下
+      if (!openAuth(id)) toast(t('buttonNoAction'))
+      return false
+    }
+    if (action.type === 'detail') {
+      store.openOverlay({ kind: 'detail', id })
+      return true
+    }
+    return execute(id, () => api.runAction(id, `view.children.${index}.action`))
+  }
+
+  /**
+   * 试跑一个已保存的动作（设置抽屉里的「测试」）。结果交还给调用方就地显示，页面端动作照常执行
+   * @param {string} id
+   * @param {string} where 动作的位置，如 onClick、rules.r1.actions.0
+   * @returns {Promise<{ ok: boolean, pending?: boolean, message: string }>}
+   */
+  async function testAction (id, where) {
+    let data
+    try {
+      data = await api.runAction(id, where)
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+    const outcome = clickOutcome(data)
+    if (outcome.do === 'result') return { ok: outcome.ok, message: outcome.message || t(outcome.ok ? 'actionDone' : 'runFailed') }
+    if (outcome.do === 'auth') return { ok: false, pending: true, message: outcome.message || t('authNeeded') }
+    if (outcome.do === 'invalid') return { ok: false, message: t(outcome.reason === 'link' ? 'linkInvalid' : 'actionUnknown') }
+    const ok = await settle(id, outcome)
+    return { ok, message: t(ok ? 'actionDone' : 'runFailed') }
+  }
+
+  /**
+   * 打开授权确认对话框
+   * @param {string} id
+   * @returns {boolean} 这张卡片没有待授权的内容时不打开，返回 false
+   */
+  function openAuth (id) {
+    const entry = store.getEntry(id)
+    if (!entry || pendingItems(entry.runtime).length === 0) return false
+    store.openOverlay({ kind: 'auth', id })
+    return true
+  }
+
+  /** 授权 / 撤销之后用宿主返回的运行时信息更新这张卡片；没带回来就整表重拉 */
+  async function adoptRuntime (id, data) {
+    if (isObject(data?.runtime)) store.setRuntime(id, data.runtime)
+    else await Promise.resolve(store.load()).catch(() => {})
+  }
+
+  /**
+   * 授权
+   * @param {string} id
+   * @param {{ fingerprints: string[] | 'all' }} body authModel.authorizeBody 的结果
+   * @returns {Promise<{ ok: boolean, message?: string }>}
+   */
+  async function authorize (id, body) {
+    try {
+      await adoptRuntime(id, await api.authorizeCard(id, body.fingerprints))
+      toast(t('authorizedToast'))
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+  }
+
+  /**
+   * 撤销一项授权
+   * @param {string} id
+   * @param {{ where: string, fingerprint: string }} item
+   * @returns {Promise<boolean>}
+   */
+  async function revokeAuth (id, item) {
+    try {
+      await adoptRuntime(id, await api.revokeCard(id, revokeBody(item)))
+      toast(t('revokedToast'))
+      return true
+    } catch (err) {
+      fail('revokeAuth', err)
+      return false
+    }
+  }
+
+  /**
+   * 设置或更换一个密钥参数。值只经过这一次调用，不进仓库、不进提示、不进日志
+   * @param {string} id
+   * @param {string} key 参数键
+   * @param {string} value
+   * @returns {Promise<{ ok: boolean, message?: string }>}
+   */
+  async function setSecret (id, key, value) {
+    try {
+      const data = await api.setSecret(id, key, value)
+      if (isObject(data?.runtime)) store.setRuntime(id, data.runtime)
+      else store.setSecretFlag(id, key, true)
+      toast(t('secretSavedToast'))
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+  }
+
+  /**
+   * 清除一个密钥参数
+   * @param {string} id
+   * @param {string} key
+   * @returns {Promise<{ ok: boolean, message?: string }>}
+   */
+  async function clearSecret (id, key) {
+    try {
+      const data = await api.clearSecret(id, key)
+      if (isObject(data?.runtime)) store.setRuntime(id, data.runtime)
+      else store.setSecretFlag(id, key, false)
+      toast(t('secretClearedToast'))
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+  }
+
+  /**
+   * 读取一张卡片的运行记录
+   * @param {string} id
+   * @returns {Promise<{ ok: true, list: unknown[] } | { ok: false, message: string }>}
+   */
+  async function loadRuns (id) {
+    try {
+      const data = await api.listRuns(id)
+      return { ok: true, list: Array.isArray(data?.list) ? data.list : [] }
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+  }
+
+  /** 打开通知弹层，顺带把列表拉成最新的 */
+  function openNotifications () {
+    store.openOverlay({ kind: 'notify' })
+    Promise.resolve(notify.load()).catch(() => {})
+  }
+
+  /**
+   * 点一条通知：标为已读，并定位到对应的卡片
+   * @param {{ id: string, cardId: string | null }} item
+   * @returns {'shown' | 'hidden' | 'gone' | 'none'} gone 表示卡片已经被删除（只标已读），none 表示这条通知不对应卡片
+   */
+  function openNotification (item) {
+    Promise.resolve(notify.markRead([item.id])).catch(() => {})
+    if (!item.cardId) return 'none'
+    if (!store.getEntry(item.cardId)) return 'gone'
+    // 先收起弹层再定位：卡片要滚动到可见并高亮，不能被弹层挡着
+    store.closeOverlay()
+    return store.locateCard(item.cardId) ?? 'gone'
+  }
+
+  /**
+   * 看板显示期间来了新通知：弹一条轻提示，点它打开通知弹层
+   * @param {{ title: string, body: string, cardTitle: string }} item
+   */
+  function notifyArrived (item) {
+    // 弹层开着时新通知直接出现在列表里，不用再提示一遍
+    if (store.getState().overlay?.kind === 'notify') return
+    toast(item.title || item.body || item.cardTitle || t('notifications'), { actionLabel: t('view'), duration: 6000, onAction: openNotifications })
   }
 
   /**
@@ -467,6 +746,19 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
 
   return {
     activate,
+    pressButton,
+    testAction,
+    openAuth,
+    authorize,
+    revokeAuth,
+    setSecret,
+    clearSecret,
+    loadRuns,
+    openNotifications,
+    openNotification,
+    notifyArrived,
+    markAllNotificationsRead: () => notify.markAllRead(),
+    reloadNotifications: () => notify.load(),
     openLink,
     refresh,
     duplicate,

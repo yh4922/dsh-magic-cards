@@ -173,3 +173,94 @@ export function listTemplates (options = {}) {
 export function createSession (body) {
   return request('/sessions', { body })
 }
+
+/**
+ * 读取通知列表（新的在前）与未读数
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ list: Array<{ id: string, at: number, cardId?: string, cardTitle?: string, title: string, body?: string, level: string, read: boolean }>, unread: number }>}
+ */
+export function listNotifications (options = {}) {
+  return request('/notifications', { signal: options.signal })
+}
+
+/**
+ * 把通知标为已读
+ * @param {{ ids?: string[], all?: boolean }} body 给 ids 标其中几条，all 为真标全部
+ * @returns {Promise<{ unread: number }>}
+ */
+export function markNotificationsRead (body) {
+  return request('/notifications/read', { body })
+}
+
+/**
+ * 点击卡片：由宿主决定做什么。返回 client 时由页面执行（打开详情 / 链接），否则是宿主已执行的结果，或待授权
+ * @param {string} id
+ * @returns {Promise<{ client?: { type: string, url?: string, target?: string }, ok?: boolean, pending?: boolean, message?: string }>}
+ */
+export function clickCard (id) {
+  return request(cardPath(id, '/click'), { body: {} })
+}
+
+/**
+ * 执行（试跑）规格里某个位置上的动作
+ * @param {string} id
+ * @param {string} where 动作的位置，如 onClick、rules.r1.actions.0、view.children.2.action
+ * @returns {Promise<{ client?: object, ok?: boolean, pending?: boolean, message?: string }>}
+ */
+export function runAction (id, where) {
+  return request(cardPath(id, '/actions/run'), { body: { where } })
+}
+
+/**
+ * 授权卡片里需要人工确认的内容
+ * @param {string} id
+ * @param {string[] | 'all'} fingerprints 逐项的内容指纹，或 'all'
+ * @returns {Promise<{ runtime: any }>}
+ */
+export function authorizeCard (id, fingerprints) {
+  return request(cardPath(id, '/authorize'), { body: { fingerprints } })
+}
+
+/**
+ * 撤销授权
+ * @param {string} id
+ * @param {{ fingerprint?: string, where?: string }} [target] 不给则撤销这张卡片的全部授权
+ * @returns {Promise<{ runtime: any }>}
+ */
+export function revokeCard (id, target = {}) {
+  return request(cardPath(id, '/revoke'), { body: target })
+}
+
+/** 密钥参数的路径 */
+const secretPath = (id, key) => cardPath(id, `/secrets/${encodeURIComponent(key)}`)
+
+/**
+ * 设置或更换一个密钥参数。值只放在这一次请求体里
+ * @param {string} id
+ * @param {string} key 参数键
+ * @param {string} value
+ * @returns {Promise<{ runtime?: any }>}
+ */
+export function setSecret (id, key, value) {
+  return request(secretPath(id, key), { method: 'PUT', body: { value } })
+}
+
+/**
+ * 清除一个密钥参数
+ * @param {string} id
+ * @param {string} key
+ * @returns {Promise<{ runtime?: any }>}
+ */
+export function clearSecret (id, key) {
+  return request(secretPath(id, key), { method: 'DELETE' })
+}
+
+/**
+ * 读取一张卡片最近的运行记录（数据源执行与动作执行，新的在前）
+ * @param {string} id
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ list: Array<{ at: number, kind: 'source' | 'action', sourceId?: string, action?: string, trigger?: string, ok: boolean, ms?: number, message?: string }> }>}
+ */
+export function listRuns (id, options = {}) {
+  return request(cardPath(id, '/runs'), { signal: options.signal })
+}

@@ -1,18 +1,22 @@
 /*
- * @Description: DSH 魔法卡片客户端入口：注入样式、注册侧栏入口（sidebar.panellist）与主区页面（main）
+ * @Description: DSH 魔法卡片客户端入口：注入样式、注册侧栏入口（sidebar.panellist）及其未读角标（sidebar.panellist.trailing）与主区页面（main），并启动应用级的实时连接
  * @Author: Yohann
  * @Date: 2026-12-24 15:05:00
  * @FilePath: /src/client/index.jsx
  */
+import { startApp } from './app.js'
 import { Board } from './board/Board.jsx'
 import { bindHost, PANEL_ID } from './host.js'
 import { bindLocale, t } from './i18n.js'
 import { WandIcon } from './icons.jsx'
-import { reportClientApply } from './probe.js'
+import { NavBadge } from './NavBadge.jsx'
+import { reportClientApply, watchM6 } from './probe.js'
 import css from './styles.css'
 
 export { PANEL_ID }
 const SIDEBAR_SLOT = 'sidebar.panellist'
+/** 侧栏条目行尾的非交互内容（计数等），用与条目相同的 id 注册 */
+const BADGE_SLOT = 'sidebar.panellist.trailing'
 const MAIN_SLOT = 'main'
 
 export const inject = ['slots', 'locale']
@@ -60,5 +64,31 @@ export function apply (ctx) {
       try { if (typeof dispose === 'function') dispose() } catch {}
     }
     try { console.error('[magic-cards] client apply failed, plugin stays inactive:', err) } catch {}
+    return
   }
+
+  // 角标与应用级连接是锦上添花：各自单独兜住，失败了入口和看板照常可用
+  const m6 = { badge: 'pending', live: 'pending' }
+  try {
+    ctx.slots.inject(BADGE_SLOT, () => {
+      // 宿主没有这个槽位时回调不会被调用，角标就一直不出现
+      const off = ctx.slots.register({ name: BADGE_SLOT, id: PANEL_ID }, NavBadge)
+      m6.badge = 'registered'
+      return off
+    })
+  } catch (err) {
+    m6.badge = 'failed'
+    try { console.warn('[magic-cards] sidebar badge unavailable:', err) } catch {}
+  }
+  try {
+    // 看板没显示时这条连接只收通知；看板挂载后复用它并切成可见
+    ctx.effect(() => startApp(), 'magic-cards: live')
+    m6.live = 'started'
+  } catch (err) {
+    m6.live = 'failed'
+    try { console.warn('[magic-cards] app-level live connection unavailable:', err) } catch {}
+  }
+  try {
+    ctx.effect(() => watchM6(m6), 'magic-cards: probe')
+  } catch {}
 }

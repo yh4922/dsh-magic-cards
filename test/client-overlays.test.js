@@ -174,8 +174,22 @@ test('卡片菜单：项目齐全，按锚点定位，所属卡片高亮', () =>
   assert.equal(gone.includes('mc-menu'), false, '卡片已经不在时菜单不渲染')
 })
 
-test('详情抽屉：头部、主数值、趋势图、统计、页签、告警规则与底部按钮', () => {
-  const html = renderBoard({ overlay: { kind: 'detail', id: 'c_price' } })
+test('详情抽屉：头部、主数值、趋势图、统计、页签、运行记录、告警规则与底部按钮', () => {
+  const iso = ms => new Date(ms).toISOString()
+  const runs = {
+    status: 'ready',
+    message: '',
+    list: [
+      { kind: 'source', at: iso(NOW - 3 * 60000), sourceId: 'main', ok: true, ms: 3200, count: 1 },
+      { kind: 'action', at: iso(NOW - 3 * 60000), trigger: 'rule', ruleId: 'r1', where: 'rules.r1.actions.0', type: 'notify', ok: true, message: '已发送通知', count: 1 },
+      { kind: 'action', at: iso(NOW - 3 * 60000), trigger: 'rule', ruleId: 'r1', where: 'rules.r1.actions.1', type: 'webhook', ok: false, pending: true, message: '待授权', count: 1 },
+      { kind: 'source', at: iso(NOW - 60000), sourceId: 'rate', ok: false, error: 'HTTP 502', ms: 120, count: 3 },
+      { kind: 'source', at: iso(NOW - 6 * 3600000), sourceId: 'main', ok: false, skipped: '浏览器未运行', count: 1 },
+      { kind: 'action', at: iso(NOW - 7 * 3600000), trigger: 'click', where: 'onClick', type: 'command', ok: false, message: '<b>退出码 1</b>', ms: 15 },
+      { kind: 'action', at: iso(NOW - 8 * 3600000), trigger: 'test', where: 'rules.r1.actions.0', type: 'notify', ok: true, message: '' }
+    ]
+  }
+  const html = renderBoard({ overlay: { kind: 'detail', id: 'c_price', initial: { runs } } })
   assertClean(html)
   const layer = overlayOf(html)
   assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim light"><\/div><aside class="mc-drawer" role="dialog" aria-modal="true" aria-label="卡片详情" tabindex="-1">/)
@@ -192,19 +206,66 @@ test('详情抽屉：头部、主数值、趋势图、统计、页签、告警�
   assert.ok(layer.includes('<div class="x"><span>11-24</span><span>12-02</span><span>12-09</span><span>12-17</span><span>12-24</span></div>'))
   assert.ok(layer.includes('<div class="mc-stats"><div><span>当前</span><b>2,899</b></div><div><span>最高</span><b>3,299</b></div><div><span>最低</span><b>2,899</b></div></div>'))
 
-  // 页签：默认「运行记录」，列出各数据源的当前状态
+  // 页签：默认「运行记录」，数据源执行与动作执行分开标注，失败、跳过、待授权都带原因
   assert.deepEqual([...layer.matchAll(/role="tab" id="mcx-tab-(\w+)" data-tab="\w+" aria-selected="(\w+)" aria-controls="mcx-tabpanel" tabindex="(-?\d)">([^<]+)</g)].map(match => match.slice(1)), [['runs', 'true', '0', '运行记录'], ['raw', 'false', '-1', '原始数据'], ['sources', 'false', '-1', '数据源']])
   assert.ok(layer.includes('<div id="mcx-tabpanel" role="tabpanel" aria-labelledby="mcx-tab-runs"><div class="mc-list">'))
-  assert.match(layer, /<div class="mc-li"><i class="mc-st"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v mc-ell" title="成功">main · 成功<\/span><\/div>/)
-  assert.match(layer, /<div class="mc-li"><i class="mc-st err"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v mc-err mc-ell" title="HTTP 502">rate · HTTP 502<\/span><\/div>/)
+  const rows = [...layer.matchAll(/<div class="mc-li"><i class="mc-st([^"]*)"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v (?:mc-err )?mc-ell" title="[^"]*">(.*?)<\/span>(?:<span class="v">([^<]+)<\/span>)?<\/div>/g)].map(match => [match[1].trim(), match[2], match[3] ?? ''])
+  assert.deepEqual(rows, [
+    ['', '数据源 main · 成功', '3.2 秒'],
+    ['', '桌面通知（规则 r1 触发） · 已发送通知', ''],
+    ['off', 'Webhook（规则 r1 触发） · 待授权，没有执行', ''],
+    ['err', '数据源 rate · HTTP 502 ×3', '120 毫秒'],
+    ['off', '数据源 main · 已跳过：浏览器未运行', ''],
+    ['err', '执行命令（点击触发） · &lt;b&gt;退出码 1&lt;/b&gt;', '15 毫秒'],
+    ['', '桌面通知（手动测试） · 成功', '']
+  ])
+  assert.equal(layer.includes('<b>退出码'), false, '运行记录里的文字只当纯文本')
 
-  // 告警规则只读
-  assert.ok(layer.includes('<h3>告警规则</h3><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span></div><div class="mc-sub mc-tn mc-s12">冷却 12 小时</div></div>'))
+  // 告警规则只读；宿主没给规则状态时按「还没有触发过」
+  assert.ok(layer.includes('<h3>告警规则</h3><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span></div><div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 还没有触发过</div></div>'))
+  assert.equal(layer.includes('已授权'), false, '宿主没说已授权就不显示')
 
   // 底部：数据里有链接时出现「打开链接」
   const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
   assert.deepEqual([...foot.matchAll(/<button class="mc-btn" type="button"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['打开链接', '让 AI 修改', '设置'])
   assert.equal(count(html, '<aside'), 1)
+
+  // 运行记录的其余状态：读取中（刚打开）、读取失败、还没有记录
+  assert.ok(overlayOf(renderBoard({ overlay: { kind: 'detail', id: 'c_price' } })).includes('<p class="mc-sub mc-s12" role="status">正在读取运行记录…</p>'))
+  const failed = overlayOf(renderBoard({ overlay: { kind: 'detail', id: 'c_price', initial: { runs: { status: 'error', list: [], message: '卡片接口不存在' } } } }))
+  assert.match(failed, /<div class="mc-row" role="alert"><span class="mc-err mc-s12">运行记录读取失败：卡片接口不存在<\/span><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">重试<\/button><\/div>/)
+  assert.ok(overlayOf(renderBoard({ overlay: { kind: 'detail', id: 'c_price', initial: { runs: { status: 'ready', list: [], message: '' } } } })).includes('<p class="mc-sub mc-s12">还没有运行记录。</p>'))
+})
+
+test('详情抽屉：规则的触发状态、各处的待授权标记与撤销授权入口', () => {
+  const card = priceCard({
+    onClick: { type: 'command', command: 'git pull' },
+    sources: [{ id: 'main', type: 'command', config: { command: 'df -h' }, schedule: { mode: 'interval', every: 1, unit: 'm' } }]
+  })
+  const runtime = {
+    ...priceRuntime(),
+    pendingAuth: [
+      { kind: 'webhook', where: 'rules.r1.actions.1', value: 'https://hooks.example.com/x', fingerprint: 'fp_hook' },
+      { kind: 'command', where: 'onClick', value: 'git pull', fingerprint: 'fp_click' }
+    ],
+    authorized: [{ kind: 'command', where: 'sources.main', value: 'df -h', fingerprint: 'fp_src', grantedAt: '2026-12-24T03:00:00.000Z' }],
+    rules: { r1: { lastFiredAt: new Date(NOW - 8 * 3600000).toISOString(), matched: true } }
+  }
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(card, runtime)] }, storage: null })
+  const actions = ui.createBoardActions({ store })
+  const render = initialTab => renderToStaticMarkup(createElement(ui.DetailDrawer, { store, actions, id: 'c_price', initialTab, initialRuns: { status: 'ready', list: [], message: '' } }))
+  const html = render('runs')
+  assert.ok(html.includes('<span class="mc-pill">Webhook</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">Webhook 待授权</button><span class="mc-tag warn">当前满足</span></div>'), '待授权的动作旁边有标记，规则当前满足时也标出来')
+  assert.match(html, /<div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 上次触发 (今天|\d\d-\d\d) \d\d:\d\d<\/div>/)
+  assert.ok(html.includes('<h3>需要授权的动作</h3><div class="mc-row"><span class="mc-s12">点击卡片时</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权</button></div>'), '点击事件上的命令单独列出')
+  const sources = render('sources')
+  assert.ok(sources.includes('<dt>授权</dt><dd class="mc-row"><span class="mc-tag ok"><svg class="mc-i s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>已授权</span><button class="mc-a mc-linkbtn" type="button">撤销授权</button></dd>'), '已授权的数据源可以撤销')
+
+  // 规则当前不满足
+  const calm = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(priceCard(), { ...priceRuntime(), rules: { r1: { lastFiredAt: null, matched: false } } })] }, storage: null })
+  const quiet = renderToStaticMarkup(createElement(ui.DetailDrawer, { store: calm, actions: ui.createBoardActions({ store: calm }), id: 'c_price' }))
+  assert.ok(quiet.includes('冷却 12 小时 · 还没有触发过 · 当前未满足</div>'))
+  assert.equal(quiet.includes('需要授权的动作'), false)
 })
 
 test('详情抽屉：原始数据与数据源页签；没有历史、没有数值、没有链接时相应的部分不出现', () => {
@@ -229,7 +290,8 @@ test('详情抽屉：原始数据与数据源页签；没有历史、没有数�
   assert.equal(plain.includes('mc-stats'), false)
   assert.equal(plain.includes('mc-big'), false)
   assert.ok(plain.includes('<div class="mc-sub mc-s12 mc-tn">还没有数据</div>'))
-  assert.ok(plain.includes('这张卡片没有数据源。'))
+  assert.ok(plain.includes('正在读取运行记录…'), '运行记录要等接口返回')
+  assert.ok(renderToStaticMarkup(createElement(ui.DetailDrawer, { store: plainStore, actions: ui.createBoardActions({ store: plainStore }), id: 'c_note', initialTab: 'sources' })).includes('这张卡片没有数据源。'))
   assert.equal(plain.includes('告警规则'), false, '没有规则时不出这一节')
   assert.equal(plain.includes('打开链接'), false)
   assert.ok(plain.includes('<svg class="mc-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l4 4v12H6z'), '没有图标的卡片用便签图标')
@@ -239,7 +301,7 @@ test('详情抽屉：原始数据与数据源页签；没有历史、没有数�
   assert.ok(renderToStaticMarkup(createElement(ui.DetailDrawer, { store: linkStore, actions: ui.createBoardActions({ store: linkStore }), id: 'c_link' })).includes('打开链接'), '点击动作是链接时也出现')
 })
 
-test('设置抽屉：通用、外观与刷新、动态参数表单、只读规则与底部按钮', () => {
+test('设置抽屉：通用、点击动作、外观与刷新、动态参数表单、规则列表与底部按钮', () => {
   const html = renderBoard({ overlay: { kind: 'settings', id: 'c_price' } })
   assertClean(html)
   const layer = overlayOf(html)
@@ -249,8 +311,9 @@ test('设置抽屉：通用、外观与刷新、动态参数表单、只读规�
 
   // 通用
   assert.ok(layer.includes('在卡片上显示<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="在卡片上显示标题" tabindex="0"></span></span><input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
-  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><\/select>/)
+  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="session">发起 AI 会话<\/option><option value="notify">桌面通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '七种动作都可以选')
   assert.equal(layer.includes('链接地址'), false, '点击动作是「打开详情」时不出地址输入框')
+  assert.equal(layer.includes('保存后需要授权才会执行'), false)
   assert.match(layer, /<select class="mc-in" aria-label="关联项目" title="关联项目（后续版本提供）" disabled=""><option value="" selected="">不关联<\/option><\/select>/)
   assert.deepEqual([...layer.matchAll(/<span class="mc-pill">([^<]+)<button class="mc-pillx" type="button" aria-label="移除标签「([^」]+)」"/g)].map(match => match[1]), ['监控', '购物'])
   assert.match(layer, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加<\/button>/)
@@ -283,17 +346,29 @@ test('设置抽屉：通用、外观与刷新、动态参数表单、只读规�
   assert.ok(layer.includes('<label class="mc-f"><span>重试次数</span><input class="mc-in mono" type="text" inputMode="decimal" value="2"/></label>'))
   assert.ok(layer.includes('<div class="mc-row"><span class="mc-lbl">降价时通知</span><span class="mc-sp"></span><span class="mc-sw on" role="switch" aria-checked="true" aria-label="降价时通知" tabindex="0"></span></div>'))
   assert.match(layer, /<div class="mc-f"><span>超时<\/span><div class="mc-row"><input class="mc-in w48 mc-tn" type="text" inputMode="decimal" aria-label="超时" value="30"\/><select class="mc-in w72" aria-label="间隔单位"><option value="s" selected="">秒/)
-  assert.ok(layer.includes('<div class="mc-f"><span>比价接口令牌</span><div class="mc-secret"><input class="mc-in" type="password" readOnly="" placeholder="••••••••" aria-label="比价接口令牌" value=""/><span class="mc-tag">未设置</span><button class="mc-btn sm" type="button" disabled="" title="更换（后续版本提供）">更换</button></div></div>'), '密钥只显示状态，不显示也不能在这里填值')
+  assert.ok(layer.includes('<div class="mc-f"><span>比价接口令牌</span><div class="mc-use"><span>当前没有任何地方使用这个密钥。</span></div><div class="mc-secret"><input class="mc-in" type="password" readOnly="" tabindex="-1" aria-label="比价接口令牌" value=""/><span class="mc-tag">未设置</span><button class="mc-btn sm" type="button">设置</button></div></div>'), '密钥只显示状态；没设置时只有「设置」，没有「清除」；上方说明它会被用在哪里')
 
-  // 宿主说密钥已经设置：标签换成「已设置」，「更换」仍然禁用
+  // 宿主说密钥已经设置：标签换成「已设置」，可以更换或清除
   const withSecret = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
-  assert.ok(withSecret.includes('aria-label="比价接口令牌" value=""/><span class="mc-tag ok">已设置</span><button class="mc-btn sm" type="button" disabled="" title="更换（后续版本提供）">更换</button>'))
+  assert.match(withSecret, /placeholder="••••••••" aria-label="比价接口令牌" value=""\/><span class="mc-tag ok"><svg[^>]*>.*?<\/svg>已设置<\/span><button class="mc-btn sm" type="button">更换<\/button><button class="mc-btn sm" type="button">清除<\/button><\/div>/)
   assert.equal(withSecret.includes('未设置'), false)
   const unset = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: false, other: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
   assert.ok(unset.includes('<span class="mc-tag">未设置</span>') && !unset.includes('已设置'))
 
-  // 规则只读、底部按钮；没有改动时「保存」不可点
-  assert.ok(layer.includes('告警规则<span class="mc-sp"></span><span class="mc-sub mc-s12 mc-w400">只读，规则编辑后续版本提供</span></h3><div class="mc-rule">'))
+  // 密钥会被用在哪里：位置 + 目标（展开参数后的主机名），不是 https 的醒目提示；内容只当纯文本
+  const used = priceCard({
+    sources: [
+      { id: 'main', type: 'http', config: { url: '{{params.url}}/api?key={{secret.token}}' }, schedule: { mode: 'manual' } },
+      { id: 'legacy', type: 'http', config: { url: 'http://old.example.com/<b>x</b>', headers: { 'X-Token': '{{secret.token}}' } }, schedule: { mode: 'manual' } }
+    ],
+    rules: [{ id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'command', command: 'curl -H "T: {{secret.token}}" https://x' }], cooldownMin: 1 }]
+  })
+  const usage = overlayOf(renderBoard({ list: [entryOf(used, priceRuntime())], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(usage, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">发送到 shop\.example\.com<\/b><\/li><li><span>数据源 legacy<\/span><b class="mc-mono">发送到 old\.example\.com<\/b><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>第 1 条告警规则的第 1 个动作<\/span><b>传给本机命令<\/b><\/li><\/ul><span>填写前请确认上面的目标是你信任的地址：保存后，卡片每次运行都会把密钥发到那里。<\/span><\/div><div class="mc-secret">/, '说明放在输入框上方')
+  assert.equal(usage.includes('<b>x</b>'), false)
+
+  // 规则列表（收起状态）、底部按钮；没有改动时「保存」不可点
+  assert.match(layer, /<h3>告警规则<span class="mc-sp"><\/span><button class="mc-btn sm" type="button"><svg.*?<\/svg>添加规则<\/button><\/h3><datalist id="mcx-rule-fields"><option value="main.price"><\/option><option value="main.url"><\/option><option value="rate.usd"><\/option><\/datalist><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price<\/span><span class="mc-pill">发生变化<\/span>时<\/div><div class="mc-row"><span class="mc-pill">桌面通知<\/span><span class="mc-pill">Webhook<\/span><span class="mc-sp"><\/span><span class="mc-sub mc-s12">冷却 12 小时<\/span><\/div><div class="mc-row"><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">编辑<\/button><button class="mc-btn sm" type="button">删除规则<\/button><\/div><\/div><\/div>/, '字段候选来自各数据源当前的数据')
   const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
   assert.match(foot, /^<div class="mc-wf"><button class="mc-btn" type="button"><svg.*?<\/svg>让 AI 修改<\/button><span class="mc-sp"><\/span><button class="mc-btn" type="button">取消<\/button><button class="mc-btn pri" type="button" disabled="">保存<\/button><\/div>/)
   assert.equal(layer.includes('mc-ferr'), false, '规格合法时没有错误提示')
@@ -314,8 +389,21 @@ test('设置抽屉：自定义尺寸、链接动作、间隔低于下限的就�
   assert.ok(layer.includes('<small class="mc-ferr" role="alert"><svg class="mc-i s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3zM12 10v4.5M12 17.5v.01"></path></svg>这类数据源的刷新间隔不能小于 5 分钟</small>'), '间隔小于最小间隔时就地提示')
   assert.equal(layer.includes('<span class="mc-mono">main</span> ·'), false, '只有一个数据源时不必标名字')
 
-  const session = overlayOf(renderBoard({ list: [entryOf(priceCard({ onClick: { type: 'session', prompt: '看看' } }))], overlay: { kind: 'settings', id: 'c_price' } }))
-  assert.match(session, /<option value="keep" selected="">保持原动作（session）<\/option>/, '还不能编辑的动作原样保留')
+  const session = overlayOf(renderBoard({ list: [entryOf(priceCard({ onClick: { type: 'session', prompt: '看看 <b>这张</b>卡片' } }))], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(session, /<option value="session" selected="">发起 AI 会话<\/option>/)
+  assert.match(session, /<label class="mc-f"><span>提示词<\/span><textarea class="mc-in mc-ta" placeholder="会带着卡片当前的数据发给 AI">看看 &lt;b&gt;这张&lt;\/b&gt;卡片<\/textarea><\/label>/)
+
+  // 需要授权的动作：就地提示；已保存且待授权 / 已授权的，在旁边标出来
+  const command = priceCard({ onClick: { type: 'command', command: 'git pull', cwd: 'D:\\repo', timeoutMs: 30000 } })
+  const pendingClick = overlayOf(renderBoard({ list: [entryOf(command, { ...priceRuntime(), pendingAuth: [{ kind: 'command', where: 'onClick', value: 'git pull\nD:\\repo', fingerprint: 'fp1' }] })], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(pendingClick, /<option value="command" selected="">执行命令<\/option>/)
+  assert.ok(pendingClick.includes('保存后需要授权才会执行</p>'))
+  assert.match(pendingClick, /<label class="mc-f"><span>命令<\/span><textarea class="mc-in mono mc-ta">git pull<\/textarea><\/label>/)
+  assert.ok(pendingClick.includes('aria-label="超时（秒）" value="30"/>'))
+  assert.ok(pendingClick.includes('<div class="mc-row"><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权</button></div>'))
+  const grantedClick = overlayOf(renderBoard({ list: [entryOf(command, { ...priceRuntime(), authorized: [{ kind: 'command', where: 'onClick', value: 'git pull\nD:\\repo', fingerprint: 'fp1' }] })], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(grantedClick, /已授权<\/span><button class="mc-a mc-linkbtn" type="button">撤销授权<\/button><\/div>/)
+  assert.equal(grantedClick.includes('保存后需要授权才会执行'), false, '已经授权过的动作不再提示')
 
   const bare = normalizeCard({ id: 'c_note', title: '便签', showTitle: false, skin: 'solid', color: 'c5', layout: { x: 1, y: 1, w: 6, h: 4 } }, { now: NOW })
   const plain = overlayOf(renderBoard({ list: [entryOf(bare)], overlay: { kind: 'settings', id: 'c_note' } }))

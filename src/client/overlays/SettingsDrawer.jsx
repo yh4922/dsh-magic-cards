@@ -1,20 +1,25 @@
 /*
- * @Description: 卡片设置抽屉：通用项、外观与刷新、按参数定义动态生成的表单、只读的告警规则；保存时只提交改动过的字段
+ * @Description: 卡片设置抽屉：通用项与点击动作、外观与刷新、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除）、告警规则编辑、授权状态；保存时只提交改动过的字段
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/SettingsDrawer.jsx
  */
 import { useEffect, useRef, useState } from 'react'
 import { COLORS, SKINS } from '../../shared/spec.js'
+import { deepEqual } from '../../shared/util.js'
 import { describeError, titleOf } from '../board/actions.js'
 import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { toText } from '../widgets/calc.js'
+import { AuthDialog } from './AuthDialog.jsx'
+import { authByWhere } from './authModel.js'
 import { FieldError, Segmented, Select, Swatches, Switch } from './controls.jsx'
-import { RuleList } from './DetailDrawer.jsx'
 import { ConfirmDialog } from './Dialogs.jsx'
-import { addTag, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
+import { ActionFields, AuthMark, RuleEditor } from './RuleEditor.jsx'
+import { fieldOptions, sourceOptions } from './ruleModel.js'
+import { secretUsages } from './secretModel.js'
+import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
 const NO_ERRORS = Object.freeze({ fields: {}, rest: [], message: null })
 const UNITS = ['s', 'm', 'h']
@@ -33,9 +38,10 @@ function dayOptions () {
 
 /**
  * 一个数据源的定时设置：按间隔（数值 + 单位）/ 固定时刻（可增删多条）/ 仅手动
- * @param {{ source: any, showName: boolean, error?: string, onChange: (change: object) => void }} props
+ * @param {{ source: any, showName: boolean, error?: string, mark?: any, onChange: (change: object) => void }} props
+ * mark 是这个数据源的授权状态标记（本机命令、本地文件才有）；有它的时候即使只有一个数据源也把名称那一行显示出来
  */
-function ScheduleField ({ source, showName, error, onChange }) {
+function ScheduleField ({ source, showName, error, mark, onChange }) {
   const modes = [
     { value: 'interval', label: t('modeInterval') },
     { value: 'times', label: t('modeTimes') },
@@ -45,7 +51,7 @@ function ScheduleField ({ source, showName, error, onChange }) {
   const name = t(`srcType_${source.type}`) === `srcType_${source.type}` ? source.type : t(`srcType_${source.type}`)
   return (
     <div className='mc-f'>
-      {showName && <span><span className='mc-mono'>{source.id}</span> · {name}</span>}
+      {(showName || mark) && <span className='mc-row'><span><span className='mc-mono'>{source.id}</span> · {name}</span>{mark}</span>}
       <div className='mc-row wrap'>
         <Segmented
           label={t('fieldRefresh')}
@@ -82,28 +88,116 @@ function ScheduleField ({ source, showName, error, onChange }) {
 }
 
 /**
- * 按参数定义渲染一个表单项
- * @param {{ def: any, value: any, error?: string, secretSet?: boolean, onChange: (value: any) => void }} props
- * secretSet 只对密钥参数有意义：宿主说这个密钥是否已经设置
+ * 密钥参数：只显示「已设置 / 未设置」；设置或更换时展开一个密码输入框。
+ * 输入的值只在这个组件的局部状态里，提交的那一刻就清空，不进表单、不进仓库
+ * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void }} props
+ * usages 是这个密钥在规格里被用到的位置：填写之前先让用户看清它会被发到哪里
  */
-function ParamField ({ def, value, error, secretSet, onChange }) {
+function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+
+  function cancel () {
+    setValue('')
+    setError(null)
+    setEditing(false)
+  }
+
+  async function submit () {
+    if (busy || value === '') return
+    const secret = value
+    // 先清空再提交：值交给请求之后，界面上就不再留着它
+    setValue('')
+    setBusy(true)
+    setError(null)
+    const result = await onSave(secret)
+    setBusy(false)
+    if (result.ok) setEditing(false)
+    else setError(result.message || t('runFailed'))
+  }
+
+  return (
+    <div className='mc-f'>
+      <span>{label}</span>
+      <div className='mc-use'>
+        {usages.length === 0
+          ? <span>{t('secretUnused')}</span>
+          : (
+            <>
+              <span>{t('secretUsedAt')}</span>
+              <ul>
+                {usages.map(usage => (
+                  <li key={usage.where}>
+                    {/* 位置与目标都来自卡片规格，只当纯文本显示 */}
+                    <span>{usage.whereText}</span>
+                    <b className={usage.kind === 'host' || usage.kind === 'dynamic' ? 'mc-mono' : undefined}>{usage.text}</b>
+                    {usage.insecure && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageInsecure')}</span>}
+                  </li>
+                ))}
+              </ul>
+              <span>{t('secretTrustHint')}</span>
+            </>
+            )}
+      </div>
+      {editing
+        ? (
+          // 两种状态各带 key：结构相近，不带 key 时 React 会复用同一个输入框节点，autoFocus 不生效，焦点也会留在被复用的按钮上
+          <div key='edit' className='mc-secret'>
+            <input
+              className='mc-in'
+              type='password'
+              autoComplete='new-password'
+              autoFocus
+              value={value}
+              placeholder={t('secretPlaceholder')}
+              aria-label={label}
+              readOnly={busy}
+              onChange={event => setValue(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submit()
+                } else if (event.key === 'Escape') {
+                  // 只收起这个输入框，不要把整个抽屉关掉
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (!busy) cancel()
+                }
+              }}
+            />
+            <button className='mc-btn sm pri' type='button' disabled={busy || value === ''} onClick={submit}>{busy ? t('saving') : t('save')}</button>
+            <button className='mc-btn sm' type='button' disabled={busy} onClick={cancel}>{t('cancel')}</button>
+          </div>
+          )
+        : (
+          <div key='view' className='mc-secret'>
+            <input className='mc-in' type='password' value='' readOnly tabIndex={-1} placeholder={isSet ? '••••••••' : undefined} aria-label={label} />
+            <span className={isSet ? 'mc-tag ok' : 'mc-tag'}>{isSet && <Icon name='check' size={12} />}{t(isSet ? 'secretSet' : 'secretUnset')}</span>
+            <button className='mc-btn sm' type='button' onClick={() => setEditing(true)}>{t(isSet ? 'secretChange' : 'secretSetup')}</button>
+            {isSet && <button className='mc-btn sm' type='button' onClick={onAskClear}>{t('secretClear')}</button>}
+          </div>
+          )}
+      <FieldError text={error} />
+    </div>
+  )
+}
+
+/**
+ * 按参数定义渲染一个表单项
+ * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void }} props
+ * secretSet、secretUsages 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里；密钥的保存与清除不经过表单，直接走各自的接口
+ */
+function ParamField ({ def, value, error, secretSet, secretUsages: usages, onChange, onSecretSave, onSecretClear }) {
   const label = toText(def.label) || def.key
   const invalid = error ? true : undefined
   if (def.type === 'switch') {
     return <div className='mc-row'><span className='mc-lbl'>{label}</span><span className='mc-sp' /><Switch label={label} checked={value === true} onChange={onChange} /></div>
   }
   if (def.type === 'secret') {
-    // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」；填写与更换随凭据服务接入（动作与告警里程碑）
-    return (
-      <div className='mc-f'>
-        <span>{label}</span>
-        <div className='mc-secret'>
-          <input className='mc-in' type='password' value='' readOnly placeholder='••••••••' aria-label={label} />
-          <span className={secretSet ? 'mc-tag ok' : 'mc-tag'}>{t(secretSet ? 'secretSet' : 'secretUnset')}</span>
-          <button className='mc-btn sm' type='button' disabled title={t('comingSoon', { name: t('secretChange') })}>{t('secretChange')}</button>
-        </div>
-      </div>
-    )
+    // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」
+    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} onSave={onSecretSave} onAskClear={onSecretClear} />
   }
   if (def.type === 'select') {
     const options = selectOptions(def).map(option => ({ value: option.key, label: option.label }))
@@ -153,7 +247,12 @@ export function SettingsDrawer ({ store, actions, id }) {
   const [form, setForm] = useState(() => specToForm(entry?.card))
   const [server, setServer] = useState(NO_ERRORS)
   const [saving, setSaving] = useState(false)
-  /** 有未保存的改动时要先确认的去向：'close' 关闭抽屉，'ai' 转去「让 AI 修改」；null 表示没在确认 */
+  /**
+   * 正在等用户确认的事；null 表示没在确认。
+   * { kind: 'close' | 'ai' } 有未保存的改动时关闭抽屉 / 转去「让 AI 修改」；
+   * { kind: 'secret', key, label } 清除一个密钥；{ kind: 'revoke', item } 撤销一项授权；
+   * { kind: 'auth' } 授权确认对话框（叠在抽屉上面，关掉后回到抽屉，没保存的改动还在）
+   */
   const [confirming, setConfirming] = useState(null)
   /** 正在输入的新标签；null 表示没在输入 */
   const [tagDraft, setTagDraft] = useState(null)
@@ -179,10 +278,16 @@ export function SettingsDrawer ({ store, actions, id }) {
   }
 
   const dirty = isDirty(base, form)
-  const errors = { ...server.fields, ...validateForm(base, form) }
-  const blocked = Object.keys(validateForm(base, form)).length > 0
+  const local = validateForm(base, form)
+  const errors = { ...server.fields, ...local }
+  const blocked = Object.keys(local).length > 0
   const schema = (Array.isArray(base.params?.schema) ? base.params.schema : []).filter(def => def && typeof def === 'object' && typeof def.key === 'string' && def.key)
-  const rules = Array.isArray(base.rules) ? base.rules : []
+  const baseForm = specToForm(base)
+  // 授权状态说的是宿主手里已保存的规格：只有表单上对应的那一项没改过，才把标记显示在它旁边
+  const auth = authByWhere(entry.runtime)
+  const openAuth = () => setConfirming({ kind: 'auth' })
+  const askRevoke = item => setConfirming({ kind: 'revoke', item })
+  const clickSaved = deepEqual(form.click, baseForm.click)
 
   /** 改表单的同时清掉宿主上次返回的错误：它说的是上一次提交的内容 */
   const change = update => {
@@ -195,7 +300,7 @@ export function SettingsDrawer ({ store, actions, id }) {
 
   const requestClose = () => {
     if (saving) return
-    if (dirty) setConfirming('close')
+    if (dirty) setConfirming({ kind: 'close' })
     else store.closeOverlay()
   }
   closeRef.current = requestClose
@@ -203,16 +308,32 @@ export function SettingsDrawer ({ store, actions, id }) {
   /** 「让 AI 修改」会换掉这个抽屉：有没保存的改动时同样先问一句 */
   const requestAi = () => {
     if (saving) return
-    if (dirty) setConfirming('ai')
+    if (dirty) setConfirming({ kind: 'ai' })
     else actions.requestAiModify(id)
   }
 
   async function save () {
     if (saving || blocked || !dirty) return
+    const change = formToPatch(base, form)
+    // 先在页面上用同一套规格校验查一遍，不合格就不发请求，把问题标到对应的字段上
+    const problems = checkPatch(base, change.patch)
+    if (problems.length > 0) {
+      setServer({ ...mapServerErrors(problems, base), message: null })
+      return
+    }
     setSaving(true)
-    const result = await actions.saveSettings(id, formToPatch(base, form))
+    const result = await actions.saveSettings(id, change)
     if (result.ok) {
-      store.closeOverlay()
+      // 改了告警规则时留在抽屉里：新保存的动作可能要授权，也只有保存之后才能测试
+      const latest = store.getEntry(id)?.card
+      if (change.patch.rules === undefined || !latest) {
+        store.closeOverlay()
+        return
+      }
+      setBase(latest)
+      setForm(specToForm(latest))
+      setServer(NO_ERRORS)
+      setSaving(false)
       return
     }
     const mapped = mapServerErrors(result.errors, base)
@@ -244,9 +365,51 @@ export function SettingsDrawer ({ store, actions, id }) {
   const sizeOptions = SIZE_PRESETS.map(preset => ({ value: `${preset.w}x${preset.h}`, label: t('sizeLabel', { name: t(`size_${preset.key}`), w: preset.w, h: preset.h }) }))
   // 当前尺寸不是任何一个快捷档（拖手柄缩放出来的）时，多显示一项「自定义」
   if (!sizeOptions.some(option => option.value === sizeValue)) sizeOptions.push({ value: sizeValue, label: t('sizeLabel', { name: t('size_custom'), w: form.w, h: form.h }) })
-  const clickOptions = [{ value: 'detail', label: t('clickDetail') }, { value: 'link', label: t('clickLink') }]
-  // 规格里是本里程碑还不能编辑的动作（发起会话、执行命令等）：原样保留，除非用户主动改成别的
-  if (form.clickType === 'keep') clickOptions.push({ value: 'keep', label: t('clickKeep', { name: toText(base.onClick?.type) }) })
+
+  let confirm = null
+  if (confirming?.kind === 'close' || confirming?.kind === 'ai') {
+    confirm = (
+      <ConfirmDialog
+        title={t('discardTitle')}
+        body={t('discardBody')}
+        confirmLabel={t('discardConfirm')}
+        cancelLabel={t('discardCancel')}
+        danger
+        onConfirm={() => (confirming.kind === 'ai' ? actions.requestAiModify(id) : store.closeOverlay())}
+        onCancel={() => setConfirming(null)}
+      />
+    )
+  } else if (confirming?.kind === 'secret') {
+    confirm = (
+      <ConfirmDialog
+        title={t('secretClearTitle', { name: confirming.label })}
+        body={t('secretClearBody')}
+        confirmLabel={t('secretClear')}
+        danger
+        onConfirm={() => {
+          setConfirming(null)
+          actions.clearSecret(id, confirming.key).then(result => { if (!result.ok) actions.notify(t('opFailed', { action: t('secretClear'), error: result.message ?? '' })) })
+        }}
+        onCancel={() => setConfirming(null)}
+      />
+    )
+  } else if (confirming?.kind === 'revoke') {
+    confirm = (
+      <ConfirmDialog
+        title={t('revokeTitle')}
+        body={t('revokeBody')}
+        confirmLabel={t('revokeAuth')}
+        danger
+        onConfirm={() => {
+          setConfirming(null)
+          actions.revokeAuth(id, confirming.item)
+        }}
+        onCancel={() => setConfirming(null)}
+      />
+    )
+  } else if (confirming?.kind === 'auth') {
+    confirm = <AuthDialog store={store} actions={actions} id={id} onClose={() => setConfirming(null)} />
+  }
 
   return (
     <>
@@ -277,23 +440,14 @@ export function SettingsDrawer ({ store, actions, id }) {
                 <FieldError text={errors.title} />
               </div>
               <div className='mc-f'>
-                <span>{t('fieldOnClick')}</span>
-                <Select label={t('fieldOnClick')} value={form.clickType} options={clickOptions} onChange={clickType => set({ clickType })} />
-              </div>
-            </div>
-            {form.clickType === 'link' && (
-              <label className='mc-f'>
-                <span>{t('fieldLinkUrl')}</span>
-                <input className='mc-in mono' type='text' inputMode='url' value={form.clickUrl} placeholder='https://' aria-invalid={errors.clickUrl ? true : undefined} onChange={event => set({ clickUrl: event.target.value })} />
-                <FieldError text={errors.clickUrl} />
-              </label>
-            )}
-            <div className='mc-g2'>
-              <div className='mc-f'>
                 <span>{t('fieldProject')}</span>
                 {/* 项目关联在会话内入口的里程碑接入，先只有「不关联」 */}
                 <Select label={t('fieldProject')} value='' options={[{ value: '', label: t('projectNone') }]} onChange={() => {}} disabled title={t('comingSoon', { name: t('fieldProject') })} />
               </div>
+            </div>
+            <ActionFields form={form.click} onChange={click => set({ click })} errors={errors} prefix='click' label={t('fieldOnClick')} granted={clickSaved && auth.get('onClick')?.state === 'granted'} />
+            {clickSaved && auth.has('onClick') && <div className='mc-row'><AuthMark auth={auth.get('onClick')} onAuth={openAuth} onRevoke={askRevoke} /></div>}
+            <div className='mc-g2'>
               <div className='mc-f'>
                 <span>{t('fieldTags')}</span>
                 <div className='mc-row wrap'>
@@ -356,21 +510,48 @@ export function SettingsDrawer ({ store, actions, id }) {
             {form.sources.length === 0
               ? <p className='mc-sub mc-s12 mc-p0'>{t('noSourcesRefresh')}</p>
               : form.sources.map((source, index) => (
-                <ScheduleField key={source.id || index} source={source} showName={form.sources.length > 1} error={errors[`source:${source.id}`]} onChange={patch => setSource(index, patch)} />
+                <ScheduleField
+                  key={source.id || index}
+                  source={source}
+                  showName={form.sources.length > 1}
+                  error={errors[`source:${source.id}`]}
+                  mark={auth.has(`sources.${source.id}`) ? <AuthMark auth={auth.get(`sources.${source.id}`)} onAuth={openAuth} onRevoke={askRevoke} /> : null}
+                  onChange={patch => setSource(index, patch)}
+                />
               ))}
           </div>
           {schema.length > 0 && (
             <div className='mc-sec'>
               <h3>{t('secParams')}{base.createdBy === 'ai' && <span className='mc-tag acc'>{t('paramsByAi')}</span>}</h3>
               {schema.map(def => (
-                <ParamField key={def.key} def={def} value={form.params[def.key]} error={errors[`param:${def.key}`]} secretSet={isSecretSet(entry.runtime, def.key)} onChange={value => setParam(def.key, value)} />
+                <ParamField
+                  key={def.key}
+                  def={def}
+                  value={form.params[def.key]}
+                  error={errors[`param:${def.key}`]}
+                  secretSet={isSecretSet(entry.runtime, def.key)}
+                  // 密钥交给宿主后用的是已保存的规格，所以按已保存的那一版算，不按表单里没保存的改动
+                  secretUsages={def.type === 'secret' ? secretUsages(card, def.key) : undefined}
+                  onChange={value => setParam(def.key, value)}
+                  onSecretSave={value => actions.setSecret(id, def.key, value)}
+                  onSecretClear={() => setConfirming({ kind: 'secret', key: def.key, label: toText(def.label) || def.key })}
+                />
               ))}
             </div>
           )}
-          <div className='mc-sec'>
-            <h3>{t('rulesTitle')}<span className='mc-sp' /><span className='mc-sub mc-s12 mc-w400'>{t('rulesReadonly')}</span></h3>
-            {rules.length === 0 ? <p className='mc-sub mc-s12 mc-p0'>{t('noRules')}</p> : <RuleList rules={rules} />}
-          </div>
+          <RuleEditor
+            card={base}
+            rules={form.rules}
+            baseRules={baseForm.rules}
+            onChange={rules => set({ rules })}
+            errors={errors}
+            fields={fieldOptions(entry.runtime)}
+            sources={sourceOptions(base)}
+            auth={auth}
+            onAuth={openAuth}
+            onRevoke={askRevoke}
+            onTest={where => actions.testAction(id, where)}
+          />
         </div>
         <div className='mc-wf'>
           <button className='mc-btn' type='button' disabled={saving} onClick={requestAi}><Icon name='spark' />{t('menuAi')}</button>
@@ -379,17 +560,7 @@ export function SettingsDrawer ({ store, actions, id }) {
           <button className='mc-btn pri' type='button' disabled={saving || blocked || !dirty} onClick={save}>{saving ? t('saving') : t('save')}</button>
         </div>
       </aside>
-      {confirming && (
-        <ConfirmDialog
-          title={t('discardTitle')}
-          body={t('discardBody')}
-          confirmLabel={t('discardConfirm')}
-          cancelLabel={t('discardCancel')}
-          danger
-          onConfirm={() => (confirming === 'ai' ? actions.requestAiModify(id) : store.closeOverlay())}
-          onCancel={() => setConfirming(null)}
-        />
-      )}
+      {confirm}
     </>
   )
 }

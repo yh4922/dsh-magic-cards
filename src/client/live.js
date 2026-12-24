@@ -1,5 +1,5 @@
 /*
- * @Description: 实时客户端：WebSocket 协议处理（纯逻辑）、断线退避重连、心跳、上报页面可见性与视口内的卡片
+ * @Description: 实时客户端：WebSocket 协议处理（纯逻辑）、断线退避重连、心跳、上报页面可见性与视口内的卡片；应用级连接在看板不显示时只收通知
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/live.js
@@ -105,11 +105,11 @@ export function applyCardData (entry, frame) {
 /**
  * 处理服务端发来的一帧（收到帧 → 状态变更），不碰 DOM 和网络
  * @param {unknown} frame parseFrame 的结果
- * @param {{ store: { applyCardData: Function, setLive: Function }, reload: () => unknown, now?: () => number }} env
- * reload 重新拉取卡片列表（仓库在合并时会保留本地正在拖拽的布局）
+ * @param {{ store: { applyCardData: Function, setLive: Function }, reload: () => unknown, notify?: { applyNew: Function, applyState: Function } | null, now?: () => number }} env
+ * reload 重新拉取卡片列表（仓库在合并时会保留本地正在拖拽的布局）；notify 是通知仓库，没给时通知类的帧只认不处理
  * @returns {string | null} 处理了的帧类型；不认识的帧返回 null
  */
-export function handleFrame (frame, { store, reload, now = Date.now }) {
+export function handleFrame (frame, { store, reload, notify = null, now = Date.now }) {
   if (!isObject(frame)) return null
   switch (frame.type) {
     case 'hello':
@@ -125,6 +125,12 @@ export function handleFrame (frame, { store, reload, now = Date.now }) {
     case 'cards.changed':
       reload()
       return 'cards.changed'
+    case 'notify.new':
+      notify?.applyNew(frame.item, frame.unread)
+      return 'notify.new'
+    case 'notify.state':
+      notify?.applyState(frame.unread)
+      return 'notify.state'
     case 'pong':
       return 'pong'
     default:
@@ -193,9 +199,11 @@ function normalizeIds (ids) {
 
 /**
  * 创建实时连接。定时器、WebSocket 与可见性探测都可注入，测试里不需要真实的网络和时钟
- * @param {{ store: { applyCardData: Function, setLive: Function, load: Function }, url?: string | null, WebSocketImpl?: any, timers?: { setTimeout: Function, clearTimeout: Function, setInterval: Function, clearInterval: Function }, isPageVisible?: () => boolean, watchVisibility?: (listener: () => void) => () => void }} options
+ * @param {{ store: { applyCardData: Function, setLive: Function, load: Function }, notify?: { applyNew: Function, applyState: Function, load: Function } | null, boardShown?: boolean, url?: string | null, WebSocketImpl?: any, timers?: { setTimeout: Function, clearTimeout: Function, setInterval: Function, clearInterval: Function }, isPageVisible?: () => boolean, watchVisibility?: (listener: () => void) => () => void }} options
+ * notify 是通知仓库（可不给）；boardShown 是看板此刻是否显示着，缺省为真。
+ * 应用级的连接以 boardShown: false 创建：连着但上报不可见、不订阅任何卡片，只收通知；看板挂载后用 setBoardShown 切换
  */
-export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVisible = defaultPageVisible, watchVisibility = defaultWatchVisibility }) {
+export function createLiveClient ({ store, notify = null, boardShown = true, url, WebSocketImpl, timers, isPageVisible = defaultPageVisible, watchVisibility = defaultWatchVisibility }) {
   const clock = timers ?? {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: id => clearTimeout(id),
@@ -212,10 +220,16 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
   let pollTimer = null
   let offVisibility = null
   let ids = []
+  /** 看板是否显示着：不显示时不拉卡片列表、不上报视口，宿主也就不会往这条连接推卡片数据 */
+  let shown = boardShown !== false
   /** 上一次成功发出的 view 内容，用来跳过没有变化的上报 */
   let lastView = null
 
   const isOpen = () => socket !== null && socket.readyState === 1
+  /** 重新拉卡片列表；看板没显示时不拉（它每次挂载都会自己拉一次） */
+  const reloadCards = () => { if (shown) Promise.resolve(store.load()).catch(() => {}) }
+  /** 重新拉通知：断线期间的通知推送都丢了，要靠它把未读数对回来 */
+  const reloadNotify = () => { if (notify) Promise.resolve(notify.load()).catch(() => {}) }
 
   /** 发一帧；连接没开着时丢弃并返回 false */
   function send (frame) {
@@ -234,7 +248,7 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
       clock.clearTimeout(viewTimer)
       viewTimer = null
     }
-    const frame = { type: 'view', visible: running && isPageVisible(), ids }
+    const frame = { type: 'view', visible: running && shown && isPageVisible(), ids: shown ? ids : [] }
     const key = JSON.stringify(frame)
     if (key === lastView) return
     if (send(frame)) lastView = key
@@ -295,13 +309,16 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
       pingTimer = clock.setInterval(() => send({ type: 'ping' }), PING_INTERVAL_MS)
       flushView()
       // 断线期间的推送都丢了，重连成功后重新拉一次列表作为基线
-      if (everConnected) Promise.resolve(store.load()).catch(() => {})
+      if (everConnected) {
+        reloadCards()
+        reloadNotify()
+      }
       everConnected = true
     }
     ws.onmessage = event => {
       if (socket !== ws) return
       try {
-        handleFrame(parseFrame(event?.data), { store, reload: () => Promise.resolve(store.load()).catch(() => {}) })
+        handleFrame(parseFrame(event?.data), { store, notify, reload: reloadCards })
       } catch (err) {
         // 一帧处理失败不能让连接的回调抛出去，否则后面的推送都收不到
         try { console.error('[magic-cards] live frame failed:', err) } catch {}
@@ -316,7 +333,7 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
   }
 
   return {
-    /** 看板挂载时调用：建立连接并开始上报 */
+    /** 建立连接并开始上报（插件加载后调用一次；重复调用无效） */
     start () {
       if (running) return
       running = true
@@ -325,10 +342,29 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
       offVisibility = watchVisibility(scheduleView)
       // 兜底轮询：只在连接没开着、页面又在前台时才真的去拉
       pollTimer = clock.setInterval(() => {
-        if (!isOpen() && isPageVisible()) Promise.resolve(store.load()).catch(() => {})
+        if (isOpen() || !isPageVisible()) return
+        reloadCards()
+        reloadNotify()
       }, POLL_FALLBACK_MS)
       connect()
     },
+    /**
+     * 看板挂载 / 卸载时切换。连接本身不动，只是告诉宿主要不要往这里推卡片数据
+     * @param {boolean} next
+     */
+    setBoardShown (next) {
+      const value = next === true
+      if (value === shown) return
+      shown = value
+      // 看板卸载后视口跟踪也停了，留着旧的 id 没有意义
+      if (!shown) ids = []
+      // 不走防抖：切走时要让宿主马上停推，切回来时要马上恢复
+      if (running) flushView()
+    },
+    /** 看板此刻是否显示着 */
+    isBoardShown: () => shown,
+    /** 连接是否已启动（不代表已连上） */
+    isRunning: () => running,
     /**
      * 更新视口内的卡片
      * @param {Iterable<string>} next
@@ -339,7 +375,7 @@ export function createLiveClient ({ store, url, WebSocketImpl, timers, isPageVis
       ids = sorted
       if (running) scheduleView()
     },
-    /** 看板卸载时调用：告诉宿主页面不可见，然后断开 */
+    /** 插件卸载时调用：告诉宿主页面不可见，然后断开 */
     stop () {
       if (!running) return
       running = false

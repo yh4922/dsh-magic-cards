@@ -1,15 +1,16 @@
 /*
- * @Description: 设置抽屉的表单模型（纯函数）：规格 ⇄ 表单值的转换、就地校验、只提交改动过的字段、宿主校验错误到字段的映射
+ * @Description: 设置抽屉的表单模型（纯函数）：规格 ⇄ 表单值的转换、就地校验、只提交改动过的字段、保存前的本地规格校验、校验错误到字段的映射
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/settingsModel.js
  */
 import { MIN_INTERVAL_SEC, TITLE_MAX } from '../../shared/limits.js'
 import { validateSchedule } from '../../shared/schedule.js'
-import { COLORS, SKINS } from '../../shared/spec.js'
+import { COLORS, SKINS, validateCard } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
 import { t } from '../i18n.js'
 import { durationText } from './detailModel.js'
+import { actionFormErrors, actionToForm, formToAction, formToRule, ruleFormErrors, rulesToForm } from './ruleModel.js'
 
 /** 尺寸快捷档：小 3×2、中 3×3、宽 6×2、大 6×4 */
 export const SIZE_PRESETS = Object.freeze([
@@ -24,6 +25,8 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const NUMBER_RE = /^[+-]?(\d+\.?\d*|\.\d+)$/
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*([smh])$/
 const HTTP_RE = /^https?:\/\//i
+/** 动作表单里有对应输入框的字段：宿主报的错落在这些字段上时显示在输入框下面，其余的显示在动作类型下面 */
+const ACTION_FIELDS = ['url', 'command', 'cwd', 'to', 'title', 'prompt']
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = value => (typeof value === 'string' ? value : (typeof value === 'number' && Number.isFinite(value) ? String(value) : ''))
@@ -209,19 +212,17 @@ function paramDefs (card) {
 /**
  * 卡片规格 → 设置表单的值
  * @param {any} card
- * @returns {{ title: string, showTitle: boolean, clickType: 'detail' | 'link' | 'keep', clickUrl: string, tags: string[], skin: string, color: string, w: number, h: number, sources: Array<{ id: string, type: string } & ReturnType<typeof scheduleToForm>>, params: Record<string, unknown> }}
- * clickType 的 keep 表示保留规格里原有的其他动作（发起会话、执行命令等，本里程碑不可编辑）
+ * @returns {{ title: string, showTitle: boolean, click: ReturnType<typeof actionToForm>, tags: string[], skin: string, color: string, w: number, h: number, sources: Array<{ id: string, type: string } & ReturnType<typeof scheduleToForm>>, params: Record<string, unknown>, rules: ReturnType<typeof rulesToForm> }}
+ * click 是「点击卡片时」的动作表单，rules 是告警规则的表单（见 ruleModel.js）
  */
 export function specToForm (card) {
-  const onClick = isObject(card?.onClick) ? card.onClick : { type: 'detail' }
   const values = isObject(card?.params?.values) ? card.params.values : {}
   const params = {}
   for (const def of paramDefs(card)) params[def.key] = paramToForm(def, values[def.key])
   return {
     title: text(card?.title),
     showTitle: card?.showTitle !== false,
-    clickType: onClick.type === 'link' ? 'link' : (onClick.type === 'detail' || onClick.type === undefined ? 'detail' : 'keep'),
-    clickUrl: onClick.type === 'link' ? text(onClick.url) : '',
+    click: actionToForm(card?.onClick),
     tags: (Array.isArray(card?.tags) ? card.tags : []).filter(tag => typeof tag === 'string' && tag),
     skin: SKINS.includes(card?.skin) ? card.skin : 'plain',
     color: COLORS.includes(card?.color) ? card.color : 'c1',
@@ -232,7 +233,8 @@ export function specToForm (card) {
       type: text(source.type),
       ...scheduleToForm(source.schedule, source.type)
     })),
-    params
+    params,
+    rules: rulesToForm(card)
   }
 }
 
@@ -252,12 +254,13 @@ export function addTag (tags, input) {
  * @param {any} card
  * @param {ReturnType<typeof specToForm>} form
  * @returns {Record<string, string>} 字段键 → 原因；空对象表示可以保存。
- * 字段键：title、clickUrl、source:<数据源id>、param:<参数key>
+ * 字段键：title、click.<字段>、source:<数据源id>、param:<参数key>、rules.<下标>.when / when.<下标> / actions / actions.<下标>.<字段> / cooldown
  */
 export function validateForm (card, form) {
   const errors = {}
   if (form.title.trim().length > TITLE_MAX) errors.title = t('errTitleLong', { n: TITLE_MAX })
-  if (form.clickType === 'link' && form.clickUrl.trim() === '') errors.clickUrl = t('errUrlRequired')
+  const click = actionFormErrors(form.click)
+  for (const key of Object.keys(click)) errors[`click.${key}`] = click[key]
   for (const source of form.sources) {
     const problem = scheduleError(source, source.type)
     if (problem) errors[`source:${source.id}`] = problem
@@ -272,6 +275,13 @@ export function validateForm (card, form) {
       errors[`param:${def.key}`] = t('errUrlScheme')
     }
   }
+  const base = rulesToForm(card)
+  form.rules.forEach((rule, index) => {
+    // 没动过的规则不查：规格里原来就有的写法（哪怕页面觉得不够好）不该拦着用户保存别的改动
+    if (rule.origin !== -1 && deepEqual(rule, base[rule.origin])) return
+    const problems = ruleFormErrors(rule)
+    for (const key of Object.keys(problems)) errors[`rules.${index}.${key}`] = problems[key]
+  })
   return errors
 }
 
@@ -297,9 +307,10 @@ export function formToPatch (card, form) {
   const title = form.title.trim()
   if (title !== base.title) patch.title = title
   if (form.showTitle !== base.showTitle) patch.showTitle = form.showTitle
-  if (form.clickType !== base.clickType || (form.clickType === 'link' && form.clickUrl.trim() !== base.clickUrl)) {
-    if (form.clickType === 'link') patch.onClick = { ...(card?.onClick?.type === 'link' ? card.onClick : {}), type: 'link', url: form.clickUrl.trim() }
-    else if (form.clickType === 'detail') patch.onClick = { type: 'detail' }
+  // 换了类型又换回来时，其他类型的输入框里可能留着内容，表单值不同但动作其实没变：以转换出来的动作为准
+  if (!deepEqual(form.click, base.click)) {
+    const onClick = formToAction(form.click, card?.onClick)
+    if (!deepEqual(onClick, formToAction(base.click, card?.onClick))) patch.onClick = onClick
   }
   if (!deepEqual(form.tags, base.tags)) patch.tags = [...form.tags]
   if (form.skin !== base.skin) patch.skin = form.skin
@@ -324,12 +335,33 @@ export function formToPatch (card, form) {
     patch.params = { schema: card.params.schema, values }
   }
 
+  if (!deepEqual(form.rules, base.rules)) {
+    const originals = Array.isArray(card?.rules) ? card.rules : []
+    // 没改过的规则原样带回（连同表单不认识的字段），改过的才重新生成
+    patch.rules = form.rules.map(rule => (
+      rule.origin !== -1 && deepEqual(rule, base.rules[rule.origin]) ? originals[rule.origin] : formToRule(rule, originals[rule.origin])
+    ))
+  }
+
   const size = form.w !== base.w || form.h !== base.h ? { w: form.w, h: form.h } : null
   return { patch, size }
 }
 
 /**
- * 把宿主返回的校验错误（code 1001 的 errors）分到对应的字段上，分不到的放在抽屉顶部
+ * 保存前在页面上用同一套规格校验（shared/spec.js 的 validateCard）先查一遍，不合格就不发请求
+ * @param {any} card 当前的卡片规格
+ * @param {object} patch formToPatch 得到的改动
+ * @returns {Array<{ path: string, message: string }>} 空数组表示合格
+ */
+export function checkPatch (card, patch) {
+  if (!isObject(card) || Object.keys(patch).length === 0) return []
+  const before = new Set(validateCard(card).errors.map(item => `${item.path}\n${item.message}`))
+  // 只报这次改动带来的问题：规格里原来就有的问题不该拦着用户保存别的改动（宿主自己会再校验一遍）
+  return validateCard({ ...card, ...patch }).errors.filter(item => !before.has(`${item.path}\n${item.message}`))
+}
+
+/**
+ * 把校验错误（宿主返回的 code 1001 的 errors，或页面自己用 validateCard 查出来的）分到对应的字段上，分不到的放在抽屉顶部
  * @param {Array<{ path: string, message: string }>} errors
  * @param {any} card
  * @returns {{ fields: Record<string, string>, rest: string[] }}
@@ -345,12 +377,22 @@ export function mapServerErrors (errors, card) {
     let key = null
     const source = /^sources\.(\d+)\.schedule/.exec(path)
     const param = /^params\.values\.([^.]+)/.exec(path)
+    const click = /^onClick(?:\.(\w+))?/.exec(path)
+    const rule = /^rules\.(\d+)\.(when|actions|cooldownMin)(?:\.(\d+)(?:\.(\w+))?)?/.exec(path)
     if (path === 'title') key = 'title'
-    else if (path === 'onClick' || path.startsWith('onClick.')) key = 'clickUrl'
+    else if (click) key = `click.${ACTION_FIELDS.includes(click[1]) ? click[1] : 'type'}`
     else if (path === 'tags') key = 'tags'
     else if (path === 'layout' || path.startsWith('layout.')) key = 'size'
     else if (source && sources[Number(source[1])]) key = `source:${text(sources[Number(source[1])].id)}`
     else if (param) key = `param:${param[1]}`
+    else if (rule) {
+      // 规则的下标与提交的顺序一致，也就是表单里的顺序
+      const base = `rules.${rule[1]}`
+      if (rule[2] === 'when') key = `${base}.when`
+      else if (rule[2] === 'cooldownMin') key = `${base}.cooldown`
+      else if (rule[3] === undefined) key = `${base}.actions`
+      else key = `${base}.actions.${rule[3]}.${ACTION_FIELDS.includes(rule[4]) ? rule[4] : 'type'}`
+    }
     if (key === null) rest.push(path ? `${path}：${message}` : message)
     // 同一个字段有多条时只显示第一条，改掉一条再保存就能看到下一条
     else if (!Object.hasOwn(fields, key)) fields[key] = message

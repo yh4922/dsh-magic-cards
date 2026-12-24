@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主服务桥：把页面端 ctx 上的 uiWorkspace / layout / sessions / workspaces 包成带降级的函数交给看板；「拿到会话接口的结果后怎么导航」是纯函数
+ * @Description: 宿主服务桥：把页面端 ctx 上的 uiWorkspace / layout / sessions / workspaces / sidebarRight 包成带降级的函数交给看板；「拿到会话接口的结果后怎么导航」是纯函数
  * @Author: Yohann
  * @Date: 2026-12-24 18:40:00
  * @FilePath: /src/client/host.js
@@ -261,6 +261,38 @@ export function createHostBridge ({ getCtx, env = {} }) {
   }
 
   /**
+   * 在宿主右侧栏的浏览器页签里打开一个地址（sidebarRight.openTab('browser', { params: { url } })）。
+   * 右侧栏是跟着会话走的：主区显示着看板时没有「当前会话」，宿主会抛错；
+   * 这时先把主区切回会话再试一次，还不行就切回看板并返回 false，由调用方退回新窗口打开
+   * @param {string} url 已确认是 http / https 的地址
+   * @returns {boolean} 是否交给了右侧栏
+   */
+  function openInSidebar (url) {
+    if (typeof url !== 'string' || url === '') return false
+    const open = () => {
+      const service = serviceWith('sidebarRight', 'openTab')
+      if (!service) return false
+      service.openTab('browser', { params: { url } })
+      return true
+    }
+    try {
+      return open()
+    } catch (first) {
+      if (!selectPanel(null)) {
+        report('sidebarRight.openTab', first)
+        return false
+      }
+      try {
+        return open()
+      } catch (err) {
+        report('sidebarRight.openTab', err)
+        selectPanel(PANEL_ID)
+        return false
+      }
+    }
+  }
+
+  /**
    * 依次执行一组导航步骤
    * @param {ReturnType<typeof planNavigation>['steps']} steps
    * @returns {Promise<string | null>} 全部完成返回 null；否则返回失败的那一步所依赖的能力名
@@ -319,6 +351,7 @@ export function createHostBridge ({ getCtx, env = {} }) {
       layout: pick('layout', ['selectPanel', 'beginNavigation']),
       workspaces: pick('workspaces', ['create']),
       sessions: methodNames(safeGet(ctx, 'sessions')),
+      sidebarRight: pick('sidebarRight', ['openTab', 'openResource']),
       capabilities: capabilities()
     }
   }
@@ -334,6 +367,7 @@ export function createHostBridge ({ getCtx, env = {} }) {
     resolveWorkspace,
     syncSessions,
     copyText,
+    openInSidebar,
     navigate,
     describe
   }

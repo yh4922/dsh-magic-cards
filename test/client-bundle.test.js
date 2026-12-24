@@ -21,7 +21,7 @@ const skip = fs.existsSync(bundleFile) ? false : '尚未构建 lib/client.js，�
 /** 在隔离的 vm 上下文里执行产物，返回注册信息与桩环境的观察记录 */
 function loadBundle () {
   const code = fs.readFileSync(bundleFile, 'utf8')
-  const seen = { registered: null, styles: [], posts: [] }
+  const seen = { registered: null, styles: [], posts: [], timers: [], cleared: [] }
   const sandbox = {
     window: { __ModuleLoader__: { load (entry) { seen.registered = entry } } },
     document: {
@@ -35,6 +35,11 @@ function loadBundle () {
     },
     navigator: { language: 'zh-CN' },
     console: { error () {}, log () {} },
+    // 应用级的实时连接与探测要用定时器；这里的运行环境没有 WebSocket，连接会停在「未连接」，只留下兜底轮询的定时器
+    setTimeout: (fn, ms) => { seen.timers.push(['timeout', ms]); return seen.timers.length },
+    clearTimeout () {},
+    setInterval: (fn, ms) => { seen.timers.push(['interval', ms]); return seen.timers.length },
+    clearInterval: id => { seen.cleared.push(id) },
     fetch: async (url, init) => {
       seen.posts.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined })
       return { status: 200, json: async () => ({ code: 0, msg: 'success', data: { ok: true } }) }
@@ -57,11 +62,12 @@ test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React
   assert.equal(code.includes('dangerouslySetInnerHTML'), false, '卡片内容不允许以 HTML 方式注入')
   assert.equal(/@deepseek-ai\/dsh-client-/.test(code), false, '不引用宿主的界面组件包')
   assert.equal(/document\.body\.(append|appendChild|prepend|insertBefore)/.test(code), false, '浮层都画在看板根节点内，不往 body 上挂节点')
-  // 看板、组件库、各浮层、拖拽、实时连接与整套样式、中英文案加起来约 215KB；留一点余量，超过说明有不该打进来的东西
-  assert.ok(Buffer.byteLength(code) < 256 * 1024, '产物应在 256KB 以内')
+  assert.equal(/localStorage\.setItem\([^)]*(secret|password|value)/i.test(code), false, '密钥的值不写进 localStorage')
+  // 看板、组件库、各浮层、拖拽、实时连接、通知与授权、规则与动作的编辑表单、整套样式与中英文案加起来约 330KB；留一点余量，超过说明有不该打进来的东西
+  assert.ok(Buffer.byteLength(code) < 400 * 1024, '产物应在 400KB 以内')
 })
 
-test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可移除样式、上报探测；ctx 异常时不抛错', { skip }, async () => {
+test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角标三个槽位、注入并可移除样式、启动应用级连接、上报探测；ctx 异常时不抛错', { skip }, async () => {
   const { seen } = loadBundle()
   const required = []
   // 工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用
@@ -99,8 +105,8 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   }
   mod.apply(ctx)
 
-  assert.deepEqual(registrations.map(item => item.options.name), ['main', 'sidebar.panellist'])
-  const [main, sidebar] = registrations
+  assert.deepEqual(registrations.map(item => item.options.name), ['main', 'sidebar.panellist', 'sidebar.panellist.trailing'])
+  const [main, sidebar, badge] = registrations
   assert.equal(main.options.key, 'magic-cards')
   assert.equal(sidebar.options.id, 'magic-cards')
   assert.equal(sidebar.options.order, -10)
@@ -109,6 +115,14 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   const icon = sidebar.component({ size: 18, active: true })
   assert.equal(icon.type, 'svg')
   assert.equal(icon.props.width, 18)
+  // 角标：用与侧栏条目相同的 id 注册到行尾槽位，组件外面包着自己的错误边界
+  assert.equal(JSON.stringify(badge.options), JSON.stringify({ name: 'sidebar.panellist.trailing', id: 'magic-cards' }))
+  const mark = badge.component({ wide: true, active: false })
+  assert.equal(typeof mark.type, 'function')
+  assert.equal(mark.props.children.props.wide, true)
+  assert.equal(badge.component({ wide: false }).props.children.props.wide, false)
+  // 应用级连接：apply 之后就启动；这里没有 WebSocket，只留下 30 秒一次的兜底轮询
+  assert.deepEqual(seen.timers, [['interval', 30000]])
 
   assert.equal(seen.styles.length, 1)
   const css = seen.styles[0].textContent
@@ -134,8 +148,10 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   const body = hellos[0].body
   assert.equal(body.event, 'client.apply')
   const probed = seen.posts.filter(post => post.url !== '/api/dsh-magic-cards/dev/client-hello').map(post => post.url).sort()
-  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/dev/selftest', '/api/dsh-magic-cards/stats'])
-  assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.host', 'probe.stats'])
+  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/dev/selftest', '/api/dsh-magic-cards/notifications', '/api/dsh-magic-cards/stats'], '加载时就拉一次通知，角标不等看板打开')
+  assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.host', 'probe.m6', 'probe.stats'])
+  const m6 = hellos.find(post => post.body.event === 'probe.m6').body
+  assert.deepEqual([m6.badgeSlot, m6.appLive, m6.liveStatus, m6.connected, m6.via], ['registered', 'started', 'offline', false, 'location'], '角标槽位注册成功；这里没有 WebSocket，连接如实报未连接')
   const host = hellos.find(post => post.body.event === 'probe.host').body
   assert.equal(host.bound, true)
   assert.deepEqual(host.uiWorkspace, { openSession: 'function', startSession: 'undefined', openWorkspace: 'undefined', connectWorkspace: 'undefined' })
@@ -154,8 +170,21 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
 
   for (const dispose of disposers) dispose()
   assert.equal(seen.styles.length, 0, '清理后样式节点应被移除')
+  assert.deepEqual(seen.cleared, [1], '插件卸载时应用级连接随之停止，不留定时器')
 
   assert.doesNotThrow(() => mod.apply({ effect () { throw new Error('boom') } }))
   assert.doesNotThrow(() => mod.apply({ effect: callback => callback(), locale: null, slots: { inject () { throw new Error('boom') } } }))
   assert.equal(seen.styles.length, 0, '注册失败时已注入的样式应被撤销')
+  // 宿主没有角标槽位（注入时抛错）：入口与看板照常注册，只是没有角标
+  const partial = []
+  assert.doesNotThrow(() => mod.apply({
+    get: () => undefined,
+    effect: callback => callback(),
+    locale: null,
+    slots: {
+      inject (key, callback) { if (key === 'sidebar.panellist.trailing') throw new Error('no such slot'); callback(); return () => {} },
+      register (options) { partial.push(options.name); return () => {} }
+    }
+  }))
+  assert.deepEqual(partial, ['main', 'sidebar.panellist'])
 })

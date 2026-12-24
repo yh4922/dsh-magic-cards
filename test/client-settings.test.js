@@ -1,5 +1,5 @@
 /*
- * @Description: 设置表单的纯逻辑测试：规格 ⇄ 表单值的转换、就地校验、只提交改动、宿主校验错误到字段的映射
+ * @Description: 设置表单的纯逻辑测试：规格 ⇄ 表单值的转换、就地校验、只提交改动、保存前的本地规格校验、校验错误到字段的映射
  * @Author: Yohann
  * @Date: 2026-12-24 17:25:00
  * @FilePath: /test/client-settings.test.js
@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   addTag,
+  checkPatch,
   formToParam,
   formToPatch,
   formToSchedule,
@@ -23,6 +24,7 @@ import {
   splitSeconds,
   validateForm
 } from '../src/client/overlays/settingsModel.js'
+import { actionToForm, emptyActionForm, ruleToForm } from '../src/client/overlays/ruleModel.js'
 import { MIN_INTERVAL_SEC } from '../src/shared/limits.js'
 import { validateSchedule } from '../src/shared/schedule.js'
 import { normalizeCard, validateCard } from '../src/shared/spec.js'
@@ -157,8 +159,7 @@ test('specToForm：把规格整理成表单值', () => {
   assert.deepEqual(form, {
     title: '显示器到手价',
     showTitle: true,
-    clickType: 'detail',
-    clickUrl: '',
+    click: emptyActionForm('detail'),
     tags: ['监控'],
     skin: 'plain',
     color: 'c3',
@@ -168,14 +169,16 @@ test('specToForm：把规格整理成表单值', () => {
       { id: 'main', type: 'browser', mode: 'interval', every: '6', unit: 'h', times: [] },
       { id: 'rate', type: 'http', mode: 'times', every: '10', unit: 's', times: [{ day: 'daily', at: '09:00' }, { day: '1', at: '18:30' }, { day: '5', at: '18:30' }] }
     ],
-    params: { url: 'https://shop.example.com/item/100012345', selector: '.price .p-price', mode: 'browser', retries: '2', notify: true, timeout: { n: '30', unit: 's' }, token: null }
+    params: { url: 'https://shop.example.com/item/100012345', selector: '.price .p-price', mode: 'browser', retries: '2', notify: true, timeout: { n: '30', unit: 's' }, token: null },
+    rules: [{ origin: 0, id: 'r1', when: { kind: 'changed', field: 'main.price' }, actions: [{ ...emptyActionForm('notify'), title: '价格变化' }], cooldown: '720' }]
   })
   const link = specToForm(sampleCard({ onClick: { type: 'link', url: 'https://example.com' } }))
-  assert.equal(link.clickType, 'link')
-  assert.equal(link.clickUrl, 'https://example.com')
-  assert.equal(specToForm(sampleCard({ onClick: { type: 'session', prompt: '看看' } })).clickType, 'keep', '还不能编辑的动作原样保留')
+  assert.equal(link.click.type, 'link')
+  assert.equal(link.click.url, 'https://example.com')
+  assert.deepEqual(specToForm(sampleCard({ onClick: { type: 'session', prompt: '看看' } })).click, { ...emptyActionForm('session'), prompt: '看看' }, '七种动作都能编辑')
   assert.doesNotThrow(() => specToForm(undefined))
   assert.deepEqual(specToForm({}).sources, [])
+  assert.deepEqual(specToForm({}).rules, [])
   assert.deepEqual(SIZE_PRESETS.map(preset => `${preset.key} ${preset.w}×${preset.h}`), ['small 3×2', 'medium 3×3', 'wide 6×2', 'large 6×4'])
 })
 
@@ -192,8 +195,7 @@ test('formToPatch：只带改过的字段，结果能通过宿主的校验', () 
   const form = specToForm(card)
   form.title = '  显示器价格  '
   form.showTitle = false
-  form.clickType = 'link'
-  form.clickUrl = ' https://shop.example.com/item/1 '
+  form.click = { ...form.click, type: 'link', url: ' https://shop.example.com/item/1 ' }
   form.tags = addTag(addTag(addTag(form.tags, ' 购物 '), '监控'), '   ')
   form.skin = 'tint'
   form.color = 'c5'
@@ -227,21 +229,30 @@ test('formToPatch：只带改过的字段，结果能通过宿主的校验', () 
 
   const merged = normalizeCard({ ...card, ...patch, layout: { ...card.layout, ...size } })
   assert.deepEqual(validateCard(merged), { ok: true, errors: [] })
-  assert.deepEqual(specToForm(merged), { ...form, title: '显示器价格', clickUrl: 'https://shop.example.com/item/1' }, '保存后再打开，表单与刚才填的一致')
+  assert.deepEqual(specToForm(merged), { ...form, title: '显示器价格', click: { ...form.click, url: 'https://shop.example.com/item/1' } }, '保存后再打开，表单与刚才填的一致')
 })
 
 test('formToPatch：点击动作与单项改动', () => {
-  const linked = sampleCard({ onClick: { type: 'link', url: 'https://a.example.com', target: 'side' } })
+  const linked = sampleCard({ onClick: { type: 'link', url: 'https://a.example.com', target: 'side', note: '表单不认识的字段' } })
   const form = specToForm(linked)
-  form.clickUrl = 'https://b.example.com'
-  assert.deepEqual(formToPatch(linked, form).patch, { onClick: { type: 'link', url: 'https://b.example.com', target: 'side' } }, '只改地址时保留动作上的其他字段')
-  form.clickType = 'detail'
+  form.click = { ...form.click, url: 'https://b.example.com' }
+  assert.deepEqual(formToPatch(linked, form).patch, { onClick: { type: 'link', url: 'https://b.example.com', target: 'side', note: '表单不认识的字段' } }, '只改地址时保留动作上的其他字段，不认识的打开位置也不动')
+  form.click = { ...form.click, target: 'sidebar' }
+  assert.equal(formToPatch(linked, form).patch.onClick.target, 'sidebar')
+  form.click = { ...form.click, type: 'detail' }
   assert.deepEqual(formToPatch(linked, form).patch, { onClick: { type: 'detail' } })
+  // 换成别的类型再换回来：别的类型的输入框里留着内容，但动作其实没变
+  const back = specToForm(linked)
+  back.click = { ...back.click, command: 'echo 1' }
+  assert.equal(isDirty(linked, back), true)
+  assert.deepEqual(formToPatch(linked, back).patch, {}, '动作没变就不提交 onClick')
 
   const session = sampleCard({ onClick: { type: 'session', prompt: '看看' } })
   const keep = specToForm(session)
   keep.title = '改个标题'
   assert.deepEqual(formToPatch(session, keep).patch, { title: '改个标题' }, '没动点击动作时不提交 onClick，原来的动作不丢')
+  keep.click = { ...emptyActionForm('command'), command: 'git pull', cwd: ' D:\\repo ', timeoutSec: '30' }
+  assert.deepEqual(formToPatch(session, keep).patch.onClick, { type: 'command', command: 'git pull', cwd: 'D:\\repo', timeoutMs: 30000 }, '换了类型就不带原来那种动作的字段')
 
   const card = sampleCard()
   const sized = specToForm(card)
@@ -259,13 +270,12 @@ test('validateForm：就地校验并标到对应字段', () => {
   const card = sampleCard()
   const form = specToForm(card)
   form.title = 'x'.repeat(61)
-  form.clickType = 'link'
-  form.clickUrl = '   '
+  form.click = { ...form.click, type: 'link', url: '   ' }
   form.sources = form.sources.map(source => (source.id === 'main' ? { ...source, every: '1', unit: 'm' } : { ...source, times: [] }))
   form.params = { ...form.params, retries: '两次', url: 'ftp://example.com/a', timeout: { n: '-5', unit: 'm' } }
   assert.deepEqual(validateForm(card, form), {
     title: '标题不能超过 60 个字符',
-    clickUrl: '请填写链接地址',
+    'click.url': '请填写链接地址',
     'source:main': '这类数据源的刷新间隔不能小于 5 分钟',
     'source:rate': '至少添加一个时刻',
     'param:retries': '请填写数字',
@@ -275,6 +285,76 @@ test('validateForm：就地校验并标到对应字段', () => {
   form.params = { ...form.params, retries: '', url: '', timeout: { n: '', unit: 'm' } }
   const rest = validateForm(card, form)
   assert.equal('param:retries' in rest || 'param:url' in rest || 'param:timeout' in rest, false, '留空不算错')
+
+  // 各类动作的必填项
+  const check = click => validateForm(card, { ...specToForm(card), click: { ...emptyActionForm(click.type), ...click } })
+  assert.deepEqual(check({ type: 'link', url: 'ftp://x' }), { 'click.url': '地址要以 http:// 或 https:// 开头' })
+  assert.deepEqual(check({ type: 'link', url: '{{main.url}}' }), {}, '地址可以整个是模板')
+  assert.deepEqual(check({ type: 'notify' }), { 'click.title': '请填写通知标题' })
+  assert.deepEqual(check({ type: 'webhook', url: 'https://hooks.example.com/x', headers: '没有冒号' }), { 'click.headers': '请求头每行写成「名称: 值」' })
+  assert.deepEqual(check({ type: 'email' }), { 'click.to': '请填写收件人' })
+  assert.deepEqual(check({ type: 'command', timeoutSec: '-1' }), { 'click.command': '请填写命令', 'click.timeoutSec': '超时要填大于 0 的数字' })
+  assert.deepEqual(check({ type: 'session' }), {}, '提示词可以留空')
+
+  // 规则：只查改过的和新加的
+  const odd = sampleCard({ rules: [{ id: 'r1', when: { field: '', op: 'gt', value: 1 }, actions: [{ type: 'notify' }], cooldownMin: 5 }] })
+  assert.deepEqual(validateForm(odd, specToForm(odd)), {}, '规格里原来就有的写法不拦着保存别的改动')
+  const edited = specToForm(odd)
+  edited.rules = [{ ...edited.rules[0], cooldown: '-1' }, { origin: -1, id: 'r2', when: { kind: 'group', mode: 'any', items: [{ kind: 'compare', field: 'main.price', op: 'lt', value: '' }, { kind: 'failures', source: '', count: '0' }] }, actions: [], cooldown: '60' }]
+  assert.deepEqual(validateForm(odd, edited), {
+    'rules.0.when': '请填写字段，写成「数据源.字段」',
+    'rules.0.actions.0.title': '请填写通知标题',
+    'rules.0.cooldown': '冷却时间要填不小于 0 的数字',
+    'rules.1.when.0': '请填写阈值',
+    'rules.1.when.1': '请选择数据源',
+    'rules.1.actions': '规则至少要有一个动作'
+  })
+})
+
+test('formToPatch / checkPatch：规则只重写改过的，保存前用同一套规格校验先查一遍', () => {
+  const card = sampleCard({
+    rules: [
+      { id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'notify', title: '价格变化' }, { type: 'webhook', url: 'https://hooks.example.com/x', note: '保留' }], cooldownMin: 720, extra: '表单不认识的字段' },
+      { id: 'deep', when: { all: [{ any: [{ field: 'main.price', op: 'lt', value: 100 }, { changed: 'main.price' }] }, { failures: { source: 'rate', count: 3 } }] }, actions: [{ type: 'notify', title: '深层条件' }], cooldownMin: 0 }
+    ]
+  })
+  const form = specToForm(card)
+  assert.equal(form.rules[1].when.kind, 'raw', '嵌套超过一层的条件只读保留')
+  // 改第一条的冷却时间、调换动作顺序，第二条不动，再加一条
+  form.rules = [
+    { ...form.rules[0], cooldown: '30', actions: [form.rules[0].actions[1], form.rules[0].actions[0]] },
+    form.rules[1],
+    ruleToForm({ id: 'r2', when: { sustained: { cond: { field: 'main.price', op: 'lte', value: 2500 }, minutes: 10 } }, actions: [{ type: 'command', command: 'echo low' }], cooldownMin: 60 }, -1)
+  ]
+  const { patch } = formToPatch(card, form)
+  assert.deepEqual(Object.keys(patch), ['rules'])
+  assert.deepEqual(patch.rules[0], { id: 'r1', when: { changed: 'main.price' }, actions: [card.rules[0].actions[1], card.rules[0].actions[0]], cooldownMin: 30, extra: '表单不认识的字段' })
+  assert.equal(patch.rules[0].actions[0], card.rules[0].actions[1], '只是调了顺序的动作原样带回')
+  assert.equal(patch.rules[1], card.rules[1], '没改过的规则原样带回')
+  assert.deepEqual(patch.rules[2], { id: 'r2', when: { sustained: { cond: { field: 'main.price', op: 'lte', value: 2500 }, minutes: 10 } }, actions: [{ type: 'command', command: 'echo low' }], cooldownMin: 60 })
+  assert.deepEqual(checkPatch(card, patch), [], '改动后的规格合格')
+  assert.deepEqual(validateCard(normalizeCard({ ...card, ...patch })), { ok: true, errors: [] })
+
+  // 删掉一条
+  const removed = specToForm(card)
+  removed.rules = [removed.rules[1]]
+  assert.deepEqual(formToPatch(card, removed).patch, { rules: [card.rules[1]] })
+
+  // 本地校验拦住不合格的改动，并定位到字段
+  const bad = { rules: [{ id: 'r1', when: { failures: { source: 'nope', count: 2 } }, actions: [{ type: 'webhook', url: '' }], cooldownMin: -1 }], onClick: { type: 'command', command: '' } }
+  const problems = checkPatch(card, bad)
+  assert.deepEqual(problems.map(item => item.path), ['onClick.command', 'rules.0.when', 'rules.0.actions.0.url', 'rules.0.cooldownMin'])
+  assert.deepEqual(mapServerErrors(problems, card).fields, {
+    'click.command': 'command 动作必须填写 command',
+    'rules.0.when': 'failures 引用的数据源「nope」不存在',
+    'rules.0.actions.0.url': 'webhook 动作必须填写 url',
+    'rules.0.cooldown': '冷却时间必须是不小于 0 的数字（分钟）'
+  })
+  assert.deepEqual(checkPatch(card, {}), [], '没有改动时不查')
+  // 规格里原来就有的问题不算在这次改动头上
+  const legacy = { ...card, color: 'c9' }
+  assert.deepEqual(checkPatch(legacy, { title: '新标题' }), [])
+  assert.equal(actionToForm(card.rules[0].actions[1]).url, 'https://hooks.example.com/x')
 })
 
 test('mapServerErrors：宿主的校验错误分到字段上，分不到的放顶部', () => {
@@ -287,6 +367,10 @@ test('mapServerErrors：宿主的校验错误分到字段上，分不到的放�
     { path: 'sources.9.schedule', message: '下标对不上数据源' },
     { path: 'params.values.token', message: '密钥参数的值不能写在规格里，请在卡片设置中填写' },
     { path: 'onClick.url', message: 'link 动作必须填写 url' },
+    { path: 'onClick.type', message: '动作类型不对' },
+    { path: 'rules.1.actions', message: '规则至少要有一个动作' },
+    { path: 'rules.0.actions.2.headers', message: '请求头不对' },
+    { path: 'rules.3.id', message: '规则 id 重复' },
     { path: 'layout.w', message: '宽度必须在 1–12 格之间' },
     { path: 'tags', message: '标签必须是非空字符串组成的数组' },
     { path: 'view.children.0.type', message: '组件类型不对' },
@@ -298,10 +382,13 @@ test('mapServerErrors：宿主的校验错误分到字段上，分不到的放�
     'source:main': '刷新间隔不能小于 5 分钟（数据源类型 browser）',
     'source:rate': 'times 必须是非空数组',
     'param:token': '密钥参数的值不能写在规格里，请在卡片设置中填写',
-    clickUrl: 'link 动作必须填写 url',
+    'click.url': 'link 动作必须填写 url',
+    'click.type': '动作类型不对',
+    'rules.1.actions': '规则至少要有一个动作',
+    'rules.0.actions.2.type': '请求头不对',
     size: '宽度必须在 1–12 格之间',
     tags: '标签必须是非空字符串组成的数组'
   })
-  assert.deepEqual(rest, ['sources.9.schedule：下标对不上数据源', 'view.children.0.type：组件类型不对', '卡片规格不能超过 256KB'], '不是对象的项直接跳过')
+  assert.deepEqual(rest, ['sources.9.schedule：下标对不上数据源', 'rules.3.id：规则 id 重复', 'view.children.0.type：组件类型不对', '卡片规格不能超过 256KB'], '不是对象的项直接跳过')
   assert.deepEqual(mapServerErrors(undefined, card), { fields: {}, rest: [] })
 })
