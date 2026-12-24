@@ -131,9 +131,10 @@ async function sessions (ctx, limit, signal) {
 /** 插件与插件包 */
 async function plugins (ctx, limit) {
   const svc = service(ctx, 'pluginManager')
+  // 真实宿主里插件条目用 entryId / moduleName，插件包才用 name / version（实测确认）
   const slim = item => ({
-    id: text(item.id) ?? text(item.name),
-    name: text(item.name) ?? text(item.title) ?? text(item.id) ?? '',
+    id: text(item.entryId) ?? text(item.id) ?? text(item.name),
+    name: text(item.moduleName) ?? text(item.name) ?? text(item.title) ?? text(item.entryId) ?? text(item.id) ?? '',
     version: text(item.version),
     enabled: typeof item.enabled === 'boolean' ? item.enabled : (typeof item.active === 'boolean' ? item.active : null)
   })
