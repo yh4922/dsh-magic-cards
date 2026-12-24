@@ -153,6 +153,44 @@ test('buildDraft：修改时附上卡片 id、标题与当前规格；没说改�
   assert.match(bigDraft, /magic_cards_get/)
 })
 
+test('launchCardSession：提问会话先关掉卡片工具再发消息，关不掉就不发', async () => {
+  const { dir, cards, devlog } = setupCards()
+  const workspaceDir = path.join(dir, 'workspace')
+  const input = { kind: 'ask', prompt: '分析一下这次异常', title: '服务可用性', data: { main: { status: 'down' } } }
+
+  // 正常：排除发生在建会话之后、发消息之前；不会被登记成建卡会话
+  const ok = fakeServices()
+  const order = []
+  const marked = []
+  const launcher = createSessionLauncher({
+    ctx: ok.ctx,
+    paths: { workspaceDir },
+    cards,
+    devlog,
+    onSession: id => marked.push(id),
+    onAskSession: id => order.push(`exclude:${id}:${ok.calls.map(call => call[0]).join(',')}`)
+  })
+  const sent = await launcher.launchCardSession(input)
+  assert.equal(sent.sent, true)
+  assert.equal(sent.draft.startsWith('/magic-cards'), false, '提问会话不加载建卡 skill')
+  assert.deepEqual(order, ['exclude:s_new:workspace.create,session.create'], '此时消息还没发出')
+  assert.deepEqual(marked, [])
+  assert.equal(ok.calls.at(-1)[0], 'session.prompt')
+
+  // 关不掉（比如卡片工具是全局注册的）：不发消息，交回给调用方
+  const bad = fakeServices()
+  const refused = await createSessionLauncher({
+    ctx: bad.ctx,
+    paths: { workspaceDir },
+    cards,
+    devlog,
+    onAskSession: () => { throw new Error('全局注册') }
+  }).launchCardSession(input)
+  assert.equal(refused.sent, false)
+  assert.match(refused.reason, /无法为提问会话关闭卡片工具/)
+  assert.equal(bad.calls.some(call => call[0] === 'session.prompt'), false, '外部内容没有被送进带卡片工具的会话')
+})
+
 test('buildDraft：入参不合法抛带业务码的错误', () => {
   const { cards } = setupCards()
   const code = expected => err => { assert.equal(err.code, expected, err.message); return true }

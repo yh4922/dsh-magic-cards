@@ -148,7 +148,12 @@ export function apply (ctx, config) {
       cards,
       devlog,
       // 会话一建好就登记：它的 Agent 出现时按会话 id 就能认出来并挂上工具
-      onSession: sessionId => m5.toolScope?.markSession(sessionId)
+      onSession: sessionId => m5.toolScope?.markSession(sessionId),
+      // 提问会话必须拿不到卡片工具。工具若是全局注册的就没法对单个会话关闭，此时抛错让它不自动发送
+      onAskSession: sessionId => {
+        if (m5.toolScope?.mode() === 'global') throw new Error('卡片工具为全局注册，无法对单个会话关闭')
+        m5.toolScope?.excludeSession(sessionId)
+      }
     })
     late.sessions = sessions
     const rt = { version, paths, devlog, dataDirError, config: config ?? {}, store, cards, registry, history, scheduler, sessions, actions, authz, secrets, notify, settings, mailer, runs }

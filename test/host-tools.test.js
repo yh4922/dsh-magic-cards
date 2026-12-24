@@ -522,6 +522,36 @@ test('registerTools：已在运行的魔法卡片会话在注册时补挂；mark
   scope.dispose()
 })
 
+test('registerTools：excludeSession 撤掉已挂的工具与说明段，之后同一会话不再挂上', () => {
+  const { tools } = setup()
+  const workspaceDir = tmpDir()
+  const host = fakeHost()
+  const scope = registerTools(host.ctx, { tools, workspaceDir })
+
+  // 提问会话和建卡会话同在专用目录下，Agent 一创建就会被按目录挂上
+  const ask = host.makeAgent('s_ask', workspaceDir)
+  host.emit('agent/created', { agent: ask, source: 'startup' })
+  assert.equal(ask.registry.names.size, 7)
+
+  scope.excludeSession('s_ask')
+  assert.equal(ask.registry.names.size, 0, '已挂的工具立刻撤掉')
+  assert.equal(ask.sections.length, 0, '说明段一并撤掉')
+
+  // 之后再来事件（恢复、重建）或被登记，都不会再挂上
+  host.emit('agent/created', { agent: ask, source: 'resume' })
+  assert.equal(ask.registry.names.size, 0)
+
+  // 先排除、Agent 后出现的顺序同样有效
+  scope.excludeSession('s_ask2')
+  const ask2 = host.makeAgent('s_ask2', workspaceDir)
+  host.emit('agent/created', { agent: ask2, source: 'startup' })
+  assert.equal(ask2.registry.names.size, 0)
+
+  assert.doesNotThrow(() => scope.excludeSession(''))
+  assert.doesNotThrow(() => scope.excludeSession(null))
+  scope.dispose()
+})
+
 test('registerTools：按会话注册走不通时退回全局注册，监听里的异常不外抛', () => {
   const { tools } = setup()
   const workspaceDir = tmpDir()

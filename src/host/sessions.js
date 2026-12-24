@@ -184,7 +184,7 @@ function buildAskDraft (input, { cards }) {
  * @param {{ ctx: any, paths: { workspaceDir: string }, cards?: object, devlog?: { write: Function }, onSession?: (sessionId: string) => void }} deps
  *   ctx 用来按需取宿主的可选服务；onSession 在会话建好后立刻调用（用来给这个会话挂上卡片工具）
  */
-export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession }) {
+export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, onAskSession }) {
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   const messageOf = err => String(err?.message ?? err).slice(0, 300)
   const service = name => { try { return ctx?.get?.(name) } catch { return undefined } }
@@ -250,8 +250,11 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession })
     } catch (err) {
       return giveUp(`创建会话失败：${messageOf(err)}`)
     }
-    // 提问会话不登记：它不是来建卡的，不必按会话 id 给它挂卡片工具
-    if (input.kind !== 'ask') {
+    // 提问会话带着抓取来的外部内容，不能有卡片工具：它和建卡会话同在专用目录下，会被按目录挂上，所以要显式排除。
+    // 排除必须先于发消息——排除不掉就不发，宁可让用户自己发，也不让外部内容碰到卡片工具
+    if (input.kind === 'ask') {
+      try { onAskSession?.(result.sessionId) } catch (err) { return giveUp(`无法为提问会话关闭卡片工具：${messageOf(err)}`) }
+    } else {
       try { onSession?.(result.sessionId) } catch (err) { log('session.mark.failed', { message: messageOf(err) }) }
     }
     try {

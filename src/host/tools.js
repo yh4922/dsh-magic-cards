@@ -319,6 +319,8 @@ export function registerTools (ctx, { tools, devlog, workspaceDir, scope = 'sess
   /** @type {Map<string, () => void>} 会话 id → 撤销该 Agent 上的注册 */
   const attached = new Map()
   const marked = new Set()
+  /** 明确不挂工具的会话（提问会话） */
+  const excluded = new Set()
 
   const goGlobal = reason => {
     if (globalOff) return
@@ -387,6 +389,7 @@ export function registerTools (ctx, { tools, devlog, workspaceDir, scope = 'sess
     try {
       if (!agent || mode !== 'session') return
       const id = String(agent.id ?? '')
+      if (excluded.has(id)) return
       if (marked.has(id)) attach(agent, 'id')
       else if (isInsideDir(cwdOf(agent), workspaceDir)) attach(agent, 'cwd')
     } catch (err) {
@@ -427,16 +430,35 @@ export function registerTools (ctx, { tools, devlog, workspaceDir, scope = 'sess
     if (agent) consider(agent)
   }
 
+  /**
+   * 把一个会话排除在外：不给它挂卡片工具，已经挂上的立刻撤掉。
+   * 用于规则或点击触发的「提问」会话：它的首条消息里带着抓取来的外部内容，
+   * 不能让这些内容有机会指使模型去改卡片。必须在首条消息发出之前调用。
+   * @param {string} sessionId
+   */
+  function excludeSession (sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    excluded.add(sessionId)
+    marked.delete(sessionId)
+    const off = attached.get(sessionId)
+    if (off) {
+      attached.delete(sessionId)
+      off()
+      log('tools.detached', { sessionId, by: 'exclude' })
+    }
+  }
+
   function dispose () {
     for (const off of [offCreated, offDisposed]) { try { if (typeof off === 'function') off() } catch {} }
     offCreated = offDisposed = null
     for (const off of [...attached.values()]) off()
     attached.clear()
     marked.clear()
+    excluded.clear()
     try { globalOff?.() } catch {}
     globalOff = null
     mode = 'none'
   }
 
-  return { mode: () => mode, count: tools.length, markSession, dispose }
+  return { mode: () => mode, count: tools.length, markSession, excludeSession, dispose }
 }
