@@ -1,0 +1,3994 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "DSH 魔法卡片 宿主接口",
+    "version": "0.1.0",
+    "description": "DSH 魔法卡片插件（@yh4922/dsh-magic-cards）宿主端提供给页面端的 HTTP 接口与实时通道。实现见 src/host/routes.js 与 src/host/realtime.js。\n\n约定：\n- 全部路径以 /api/dsh-magic-cards 为前缀（见 servers）。\n- 鉴权沿用 DSH webServer 的默认方式（路由以 auth: required 注册）：需要已登录的页面连接，来源校验由宿主完成。本文不再逐个接口标注。\n- 带请求体的接口要求 content-type 含 application/json，否则返回 400（业务码 1400）。请求体上限 512KB。\n- 响应统一为 { code, msg, data }，code 为 0 表示成功；响应带 cache-control: no-store。唯一的例外是相册图片接口，成功时直接返回图片。\n- 「业务结果」与「接口错误」分开：数据源试跑失败、动作执行失败、会话没能自动发出、测试邮件发不出去，都是 HTTP 200、code 0，结果在 data 里。\n- /health 与 /dev/client-hello 是精确路由，出错时业务码等于 HTTP 状态码；其余接口经同一个分发函数，业务码见 x-error-codes。\n- /dev/* 为开发期接口，受诊断开关控制（插件设置里的 dev.diagnostics，或数据目录下的 dev-diagnostics.on 文件；缺省关闭）。"
+  },
+  "servers": [
+    {
+      "url": "/api/dsh-magic-cards",
+      "description": "DSH 宿主（与页面同源）"
+    }
+  ],
+  "tags": [
+    {
+      "name": "基础",
+      "description": "健康检查"
+    },
+    {
+      "name": "卡片",
+      "description": "卡片的增删改查、布局、刷新、运行记录、相册图片"
+    },
+    {
+      "name": "动作与授权",
+      "description": "点击与动作执行、人工授权"
+    },
+    {
+      "name": "密钥",
+      "description": "卡片的密钥参数"
+    },
+    {
+      "name": "通知",
+      "description": "通知中心"
+    },
+    {
+      "name": "设置",
+      "description": "插件设置、SMTP、测试通知"
+    },
+    {
+      "name": "数据源",
+      "description": "数据源清单、试跑、调度统计"
+    },
+    {
+      "name": "会话与模板",
+      "description": "建卡 / 改卡 / 提问会话与模板"
+    },
+    {
+      "name": "项目",
+      "description": "项目（DSH 工作区）"
+    },
+    {
+      "name": "导入导出",
+      "description": "导入导出"
+    },
+    {
+      "name": "开发期",
+      "description": "开发期接口，受诊断开关控制，缺省关闭"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "基础"
+        ],
+        "summary": "健康检查",
+        "description": "插件与运行环境的基本信息。也接受 HEAD。精确路由，不经卡片接口的分发函数：出错时业务码等于 HTTP 状态码。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Health"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards": {
+      "get": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "列出全部卡片",
+        "description": "含已隐藏的卡片。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "只返回关联到这个项目的卡片（按字符串相等过滤，不判断项目是否还存在）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/CardEntry"
+                              }
+                            },
+                            "softLimit": {
+                              "type": "integer",
+                              "description": "卡片数量的软上限（100），超过时页面提示"
+                            }
+                          },
+                          "required": [
+                            "list",
+                            "softLimit"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "新建卡片",
+        "description": "没给位置或位置与现有卡片重叠时自动找空位。可指定 id（撤销删除时原样重建）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CardEntry"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/layout": {
+      "post": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "批量改布局",
+        "description": "不存在的 id 忽略；改完若有卡片重叠则整体拒绝（1002），一张都不改。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "allOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id"
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/Layout"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "updated": {
+                              "type": "integer",
+                              "description": "实际改动的卡片数"
+                            },
+                            "ids": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "updated",
+                            "ids"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}": {
+      "put": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "修改卡片",
+        "description": "顶层字段浅合并后重新归一化与校验；layout 多合并一层。id、createdAt 不可改。明确给了 layout 而新位置与其他卡片重叠时拒绝（1002）。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "要改的顶层字段",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CardEntry"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "删除卡片",
+        "description": "连同它的定时任务与历史数据。授权、密钥、规则状态、运行记录在 30 秒后清理（留给「撤销删除」）。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/duplicate": {
+      "post": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "复制卡片",
+        "description": "新 id、标题加「 副本」、不置顶、自动找空位。授权与密钥不随复制带走。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CardEntry"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/refresh": {
+      "post": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "手动刷新",
+        "description": "立即执行数据源并等执行结束。不受最小间隔限制，仍过授权闸门；同一数据源 2 秒内最多一次。请求体可省略。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sourceId": {
+                    "type": "string",
+                    "description": "只刷新这个数据源；不给则刷新全部"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RuntimeOnly"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/click": {
+      "post": {
+        "tags": [
+          "动作与授权"
+        ],
+        "summary": "点击卡片",
+        "description": "执行卡片的 onClick。请求体可省略。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ActionResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/cards/{id}/actions/run": {
+      "post": {
+        "tags": [
+          "动作与授权"
+        ],
+        "summary": "执行一处动作",
+        "description": "按定位执行卡片上的某个动作（按钮点击、规则编辑里的试跑）。trigger 记为 test。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "where": {
+                    "type": "string",
+                    "description": "动作的定位：onClick、rules.<规则id>.actions.<序号>、view.children.<序号>.action"
+                  }
+                },
+                "required": [
+                  "where"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ActionResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/cards/{id}/authorize": {
+      "post": {
+        "tags": [
+          "动作与授权"
+        ],
+        "summary": "授权",
+        "description": "用户确认这张卡片上待授权的内容。只接受当前确实待授权的指纹，对不上的忽略。获得授权的数据源立即执行一次（最多等 3 秒）。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fingerprints": {
+                    "oneOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "all"
+                        ]
+                      }
+                    ],
+                    "description": "待授权项的指纹；all 表示当前全部"
+                  }
+                },
+                "required": [
+                  "fingerprints"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RuntimeOnly"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/revoke": {
+      "post": {
+        "tags": [
+          "动作与授权"
+        ],
+        "summary": "撤销授权",
+        "description": "按指纹或按定位撤销；都不给则撤销这张卡片的全部授权。请求体可省略。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fingerprint": {
+                    "type": "string",
+                    "description": "要撤销的指纹"
+                  },
+                  "where": {
+                    "type": "string",
+                    "description": "要撤销的内容在卡片里的定位"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RuntimeOnly"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/secrets/{key}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "卡片 id",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "key",
+          "in": "path",
+          "required": true,
+          "description": "params.schema 里类型为 secret 的参数 key",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "tags": [
+          "密钥"
+        ],
+        "summary": "填写密钥参数",
+        "description": "引用了它的数据源立即重跑。真实值不会出现在任何响应里。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string",
+                    "description": "非空字符串，最长 8192 个字符"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RuntimeOnly"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "密钥"
+        ],
+        "summary": "清除密钥参数",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RuntimeOnly"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/cards/{id}/runs": {
+      "get": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "运行记录",
+        "description": "这张卡片最近的数据源执行与动作执行记录，新的在前，最多 50 条。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/RunEntry"
+                              }
+                            }
+                          },
+                          "required": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/cards/{id}/files/{sourceId}/{name}": {
+      "get": {
+        "tags": [
+          "卡片"
+        ],
+        "summary": "相册图片",
+        "description": "返回已授权的 images 模式数据源所在目录下的一张图片。也接受 HEAD。这是唯一不走统一包络的接口：成功时直接返回图片。卡片不存在、数据源不是已授权的相册、文件名不合规、文件不在目录里等，一律 404，不透露是哪一步没过。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "卡片 id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "required": true,
+            "description": "数据源 id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "文件名（目录下的直接子文件，扩展名为 png / jpg / jpeg / webp / gif）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "图片内容",
+            "headers": {
+              "x-content-type-options": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "nosniff"
+                  ]
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, max-age=300"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/projects": {
+      "get": {
+        "tags": [
+          "项目"
+        ],
+        "summary": "可关联的项目",
+        "description": "DSH 工作区列表，不含本插件自己的「魔法卡片」工作区。宿主没有工作区服务时为空列表。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Project"
+                              }
+                            }
+                          },
+                          "required": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/projects/resolve": {
+      "get": {
+        "tags": [
+          "项目"
+        ],
+        "summary": "查会话所属的项目",
+        "description": "先看各工作区名下登记的会话，再按会话的工作目录判断。哪个都不属于、或属于本插件自己的工作区时为 null。",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": true,
+            "description": "会话 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "projectId": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "projectId"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/authz": {
+      "get": {
+        "tags": [
+          "动作与授权"
+        ],
+        "summary": "全部授权记录",
+        "description": "给插件设置里的「已授权的能力」用。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "cardId": {
+                                    "type": "string"
+                                  },
+                                  "cardTitle": {
+                                    "type": "string",
+                                    "description": "卡片已不存在时为空串"
+                                  },
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "where": {
+                                    "type": "string"
+                                  },
+                                  "value": {
+                                    "type": "string"
+                                  },
+                                  "grantedAt": {
+                                    "type": "string"
+                                  },
+                                  "fingerprint": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "required": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "tags": [
+          "通知"
+        ],
+        "summary": "通知列表",
+        "description": "新的在前，最多 200 条。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Notification"
+                              }
+                            },
+                            "unread": {
+                              "type": "integer",
+                              "description": "未读数"
+                            }
+                          },
+                          "required": [
+                            "list",
+                            "unread"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "通知"
+        ],
+        "summary": "清空通知",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "unread": {
+                              "type": "integer",
+                              "description": "恒为 0"
+                            }
+                          },
+                          "required": [
+                            "unread"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/notifications/read": {
+      "post": {
+        "tags": [
+          "通知"
+        ],
+        "summary": "标记已读",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "要标记的通知 id"
+                  },
+                  "all": {
+                    "type": "boolean",
+                    "description": "为 true 时全部标记"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "unread": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "unread"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/settings": {
+      "get": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "读取插件设置",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SettingsView"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "修改插件设置",
+        "description": "部分更新，返回更新后的完整设置。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SettingsView"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/settings/smtp-password": {
+      "put": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "设置或清除 SMTP 密码",
+        "description": "密码存入密钥模块（全局密钥 smtp.password），不进设置文件。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string",
+                    "description": "密码；空串表示清除"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "smtpPasswordSet": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "smtpPasswordSet"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/settings/smtp-test": {
+      "post": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "发一封测试邮件",
+        "description": "发不出去是测试的正常结果：HTTP 200、code 0，原因在 data.message 里。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ],
+                    "description": "收件人"
+                  }
+                },
+                "required": [
+                  "to"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "ok",
+                            "message"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/settings/notify-test": {
+      "post": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "发一条测试通知",
+        "description": "写入通知中心，并按设置发系统桌面通知。请求体可省略。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "desktop": {
+                              "type": "object",
+                              "properties": {
+                                "ok": {
+                                  "type": "boolean"
+                                },
+                                "skipped": {
+                                  "type": "string",
+                                  "description": "没发的原因"
+                                },
+                                "error": {
+                                  "type": "string"
+                                },
+                                "ms": {
+                                  "type": "number"
+                                }
+                              }
+                            }
+                          },
+                          "required": [
+                            "ok",
+                            "message"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/sources": {
+      "get": {
+        "tags": [
+          "数据源"
+        ],
+        "summary": "数据源能力清单",
+        "description": "十种数据源的类型与说明（summary、config 字段表、output）。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/SourceDescribe"
+                              }
+                            }
+                          },
+                          "required": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/sources/test": {
+      "post": {
+        "tags": [
+          "数据源"
+        ],
+        "summary": "试跑数据源",
+        "description": "不落任务表、不记历史；只展开 {{params.x}}。command、file 与 ai 一律拒绝（data.ok 为 false）。数据源本身的失败是试跑的正常结果，不算接口错误。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "description": "数据源类型"
+                  },
+                  "config": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": true
+                  },
+                  "params": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": true,
+                    "description": "config 里 {{params.x}} 的取值"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/TestRunResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "tags": [
+          "数据源"
+        ],
+        "summary": "调度统计",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SchedulerStats"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/templates": {
+      "get": {
+        "tags": [
+          "会话与模板"
+        ],
+        "summary": "新建卡片的模板",
+        "description": "给「新建卡片」对话框用；不含交给 AI 的预设描述。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "list": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Template"
+                              }
+                            }
+                          },
+                          "required": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/sessions": {
+      "post": {
+        "tags": [
+          "会话与模板"
+        ],
+        "summary": "发起建卡 / 改卡 / 提问会话",
+        "description": "在魔法卡片的专用工作目录里创建会话并投递首条消息（create / modify 以 /magic-cards 开头）。入参不合法时报错；之后的任何失败都不报错，而是返回 sent: false 与 reason，页面据此把 draft 填进新会话的输入框。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SessionResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/export": {
+      "get": {
+        "tags": [
+          "导入导出"
+        ],
+        "summary": "导出卡片",
+        "description": "密钥与授权状态不随导出带走。",
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "description": "逗号分隔的卡片 id；不给或为空则导出全部，不存在的 id 忽略",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ExportBundle"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/import": {
+      "post": {
+        "tags": [
+          "导入导出"
+        ],
+        "summary": "导入卡片",
+        "description": "逐张换新 id、自动找空位、创建者记为 user。单张不合格只跳过这一张。导入的卡片要重新授权、重新填密钥。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportBundle"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/CardInput"
+                    }
+                  }
+                ],
+                "description": "导出内容，或直接给卡片数组"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ImportResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/dev/client-hello": {
+      "post": {
+        "tags": [
+          "开发期"
+        ],
+        "summary": "客户端探测上报",
+        "description": "把页面端的运行环境信息写入 dev.log。诊断关闭时照常回成功，但什么都不写。精确路由：出错时业务码等于 HTTP 状态码。",
+        "requestBody": {
+          "required": true,
+          "description": "任意 JSON，最多 16KB",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "diagnostics": {
+                              "type": "boolean",
+                              "description": "诊断关闭时为 false"
+                            }
+                          },
+                          "required": [
+                            "ok"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "description": "请求体不是 JSON（业务码 415）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "example": {
+                  "code": 415,
+                  "msg": "请求体必须是 JSON",
+                  "data": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/dev/selftest": {
+      "post": {
+        "tags": [
+          "开发期"
+        ],
+        "summary": "触发开发期自检",
+        "description": "让宿主读取数据目录里的 dev-selftest.json 并执行其中的用例（同一 nonce 只跑一次）。诊断关闭时不执行，started 为 false。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "started": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "started"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Envelope": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "description": "业务码。0 为成功；其余见 x-error-codes"
+          },
+          "msg": {
+            "type": "string",
+            "description": "成功时为 success；失败时为中文原因"
+          },
+          "data": {
+            "description": "成功时为各接口的数据；失败时为 null（卡片校验失败时为 { errors }）",
+            "nullable": true
+          }
+        },
+        "required": [
+          "code",
+          "msg",
+          "data"
+        ],
+        "description": "全部 JSON 接口的统一响应包络"
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "description": "业务码，见 x-error-codes"
+          },
+          "msg": {
+            "type": "string",
+            "description": "中文原因。HTTP 状态码为 5xx 时以「服务内部错误：」开头"
+          },
+          "data": {
+            "nullable": true,
+            "allOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "errors": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ValidationError"
+                    }
+                  }
+                }
+              }
+            ],
+            "description": "一般为 null；业务码 1001 时为 { errors }"
+          }
+        },
+        "required": [
+          "code",
+          "msg",
+          "data"
+        ]
+      },
+      "ValidationError": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "出错字段的路径，如 sources.0.schedule；整体性的错误为空串"
+          },
+          "message": {
+            "type": "string",
+            "description": "中文原因"
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ]
+      },
+      "Layout": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "起始列，从 1 开始"
+          },
+          "y": {
+            "type": "integer",
+            "description": "起始行，从 1 开始"
+          },
+          "w": {
+            "type": "integer",
+            "description": "宽，1–12 格"
+          },
+          "h": {
+            "type": "integer",
+            "description": "高，1–12 格"
+          }
+        }
+      },
+      "Action": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "动作类型",
+            "enum": [
+              "detail",
+              "link",
+              "session",
+              "notify",
+              "webhook",
+              "email",
+              "command"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": true,
+        "description": "动作对象。各类型的其余字段见 卡片规格.md 第 8 节"
+      },
+      "Source": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "数据源 id，缺省 main"
+          },
+          "type": {
+            "type": "string",
+            "description": "数据源类型",
+            "enum": [
+              "static",
+              "system",
+              "http",
+              "file",
+              "command",
+              "dsh",
+              "html",
+              "rss",
+              "browser",
+              "ai"
+            ]
+          },
+          "config": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true,
+            "description": "各类型的配置，见 数据源规格.md"
+          },
+          "schedule": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "interval",
+                  "times",
+                  "manual"
+                ]
+              }
+            },
+            "additionalProperties": true,
+            "description": "定时，见 卡片规格.md 第 6 节"
+          },
+          "history": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "description": "记录的字段"
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "记录的多个字段，合计最多 8 个"
+              },
+              "max": {
+                "type": "integer",
+                "description": "保留的点数，1–5000，缺省 500"
+              }
+            }
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "Rule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "规则 id，缺省自动取 r1、r2…"
+          },
+          "when": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true,
+            "description": "结构化条件，见 卡片规格.md 第 7 节"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Action"
+            },
+            "description": "至少一个"
+          },
+          "cooldownMin": {
+            "type": "number",
+            "description": "冷却分钟数，缺省 60"
+          }
+        },
+        "required": [
+          "when",
+          "actions"
+        ]
+      },
+      "CardInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "可指定（撤销删除时原样重建）；已存在时报 1409"
+          },
+          "title": {
+            "type": "string",
+            "description": "最长 60 个字符"
+          },
+          "showTitle": {
+            "type": "boolean"
+          },
+          "icon": {
+            "type": "string",
+            "description": "图标名",
+            "nullable": true
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "projectId": {
+            "type": "string",
+            "description": "关联的项目（工作区 id）",
+            "nullable": true
+          },
+          "skin": {
+            "type": "string",
+            "enum": [
+              "plain",
+              "tint",
+              "solid",
+              "image"
+            ]
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "c1",
+              "c2",
+              "c3",
+              "c4",
+              "c5",
+              "c6"
+            ]
+          },
+          "layout": {
+            "$ref": "#/components/schemas/Layout"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "number",
+                        "switch",
+                        "select",
+                        "secret",
+                        "duration",
+                        "url"
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {}
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "type"
+                  ]
+                }
+              },
+              "values": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": true
+              }
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          "view": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "stack",
+                  "html"
+                ]
+              },
+              "children": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "html": {
+                "type": "string"
+              }
+            }
+          },
+          "onClick": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            }
+          },
+          "createdBy": {
+            "type": "string",
+            "enum": [
+              "user",
+              "ai"
+            ]
+          }
+        },
+        "description": "卡片规格（可不完整，缺省值由归一化补齐）。字段说明见 卡片规格.md"
+      },
+      "Card": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CardInput"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "description": "恒为 1"
+              },
+              "createdAt": {
+                "type": "string",
+                "description": "ISO 时间"
+              },
+              "updatedAt": {
+                "type": "string",
+                "description": "ISO 时间"
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ]
+          }
+        ],
+        "description": "归一化后的完整卡片规格"
+      },
+      "SourceStatus": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "最近一次是否成功"
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 时间"
+          },
+          "ms": {
+            "type": "number",
+            "description": "耗时毫秒"
+          },
+          "error": {
+            "type": "string",
+            "description": "失败、跳过或待授权的原因"
+          },
+          "failures": {
+            "type": "integer",
+            "description": "连续失败次数"
+          },
+          "okAt": {
+            "type": "string",
+            "description": "上次成功的时刻"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "待授权"
+          },
+          "skipped": {
+            "type": "boolean",
+            "description": "这一次被跳过（不算失败）"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "当前环境做不了（不算失败）"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "description": "数据源的运行状态，各形态见 数据源规格.md 1.6"
+      },
+      "AuthItem": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "command",
+              "file",
+              "webhook",
+              "email",
+              "html"
+            ]
+          },
+          "where": {
+            "type": "string",
+            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view"
+          },
+          "value": {
+            "type": "string",
+            "description": "展开参数后的实际内容"
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "32 位十六进制指纹"
+          },
+          "grantedAt": {
+            "type": "string",
+            "description": "授权时间（仅已授权项）"
+          }
+        },
+        "required": [
+          "kind",
+          "where",
+          "value",
+          "fingerprint"
+        ]
+      },
+      "Runtime": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true,
+            "description": "{ 数据源id: 最近一次成功的数据 }"
+          },
+          "status": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SourceStatus"
+            }
+          },
+          "history": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "description": "[时间戳, 数值]"
+              }
+            },
+            "description": "键为「数据源id.字段」"
+          },
+          "pendingAuth": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthItem"
+            },
+            "description": "待授权项"
+          },
+          "authorized": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthItem"
+            },
+            "description": "已授权项"
+          },
+          "secrets": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "{ 密钥参数key: 是否已填写 }"
+          },
+          "rules": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "lastFiredAt": {
+                  "type": "string",
+                  "description": "ISO 时间",
+                  "nullable": true
+                },
+                "matched": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "description": "卡片的运行态，不属于规格"
+      },
+      "CardEntry": {
+        "type": "object",
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/Card"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          }
+        },
+        "required": [
+          "card",
+          "runtime"
+        ]
+      },
+      "RuntimeOnly": {
+        "type": "object",
+        "properties": {
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          }
+        },
+        "required": [
+          "runtime"
+        ]
+      },
+      "ActionResult": {
+        "description": "动作的执行结果。页面端动作（detail、link）只回 client；宿主端动作回 ok / message。动作自身的失败也是 HTTP 200、code 0",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "client": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "detail",
+                      "link"
+                    ]
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "link：已核对为 http / https 的地址"
+                  },
+                  "target": {
+                    "type": "string",
+                    "description": "link",
+                    "enum": [
+                      "browser",
+                      "sidebar"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "client"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              },
+              "pending": {
+                "type": "boolean",
+                "description": "待授权，没有执行"
+              },
+              "skipped": {
+                "type": "boolean",
+                "description": "被跳过（AI 每日次数用完、触发过于频繁等）"
+              },
+              "status": {
+                "type": "integer",
+                "description": "webhook：HTTP 状态码"
+              },
+              "response": {
+                "type": "string",
+                "description": "webhook：响应体的前 4KB"
+              },
+              "output": {
+                "type": "string",
+                "description": "command：标准输出，最多 4096 个字符"
+              },
+              "desktop": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": true,
+                "description": "notify：系统桌面通知的发送结果 { ok, skipped?, error?, ms? }"
+              },
+              "sessionId": {
+                "type": "string",
+                "description": "session：会话 id",
+                "nullable": true
+              },
+              "session": {
+                "$ref": "#/components/schemas/SessionResult"
+              }
+            },
+            "required": [
+              "ok",
+              "message"
+            ]
+          }
+        ]
+      },
+      "RunEntry": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "source",
+              "action"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 时间（合并后为最近一次）"
+          },
+          "count": {
+            "type": "integer",
+            "description": "连续相同的记录合并后的次数"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "type": "string",
+            "description": "kind=source"
+          },
+          "ms": {
+            "type": "integer",
+            "description": "kind=source：耗时"
+          },
+          "error": {
+            "type": "string",
+            "description": "kind=source：失败原因"
+          },
+          "skipped": {
+            "description": "kind=source 时为没执行的原因（字符串）；kind=action 时为 true"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "待授权"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "kind=source：当前环境做不了"
+          },
+          "trigger": {
+            "type": "string",
+            "description": "kind=action",
+            "enum": [
+              "click",
+              "rule",
+              "test"
+            ]
+          },
+          "where": {
+            "type": "string",
+            "description": "kind=action：动作的定位"
+          },
+          "type": {
+            "type": "string",
+            "description": "kind=action：动作类型"
+          },
+          "ruleId": {
+            "type": "string",
+            "description": "kind=action：规则 id"
+          },
+          "message": {
+            "type": "string",
+            "description": "kind=action：结果说明"
+          }
+        },
+        "required": [
+          "kind",
+          "at",
+          "count",
+          "ok"
+        ]
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 时间"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "info",
+              "ok",
+              "warn",
+              "err"
+            ]
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "cardId": {
+            "type": "string"
+          },
+          "cardTitle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "title",
+          "level",
+          "read"
+        ]
+      },
+      "SettingsView": {
+        "type": "object",
+        "properties": {
+          "notify": {
+            "type": "object",
+            "properties": {
+              "desktop": {
+                "type": "boolean",
+                "description": "是否发系统桌面通知"
+              },
+              "toast": {
+                "type": "boolean",
+                "description": "是否显示页面内轻提示"
+              },
+              "desktopAppId": {
+                "type": "string",
+                "description": "Windows 上系统通知的来源应用 id；null 用缺省值",
+                "nullable": true
+              }
+            }
+          },
+          "ai": {
+            "type": "object",
+            "properties": {
+              "dailyLimit": {
+                "type": "integer",
+                "description": "AI 每日次数上限，0–1000"
+              },
+              "usedToday": {
+                "type": "integer",
+                "description": "今天已用次数"
+              }
+            }
+          },
+          "smtp": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "secure": {
+                "type": "boolean"
+              },
+              "user": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              }
+            }
+          },
+          "smtpPasswordSet": {
+            "type": "boolean",
+            "description": "SMTP 密码是否已填"
+          },
+          "platform": {
+            "type": "string",
+            "description": "宿主的 process.platform"
+          },
+          "browser": {
+            "type": "object",
+            "properties": {
+              "egoPath": {
+                "type": "string",
+                "description": "设置里填的命令行位置，空串表示按默认位置找"
+              },
+              "path": {
+                "type": "string",
+                "description": "实际使用的位置"
+              },
+              "found": {
+                "type": "boolean"
+              },
+              "running": {
+                "type": "boolean",
+                "description": "浏览器是否在运行；null 表示查不出来"
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          },
+          "dev": {
+            "type": "object",
+            "properties": {
+              "diagnostics": {
+                "type": "boolean",
+                "description": "设置里存的开关"
+              },
+              "forced": {
+                "type": "boolean",
+                "description": "数据目录下有 dev-diagnostics.on，强制开启"
+              }
+            }
+          }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object",
+        "properties": {
+          "notify": {
+            "type": "object",
+            "properties": {
+              "desktop": {
+                "type": "boolean"
+              },
+              "toast": {
+                "type": "boolean"
+              },
+              "desktopAppId": {
+                "type": "string",
+                "nullable": true
+              }
+            }
+          },
+          "ai": {
+            "type": "object",
+            "properties": {
+              "dailyLimit": {
+                "type": "integer",
+                "description": "0–1000"
+              }
+            }
+          },
+          "smtp": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer",
+                "description": "1–65535"
+              },
+              "secure": {
+                "type": "boolean"
+              },
+              "user": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              }
+            }
+          },
+          "browser": {
+            "type": "object",
+            "properties": {
+              "egoPath": {
+                "type": "string",
+                "description": "绝对路径；空串或 null 表示按默认位置查找",
+                "nullable": true
+              }
+            }
+          },
+          "dev": {
+            "type": "object",
+            "properties": {
+              "diagnostics": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "description": "部分更新：只给要改的段与键。任何一项不合法则一项都不改（1400）"
+      },
+      "SchedulerStats": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "integer",
+            "description": "参与调度的任务数（不含隐藏卡片的）"
+          },
+          "hidden": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "paused": {
+            "type": "integer",
+            "description": "因不可见而暂停的间隔任务数"
+          },
+          "pendingAuth": {
+            "type": "integer"
+          },
+          "byType": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "visibleCards": {
+            "type": "integer"
+          },
+          "clients": {
+            "type": "integer"
+          },
+          "executed": {
+            "type": "integer"
+          },
+          "deduped": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "包名"
+          },
+          "version": {
+            "type": "string"
+          },
+          "dataDir": {
+            "type": "string"
+          },
+          "dataDirError": {
+            "type": "string",
+            "nullable": true
+          },
+          "node": {
+            "type": "string"
+          },
+          "deps": {
+            "type": "object",
+            "properties": {
+              "cheerio": {
+                "type": "object",
+                "properties": {
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "resolved": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "cards": {
+            "type": "integer",
+            "description": "卡片数"
+          },
+          "scheduler": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SchedulerStats"
+              }
+            ],
+            "description": "没装配调度器（降级）时为 null"
+          },
+          "diagnostics": {
+            "type": "boolean",
+            "description": "开发期诊断是否开启"
+          }
+        }
+      },
+      "SourceDescribe": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "describe": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "config": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "output": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "TestRunResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "data": {
+            "description": "取到的数据",
+            "nullable": true
+          },
+          "error": {
+            "type": "string"
+          },
+          "skipped": {
+            "type": "boolean"
+          },
+          "unavailable": {
+            "type": "boolean"
+          },
+          "ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "ok",
+          "ms"
+        ]
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "工作区 id"
+          },
+          "title": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "path"
+        ]
+      },
+      "Template": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      "SessionRequest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "create：新建卡片；modify：修改卡片；ask：带着卡片数据提问（不挂卡片工具）",
+            "enum": [
+              "create",
+              "modify",
+              "ask"
+            ]
+          },
+          "prompt": {
+            "type": "string",
+            "description": "用户的描述，最长 4000 个字符"
+          },
+          "template": {
+            "type": "string",
+            "description": "create：模板 id，见 GET /templates"
+          },
+          "cardId": {
+            "type": "string",
+            "description": "modify 必填；ask 可选"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "create：新卡片要关联的项目"
+          },
+          "title": {
+            "type": "string",
+            "description": "ask：卡片标题"
+          },
+          "data": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true,
+            "description": "ask：各数据源的当前数据"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "SessionResult": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "sent": {
+            "type": "boolean",
+            "description": "首条消息是否已自动发出"
+          },
+          "draft": {
+            "type": "string",
+            "description": "首条消息全文；sent 为 false 时页面据此填入草稿"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "会话的工作目录"
+          },
+          "workspaceId": {
+            "type": "string",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string",
+            "description": "sent 为 false 时的原因"
+          }
+        },
+        "required": [
+          "sessionId",
+          "sent",
+          "draft",
+          "cwd",
+          "workspaceId"
+        ]
+      },
+      "ExportBundle": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "恒为 1"
+          },
+          "exportedAt": {
+            "type": "string",
+            "description": "ISO 时间"
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Card"
+            }
+          }
+        },
+        "required": [
+          "version",
+          "cards"
+        ]
+      },
+      "ImportResult": {
+        "type": "object",
+        "properties": {
+          "imported": {
+            "type": "integer"
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardEntry"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "description": "在导入数组里的下标"
+                },
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ValidationError"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "imported",
+          "cards",
+          "skipped"
+        ]
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "入参不合法（1400），或卡片校验失败（1001，data.errors 为完整错误列表）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1400,
+              "msg": "请求体必须是 JSON",
+              "data": null
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "卡片或接口不存在（1404）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1404,
+              "msg": "卡片 c_xxxxxxxx 不存在",
+              "data": null
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "布局冲突（1002）或卡片 id 已存在（1409）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1002,
+              "msg": "卡片位置与其他卡片重叠",
+              "data": null
+            }
+          }
+        }
+      },
+      "MethodNotAllowed": {
+        "description": "路径存在但方法不对。业务码为 1400（/health 与 /dev/client-hello 为 405）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1400,
+              "msg": "仅支持 GET",
+              "data": null
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "请求体超过 512KB（/dev/client-hello 为 16KB）。业务码为 1400（/dev/client-hello 为 413）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1400,
+              "msg": "请求体过大",
+              "data": null
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "对应的模块没有装配（1503），例如入口降级时的调度器",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1503,
+              "msg": "调度器未启用",
+              "data": null
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "未预期的错误（1500）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "code": 1500,
+              "msg": "服务内部错误：…",
+              "data": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-error-codes": {
+    "description": "业务码与 HTTP 状态码的对应（src/host/routes.js 的 STATUS_BY_CODE、src/host/cards.js 的 ERR）。接口错误明确带了 HTTP 状态码时以它为准。",
+    "codes": [
+      {
+        "code": 0,
+        "http": 200,
+        "meaning": "成功"
+      },
+      {
+        "code": 1001,
+        "http": 400,
+        "meaning": "卡片规格校验失败；data.errors 为 [{ path, message }]，msg 带第一条原因"
+      },
+      {
+        "code": 1002,
+        "http": 409,
+        "meaning": "布局冲突：卡片位置与其他卡片重叠"
+      },
+      {
+        "code": 1400,
+        "http": 400,
+        "meaning": "入参不合法。同一个业务码也用于：方法不对（HTTP 405）、请求体过大（HTTP 413）"
+      },
+      {
+        "code": 1404,
+        "http": 404,
+        "meaning": "卡片、文件或接口不存在"
+      },
+      {
+        "code": 1409,
+        "http": 409,
+        "meaning": "卡片 id 已存在（新建时指定了已有的 id）"
+      },
+      {
+        "code": 1500,
+        "http": 500,
+        "meaning": "未预期的错误；msg 以「服务内部错误：」开头，并写入 dev.log"
+      },
+      {
+        "code": 1503,
+        "http": 503,
+        "meaning": "对应的模块没有装配（调度器、动作、通知中心、设置、密钥、邮件、运行记录、授权、会话、数据源注册表）"
+      }
+    ],
+    "exactRoutes": "/health 与 /dev/client-hello 出错时 code 等于 HTTP 状态码（400、405、413、415、500）。"
+  },
+  "x-websocket": {
+    "path": "/api/dsh-magic-cards/ws",
+    "description": "实时通道。经宿主的升级路由注册（auth: required）。桌面版的页面由自定义协议提供，不能直接升级，页面改连 window.__DSH_TRANSPORT__.streamBaseUrl 给出的地址；网页版与页面同源。宿主不支持升级路由或加载不到 ws 包时没有实时通道，页面每 30 秒重新拉一次卡片列表。",
+    "format": "文本帧，每帧一个带 type 字段的 JSON 对象。单帧上限 256KB（收发都按它算，超限的入站帧以 1009 关闭连接）。",
+    "serverToClient": [
+      {
+        "type": "hello",
+        "when": "握手完成后立即发送",
+        "fields": {
+          "serverTime": "宿主的毫秒时间戳",
+          "clientId": "这条连接的 id"
+        }
+      },
+      {
+        "type": "card.data",
+        "when": "某个数据源出了结果（成功、失败、跳过、缺密钥）。只发给上报了页面可见、且视口内有这张卡片的连接；同一卡片同一数据源每条连接 500 毫秒内最多一条，窗口内只保留最新的",
+        "fields": {
+          "id": "卡片 id",
+          "sourceId": "数据源 id",
+          "data": "该数据源的当前数据（失败时为上一次成功的数据，可能为 null）",
+          "status": "运行状态，见 SourceStatus",
+          "history": "可选。本次新增的采样点 { \"数据源id.字段\": [时间戳, 数值] }"
+        }
+      },
+      {
+        "type": "cards.changed",
+        "when": "卡片增删改、布局变化、授权或密钥变化。发给所有连接（页面在后台时也发）；页面收到后重新拉取卡片列表。另外，card.data 超过单帧上限时改发这一帧",
+        "fields": {
+          "reason": "create | update | remove | duplicate | import | layout | auth | secret | data",
+          "ids": "受影响的卡片 id 数组"
+        }
+      },
+      {
+        "type": "notify.new",
+        "when": "新通知。发给所有连接，包括上报了不可见的（侧栏角标靠它更新）",
+        "fields": {
+          "item": "通知，见 Notification",
+          "unread": "未读数"
+        }
+      },
+      {
+        "type": "notify.state",
+        "when": "标记已读或清空之后",
+        "fields": {
+          "unread": "未读数"
+        }
+      },
+      {
+        "type": "pong",
+        "when": "回应页面发来的 ping",
+        "fields": {}
+      }
+    ],
+    "clientToServer": [
+      {
+        "type": "view",
+        "when": "连接建立后，以及页面可见性或视口内的卡片变化时（页面端 300 毫秒防抖）",
+        "fields": {
+          "visible": "页面是否在前台且看板显示着",
+          "ids": "视口内的卡片 id 数组，最多 500 个"
+        },
+        "effect": "决定这条连接收哪些 card.data；同时交给调度器，用于系统信息数据源的可见性降频"
+      },
+      {
+        "type": "ping",
+        "when": "页面端每 25 秒一次",
+        "fields": {},
+        "effect": "宿主回 pong"
+      }
+    ],
+    "notes": [
+      "非法 JSON、不认识的 type、二进制帧一律忽略，不为此断开连接。",
+      "宿主另用 WebSocket 协议层的 ping 帧做心跳：每 30 秒一轮，上一轮没回 pong 的连接直接断开。",
+      "插件卸载或热加载时宿主以 1001 关闭全部连接；页面按 1 秒起、每次翻倍、封顶 30 秒的退避重连，重连后重新拉取全量基线。"
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 {
   "name": "@yh4922/dsh-magic-cards",
   "version": "0.1.0",
-  "description": "DSH 魔法卡片：在侧栏提供卡片看板，卡片由 AI 在会话中创建，支持定时刷新、条件告警与点击动作（开发中）",
+  "description": "DSH 魔法卡片：在左侧栏提供卡片看板，卡片由 AI 在会话中创建和修改，支持定时刷新、条件告警与点击动作",
   "private": true,
   "type": "module",
   "main": "./src/host/index.js",
