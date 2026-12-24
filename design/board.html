@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<title>卡片看板 · DSH 魔法卡片</title>
+<link rel="stylesheet" href="dsh-shell.css">
+<link rel="stylesheet" href="app.css">
+<meta name="dsh-states" content="default:看板, create:新建卡片, menu:右键菜单, detail:卡片详情, settings:卡片设置, auth:授权确认, notify:通知中心, hidden:已隐藏">
+<!-- 外框（DSH 插件 · 左侧栏入口）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/sidebar">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row on"><span data-slot="entry-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L15.5 8.5M13.5 6.5l4 4M18.5 3v3M17 4.5h3M7 4v2.4M5.8 5.2h2.4M19.5 14v2.4M18.3 15.2h2.4"/></svg></span><span data-slot="entry-label">魔法卡片</span></div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <div class="dsh-bar"><div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div></div>
+    <div data-slot="main">
+<div class="mc-page">
+<svg class="mc-sprite" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-arrange" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="9" rx="1.5"/><rect x="13" y="4" width="7" height="5" rx="1.5"/><rect x="13" y="11" width="7" height="9" rx="1.5"/><rect x="4" y="15" width="7" height="5" rx="1.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.4L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.4L20 16M20 20v-4h-4"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="9" rx="1.5"/><path d="M7 10v3M11 10v3M15 10v3M6 16v3M18 16v3"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><path d="M7 4v14M3.5 14.5L7 18l3.5-3.5M17 20V6M13.5 9.5L17 6l3.5 3.5"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><path d="M7 3h10M7 21h10M8 3c0 6 8 5 8 9s-8 3-8 9M16 3c0 6-8 5-8 9s8 3 8 9"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-rss" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M5.5 18.5h.01" /></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM19 16v4M17 18h4"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2-3 2M12.5 14H16"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-api" viewBox="0 0 24 24"><path d="M9 4c-3 0-2 4-2 5s-1 3-3 3c2 0 3 2 3 3s-1 5 2 5M15 4c3 0 2 4 2 5s1 3 3 3c-2 0-3 2-3 3s1 5-2 5"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 4h9l4 4v12H6zM14 4v5h5M9 13h6M9 16.5h4"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M4 4l16 16M10 6.4A9.5 9.5 0 0 1 21 12a12 12 0 0 1-2.4 3.2M14.4 17.6A9.5 9.5 0 0 1 3 12a12 12 0 0 1 3-3.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4.5M12 17.5v.01"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M11 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-5"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><path d="M20 13l-7 7M20 7L7 20"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4.5 16l4-4.5 3.5 3.5 2.5-2.5 5 4.5M15.5 9.5h.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<div class="mc-scroll">
+  <header class="mc-head">
+    <h1 class="mc-title">魔法卡片</h1>
+    <span class="mc-sub">10 张卡片 · 2 张已隐藏</span>
+    <span class="mc-sp"></span>
+    <button class="mc-ibtn" type="button" title="锁定布局" aria-label="锁定布局"><svg class="mc-i"><use href="#i-lock"/></svg></button>
+    <button class="mc-ibtn bell" type="button" title="通知" aria-label="通知，3 条未读"><svg class="mc-i"><use href="#i-bell"/></svg><span class="mc-dot-n">3</span></button>
+    <button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-arrange"/></svg>一键排版</button>
+    <button class="mc-btn pri" type="button"><svg class="mc-i"><use href="#i-plus"/></svg>新建卡片</button>
+  </header>
+
+  <nav class="mc-filters" aria-label="筛选">
+    <button class="mc-chip on f-all" type="button">全部<b>10</b></button>
+    <button class="mc-chip" type="button">监控<b>5</b></button>
+    <button class="mc-chip" type="button">资讯<b>2</b></button>
+    <button class="mc-chip" type="button">工作<b>3</b></button>
+    <span class="mc-vline"></span>
+    <button class="mc-chip f-hid" type="button"><svg class="mc-i s14"><use href="#i-eyeoff"/></svg>已隐藏<b>2</b></button>
+    <span class="mc-sp"></span>
+    <button class="mc-chip" type="button" aria-label="按项目筛选，当前为全部项目"><svg class="mc-i s14"><use href="#i-folder"/></svg>全部项目<svg class="mc-i s12"><use href="#i-chev"/></svg></button>
+    <span class="mc-vline"></span>
+    <span class="mc-live">实时更新中</span>
+  </nav>
+
+  <section class="mc-grid vis" aria-label="卡片">
+    <article class="mc-card" style="--x:1;--y:1;--w:3;--h:2;--k:var(--mc-c1)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-cpu"/></svg><strong>CPU 使用率</strong><svg class="mc-i s12 mc-pin" role="img" aria-label="已置顶"><use href="#i-pin"/></svg><span class="mc-sp"></span><span class="mc-meta swap">2 秒前</span></div>
+      <div class="mc-cb">
+        <div class="mc-big">37<small>%</small><span class="mc-aside">16 核 · 61 ℃</span></div>
+        <svg class="mc-spark" viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true"><polygon class="ar" points="0,34 10,30 20,36 30,28 40,31 50,22 60,26 70,18 80,24 90,20 100,29 110,25 120,14 130,21 140,17 150,26 160,22 170,30 180,24 190,27 200,22 200,52 0,52"/><polyline class="ln" points="0,34 10,30 20,36 30,28 40,31 50,22 60,26 70,18 80,24 90,20 100,29 110,25 120,14 130,21 140,17 150,26 160,22 170,30 180,24 190,27 200,22"/></svg>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card" style="--x:4;--y:1;--w:3;--h:2;--k:var(--mc-c5)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-ram"/></svg><strong>内存</strong><span class="mc-sp"></span><span class="mc-meta swap">2 秒前</span></div>
+      <div class="mc-cb">
+        <div class="mc-row fill">
+          <div class="mc-ringw"><svg class="mc-ring" width="68" height="68" viewBox="0 0 64 64" aria-hidden="true"><circle class="tr" cx="32" cy="32" r="26"/><circle class="vl" cx="32" cy="32" r="26" stroke-dasharray="59.2 163.4"/></svg><span class="mc-tn">36%</span></div>
+          <div class="mc-col">
+            <div class="mc-big mid">11.6<small>/ 32 GB</small></div>
+            <div class="mc-lg" style="--k:var(--mc-c5)">浏览器<b>2.3 GB</b></div>
+            <div class="mc-lg" style="--k:var(--mc-c6)">DSH<b>1.8 GB</b></div>
+          </div>
+        </div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card is-hover" style="--x:7;--y:1;--w:3;--h:2">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-net"/></svg><strong>网络流量</strong><span class="mc-sp"></span><span class="mc-meta swap">2 秒前</span></div>
+      <div class="mc-cb">
+        <div class="mc-duo">
+          <div><span class="mc-lg" style="--k:var(--mc-c2)">下载</span><b>2.4<small>MB/s</small></b></div>
+          <div><span class="mc-lg" style="--k:var(--mc-c6)">上传</span><b>312<small>KB/s</small></b></div>
+        </div>
+        <svg class="mc-spark" viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true"><polygon class="ar" style="--k:var(--mc-c2)" points="0,30 12,26 24,33 36,20 48,24 60,12 72,18 84,9 96,16 108,22 120,14 132,25 144,19 156,28 168,15 180,21 192,11 200,16 200,52 0,52"/><polyline class="ln" style="--k:var(--mc-c2)" points="0,30 12,26 24,33 36,20 48,24 60,12 72,18 84,9 96,16 108,22 120,14 132,25 144,19 156,28 168,15 180,21 192,11 200,16"/><polyline class="ln" style="--k:var(--mc-c6)" points="0,44 12,42 24,45 36,40 48,43 60,38 72,41 84,39 96,44 108,42 120,37 132,41 144,43 156,40 168,44 180,41 192,39 200,42"/></svg>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card sk-solid no-h" style="--x:10;--y:1;--w:3;--h:2;--sk:var(--mc-s1)">
+      <div class="mc-cb">
+        <span class="mc-kicker">距元旦发版 · 1 月 1 日 周五</span>
+        <div class="mc-big">7<small>天</small>&nbsp;10<small>小时</small></div>
+        <span class="mc-sp"></span>
+        <div class="mc-cf between"><span>迭代第 21 天</span><span>共 28 天</span></div>
+        <div class="mc-bar"><i style="width:73%"></i></div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card is-alert t-menu" style="--x:1;--y:3;--w:4;--h:3">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-pulse"/></svg><strong>服务可用性</strong><svg class="mc-i s12 mc-proj" role="img" aria-label="已关联项目：我的项目"><use href="#i-folder"/></svg><span class="mc-tag err">1 项异常</span><span class="mc-sp"></span><span class="mc-meta swap">38 秒前</span></div>
+      <div class="mc-cb">
+        <div class="mc-list">
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">API 网关</span><span class="mc-ticks"></span><span class="v">42 ms</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">对象存储</span><span class="mc-ticks"></span><span class="v">88 ms</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">设备隧道</span><span class="mc-ticks"></span><span class="v">131 ms</span></div>
+          <div class="mc-li"><i class="mc-st err"></i><span class="nm">构建机</span><span class="mc-ticks"><i></i></span><span class="v mc-err">超时</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">文档站</span><span class="mc-ticks"></span><span class="v">23 ms</span></div>
+        </div>
+        <div class="mc-cf">4 / 5 正常 · 每 60 秒检查</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card" style="--x:5;--y:3;--w:3;--h:3">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-rss"/></svg><strong>前端周刊</strong><span class="mc-sp"></span><span class="mc-meta swap">12 分钟前</span></div>
+      <div class="mc-cb">
+        <div class="mc-feed">
+          <div class="mc-fi new"><p>CSS 锚点定位落地记录：下拉菜单不再需要计算坐标</p></div>
+          <div class="mc-fi new"><p>把 12 万行表格的滚动做到 60 帧，我们改了哪三处</p></div>
+          <div class="mc-fi read"><p>视图过渡实战：从列表到详情的共享元素动画</p></div>
+        </div>
+        <div class="mc-cf">2 篇未读 · 每 30 分钟</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card" style="--x:8;--y:3;--w:3;--h:3;--k:var(--mc-c3)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-globe"/></svg><strong>显示器到手价</strong><span class="mc-sp"></span><span class="mc-meta swap">今天 12:00</span></div>
+      <div class="mc-cb">
+        <div class="mc-big"><small>¥</small>2,899<span class="mc-tag ok">↓ ¥200</span></div>
+        <svg class="mc-spark" viewBox="0 0 280 84" preserveAspectRatio="none" aria-hidden="true"><path class="gd" d="M0 72H280"/><path class="ar" d="M0 12H66V27H140V12H170V42H273V72H280V84H0z"/><path class="ln" d="M0 12H66V27H140V12H170V42H273V72H280"/></svg>
+        <div class="mc-cf">30 天最低价 · 每 6 小时</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card sk-image no-h" style="--x:11;--y:3;--w:2;--h:3">
+      <img class="mc-photo" src="assets/ai-photo-scenery-08.jpg" alt="平静湖面上的木船和倒影">
+      <div class="mc-cap"><b>周末出游</b><span class="mc-tn">第 3 张，共 12 张</span><div class="mc-dots" aria-hidden="true"><i></i><i></i><i class="on"></i><i></i><i></i></div></div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card sk-tint" style="--x:1;--y:6;--w:6;--h:2;--sk:var(--mc-c5)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-spark"/></svg><strong>仓库动态摘要</strong><svg class="mc-i s12 mc-proj" role="img" aria-label="已关联项目：我的项目"><use href="#i-folder"/></svg><span class="mc-tag acc">AI 刷新</span><span class="mc-sp"></span><span class="mc-meta swap">今天 09:00</span></div>
+      <div class="mc-cb">
+        <ul class="mc-ul">
+          <li><b>dsh-workspace</b> 新增 3 个问题，其中 1 个是远程主机断线后会话卡住</li>
+          <li><b>dsh-cli-bridge</b> 有人请求支持自定义超时，与 #41 重复</li>
+          <li>本周共合并 7 个合并请求，没有破坏性变更</li>
+        </ul>
+        <span class="mc-sp"></span>
+        <div class="mc-cf">来源 2 个仓库 · 每天 09:00 · 今日 AI 刷新 12 / 50 次</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+
+    <article class="mc-card is-pending" style="--x:7;--y:6;--w:3;--h:2">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-term"/></svg><strong>清理构建缓存</strong><svg class="mc-i s12 mc-proj" role="img" aria-label="已关联项目：我的项目"><use href="#i-folder"/></svg><span class="mc-sp"></span><span class="mc-tag warn">待授权</span></div>
+      <div class="mc-cb">
+        <div class="mc-code"><span class="clamp">Remove-Item 'D:\build\.cache' -Recurse -Force</span></div>
+        <span class="mc-sp"></span>
+        <div class="mc-row"><span class="mc-sub mc-tn mc-s12">每天 03:00</span><span class="mc-sp"></span><button class="mc-btn sm" type="button">查看并授权</button></div>
+      </div>
+    </article>
+
+    <article class="mc-card sk-tint" style="--x:10;--y:6;--w:3;--h:2;--sk:var(--mc-c6)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-chat"/></svg><strong>本周会话</strong><span class="mc-sp"></span><span class="mc-meta swap">DSH 数据</span></div>
+      <div class="mc-cb">
+        <div class="mc-big">46<span class="mc-tag ok">较上周 +9</span></div>
+        <div class="mc-cols" aria-hidden="true">
+          <div><i style="--v:67%"></i>一</div><div><i style="--v:50%"></i>二</div><div><i style="--v:78%"></i>三</div><div class="now"><i style="--v:61%"></i>四</div><div class="nil"><i></i>五</div><div class="nil"><i></i>六</div><div class="nil"><i></i>日</div>
+        </div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button><svg class="mc-i mc-grip" aria-hidden="true"><use href="#i-grip"/></svg>
+    </article>
+  </section>
+
+  <section class="mc-grid hid" aria-label="已隐藏的卡片">
+    <article class="mc-card is-off" style="--x:1;--y:1;--w:3;--h:2">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-api"/></svg><strong>美元兑人民币</strong><span class="mc-sp"></span><span class="mc-tag">已暂停</span></div>
+      <div class="mc-cb"><div class="mc-big">7.0486</div></div>
+      <div class="mc-row"><span class="mc-sub mc-tn mc-s12">停在 12-20 18:00</span><span class="mc-sp"></span><button class="mc-btn sm" type="button">恢复显示</button></div>
+    </article>
+    <article class="mc-card is-off" style="--x:4;--y:1;--w:3;--h:2;--k:var(--mc-c6)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-ram"/></svg><strong>D 盘空间</strong><span class="mc-sp"></span><span class="mc-tag">已暂停</span></div>
+      <div class="mc-cb"><div class="mc-big">412<small>GB 可用</small></div><span class="mc-sp"></span><div class="mc-bar"><i style="width:56%"></i></div></div>
+      <div class="mc-row mt8"><span class="mc-sub mc-tn mc-s12">停在 12-18 09:30</span><span class="mc-sp"></span><button class="mc-btn sm" type="button">恢复显示</button></div>
+    </article>
+    <p class="mc-hint" style="--x:1;--y:3">隐藏的卡片不会刷新，也不会触发告警规则；恢复显示后按原计划继续。</p>
+  </section>
+</div>
+
+<!-- 新建卡片 -->
+<div class="mc-ov create">
+  <div class="mc-scrim"></div>
+  <div class="mc-dialog" role="dialog" aria-label="新建卡片">
+    <div class="mc-dh"><h2>新建卡片</h2><button class="mc-ibtn sm" type="button" aria-label="关闭"><svg class="mc-i"><use href="#i-x"/></svg></button></div>
+    <div class="mc-db">
+      <label class="mc-f"><span>想在卡片上看到什么</span><textarea class="mc-in">每 5 分钟检查一次官网首页能不能打开，打不开就发桌面通知</textarea></label>
+      <div class="mc-row"><span class="mc-lbl">关联项目</span><div class="mc-in mc-sel w160" role="combobox" aria-label="关联项目" aria-expanded="false" tabindex="0">不关联<svg class="mc-i s14"><use href="#i-chev"/></svg></div><span class="mc-sub mc-s12">关联后也会出现在该项目会话的右侧栏</span></div>
+      <div class="mc-f"><span>或者从模板开始</span>
+        <div class="mc-tpls">
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-cpu"/></svg>系统监控</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-globe"/></svg>网页监控</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-api"/></svg>接口数据</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-rss"/></svg>订阅源</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-timer"/></svg>倒计时</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-spark"/></svg>AI 摘要</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-term"/></svg>本机命令</button>
+          <button class="mc-tpl" type="button"><svg class="mc-i"><use href="#i-note"/></svg>便签</button>
+        </div>
+      </div>
+    </div>
+    <div class="mc-df"><svg class="mc-i s14"><use href="#i-spark"/></svg>会新建一个会话，AI 确认细节后创建<span class="mc-sp"></span><button class="mc-btn" type="button">导入 JSON</button><button class="mc-btn pri" type="button">开始创建</button></div>
+  </div>
+</div>
+
+<!-- 授权确认 -->
+<div class="mc-ov auth">
+  <div class="mc-scrim"></div>
+  <div class="mc-dialog" role="dialog" aria-label="授权确认">
+    <div class="mc-dh"><h2>允许这张卡片执行本机命令？</h2><button class="mc-ibtn sm" type="button" aria-label="关闭"><svg class="mc-i"><use href="#i-x"/></svg></button></div>
+    <div class="mc-db">
+      <p>「清理构建缓存」由 AI 在今天 11:20 创建。授权后它会按计划自动执行，不再逐次询问；命令内容一旦改动，需要重新授权。</p>
+      <div class="mc-code">Remove-Item 'D:\build\.cache' -Recurse -Force</div>
+      <dl class="mc-kv">
+        <dt>工作目录</dt><dd class="mc-mono">D:\build</dd>
+        <dt>执行计划</dt><dd>每天 03:00</dd>
+        <dt>超时</dt><dd>30 秒后中止</dd>
+      </dl>
+      <div class="mc-note"><svg class="mc-i"><use href="#i-warn"/></svg><span>这条命令会删除文件，删除后无法恢复。</span></div>
+    </div>
+    <div class="mc-df"><span class="mc-sp"></span><button class="mc-btn" type="button">暂不授权</button><button class="mc-btn pri" type="button">授权执行</button></div>
+  </div>
+</div>
+
+<!-- 右键菜单 -->
+<div class="mc-ov menu">
+  <div class="mc-menu" role="menu" style="left:176px;top:316px">
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-refresh"/></svg>立即刷新</div>
+    <div class="mc-mi on" role="menuitem"><svg class="mc-i"><use href="#i-spark"/></svg>让 AI 修改</div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-gear"/></svg>设置</div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-copy"/></svg>复制一张</div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-folder"/></svg>关联项目</div>
+    <div class="mc-msep"></div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-pin"/></svg>置顶</div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-eyeoff"/></svg>隐藏</div>
+    <div class="mc-mi" role="menuitem"><svg class="mc-i"><use href="#i-export"/></svg>导出 JSON</div>
+    <div class="mc-msep"></div>
+    <div class="mc-mi danger" role="menuitem"><svg class="mc-i"><use href="#i-trash"/></svg>删除</div>
+  </div>
+</div>
+
+<!-- 卡片详情 -->
+<div class="mc-ov detail">
+  <div class="mc-scrim light"></div>
+  <aside class="mc-drawer" aria-label="卡片详情">
+    <div class="mc-wh"><svg class="mc-i"><use href="#i-globe"/></svg><h2>显示器到手价</h2><span class="mc-tag">监控</span><span class="mc-sp"></span><button class="mc-ibtn" type="button" aria-label="关闭"><svg class="mc-i"><use href="#i-x"/></svg></button></div>
+    <div class="mc-wb" style="--k:var(--mc-c3)">
+      <div class="mc-big"><small>¥</small>2,899<span class="mc-tag ok">↓ ¥200 较昨天</span><span class="mc-aside">今天 12:00 更新</span></div>
+      <div class="mc-chart">
+        <span class="y" style="top:14px">3,299</span><span class="y" style="top:40px">3,199</span><span class="y" style="top:66px">3,099</span><span class="y" style="top:118px">2,899</span>
+        <svg class="mc-spark" viewBox="0 0 346 132" preserveAspectRatio="none" aria-hidden="true"><path class="gd" d="M0 14H346M0 40H346M0 66H346M0 118H346"/><path class="ar" d="M0 14H82V40H173V14H210V66H337V118H346V132H0z"/><path class="ln" d="M0 14H82V40H173V14H210V66H337V118H346"/><circle class="pt" cx="346" cy="118" r="3.5"/></svg>
+        <div class="x"><span>11-25</span><span>12-02</span><span>12-10</span><span>12-17</span><span>12-24</span></div>
+      </div>
+      <div class="mc-stats"><div><span>当前</span><b>¥2,899</b></div><div><span>30 天最高</span><b>¥3,299</b></div><div><span>30 天最低</span><b>¥2,899</b></div></div>
+      <div class="mc-sec">
+        <div class="mc-tabs"><span class="on">运行记录</span><span>原始数据</span><span>数据源</span></div>
+        <div class="mc-list">
+          <div class="mc-li"><i class="mc-st"></i><span class="nm mc-tn">今天 12:00</span><span class="v">¥2,899</span><span class="v">3.2 秒</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm mc-tn">今天 06:00</span><span class="v">¥2,899 · 触发规则</span><span class="v">2.9 秒</span></div>
+          <div class="mc-li"><i class="mc-st off"></i><span class="nm mc-tn">今天 00:00</span><span class="v">浏览器未运行，已跳过</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm mc-tn">昨天 18:00</span><span class="v">¥3,099</span><span class="v">3.4 秒</span></div>
+        </div>
+      </div>
+      <div class="mc-sec">
+        <h3>告警规则</h3>
+        <div class="mc-rule">
+          <div class="mc-row">当<span class="mc-pill">价格</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span></div>
+          <div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 上次触发 今天 06:00</div>
+        </div>
+      </div>
+    </div>
+    <div class="mc-wf"><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-link"/></svg>打开商品页</button><span class="mc-sp"></span><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-spark"/></svg>让 AI 修改</button><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-gear"/></svg>设置</button></div>
+  </aside>
+</div>
+
+<!-- 卡片设置 -->
+<div class="mc-ov settings">
+  <div class="mc-scrim light"></div>
+  <aside class="mc-drawer" aria-label="卡片设置">
+    <div class="mc-wh"><svg class="mc-i"><use href="#i-gear"/></svg><h2>卡片设置 · 显示器到手价</h2><span class="mc-sp"></span><button class="mc-ibtn" type="button" aria-label="关闭"><svg class="mc-i"><use href="#i-x"/></svg></button></div>
+    <div class="mc-wb">
+      <div class="mc-sec">
+        <h3>通用</h3>
+        <div class="mc-g2">
+          <div class="mc-f"><span class="mc-row">标题<span class="mc-sp"></span>在卡片上显示<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="在卡片上显示标题" tabindex="0"></span></span><input class="mc-in" type="text" value="显示器到手价" aria-label="标题"></div>
+          <div class="mc-f"><span>点击卡片时</span><div class="mc-in mc-sel" role="combobox" aria-label="点击卡片时" aria-expanded="false" tabindex="0">打开详情<svg class="mc-i s14"><use href="#i-chev"/></svg></div></div>
+        </div>
+        <div class="mc-g2">
+          <div class="mc-f"><span>关联项目</span><div class="mc-in mc-sel" role="combobox" aria-label="关联项目" aria-expanded="false" tabindex="0">不关联<svg class="mc-i s14"><use href="#i-chev"/></svg></div></div>
+          <div class="mc-f"><span>标签</span><div class="mc-row"><span class="mc-pill">监控<svg class="mc-i s12"><use href="#i-x"/></svg></span><button class="mc-btn sm" type="button"><svg class="mc-i s12"><use href="#i-plus"/></svg>添加</button></div></div>
+        </div>
+      </div>
+      <div class="mc-sec">
+        <h3>外观与刷新</h3>
+        <div class="mc-row"><div class="mc-seg" role="radiogroup" aria-label="卡片外观"><span class="on">默认</span><span>浅色底</span><span>纯色</span><span>图片</span></div><span class="mc-sp"></span><div class="mc-sws" role="radiogroup" aria-label="主题色"><i style="--sk:var(--mc-c1)"></i><i style="--sk:var(--mc-c2)"></i><i class="on" style="--sk:var(--mc-c3)"></i><i style="--sk:var(--mc-c4)"></i><i style="--sk:var(--mc-c5)"></i><i style="--sk:var(--mc-c6)"></i></div></div>
+        <div class="mc-row"><div class="mc-seg" role="radiogroup" aria-label="尺寸"><span>小 3×2</span><span class="on">中 3×3</span><span>宽 6×2</span><span>大 6×4</span></div></div>
+        <div class="mc-row"><div class="mc-seg" role="radiogroup" aria-label="刷新方式"><span class="on">按间隔</span><span>固定时刻</span><span>仅手动</span></div><span class="mc-sub mc-s12">每</span><input class="mc-in w48 mc-tn" type="text" value="6" aria-label="间隔数值"><div class="mc-in mc-sel w72" role="combobox" aria-label="间隔单位" aria-expanded="false" tabindex="0">小时<svg class="mc-i s14"><use href="#i-chev"/></svg></div></div>
+      </div>
+      <div class="mc-sec">
+        <h3>卡片参数<span class="mc-tag acc">AI 生成的表单</span></h3>
+        <label class="mc-f"><span>商品页地址</span><input class="mc-in mono" type="text" value="https://shop.example.com/item/100012345"></label>
+        <div class="mc-g2">
+          <label class="mc-f"><span>价格选择器</span><input class="mc-in mono" type="text" value=".price .p-price"></label>
+          <div class="mc-f"><span>抓取方式</span><div class="mc-in mc-sel" role="combobox" aria-label="抓取方式" aria-expanded="false" tabindex="0">浏览器抓取<svg class="mc-i s14"><use href="#i-chev"/></svg></div></div>
+        </div>
+        <div class="mc-f"><span>比价接口令牌</span><div class="mc-secret"><input class="mc-in" type="password" value="12345678" aria-label="比价接口令牌" readonly><span class="mc-tag ok"><svg class="mc-i s12"><use href="#i-check"/></svg>已设置</span><button class="mc-btn sm" type="button">更换</button></div></div>
+      </div>
+      <div class="mc-sec">
+        <h3>告警规则<span class="mc-sp"></span><button class="mc-btn sm" type="button"><svg class="mc-i s12"><use href="#i-plus"/></svg>添加规则</button></h3>
+        <div class="mc-rule">
+          <div class="mc-row">当<span class="mc-pill">价格<svg class="mc-i s12"><use href="#i-chev"/></svg></span><span class="mc-pill">发生变化<svg class="mc-i s12"><use href="#i-chev"/></svg></span>时</div>
+          <div class="mc-row"><span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span><span class="mc-tag warn">Webhook 待授权</span><span class="mc-sp"></span><span class="mc-sub mc-s12">冷却 12 小时</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="mc-wf"><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-spark"/></svg>让 AI 修改</button><span class="mc-sp"></span><button class="mc-btn" type="button">取消</button><button class="mc-btn pri" type="button">保存</button></div>
+  </aside>
+</div>
+
+<!-- 通知中心 -->
+<div class="mc-ov notify">
+  <div class="mc-pop" role="dialog" aria-label="通知">
+    <div class="mc-ph">通知<button class="mc-btn sm" type="button">全部已读</button></div>
+    <div class="mc-ni new"><span class="ic err"><svg class="mc-i"><use href="#i-pulse"/></svg></span><div><p>构建机连续 3 次检查失败</p><small>服务可用性 · 2 分钟前</small></div></div>
+    <div class="mc-ni"><span class="ic"><svg class="mc-i"><use href="#i-rss"/></svg></span><div><p>前端周刊有 1 篇新文章</p><small>前端周刊 · 今天 11:52</small></div></div>
+    <div class="mc-ni new"><span class="ic warn"><svg class="mc-i"><use href="#i-term"/></svg></span><div><p>「清理构建缓存」等待你授权</p><small>本机命令 · 今天 11:20</small></div></div>
+    <div class="mc-ni"><span class="ic"><svg class="mc-i"><use href="#i-spark"/></svg></span><div><p>仓库动态摘要已更新</p><small>AI 刷新 · 今天 09:00</small></div></div>
+    <div class="mc-ni new"><span class="ic ok"><svg class="mc-i"><use href="#i-globe"/></svg></span><div><p>显示器到手价变为 ¥2,899，比昨天低 ¥200</p><small>显示器到手价 · 今天 06:00</small></div></div>
+  </div>
+</div>
+
+<!-- 撤销提示：隐藏、删除、一键排版共用同一样式 -->
+<div class="mc-ov undo">
+  <div class="mc-toast" role="status">已隐藏「D 盘空间」，它的定时任务已停止<button type="button">撤销</button></div>
+</div>
+</div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<title>项目卡片 · DSH 魔法卡片</title>
+<link rel="stylesheet" href="dsh-shell.css">
+<link rel="stylesheet" href="app.css">
+<!-- 外框（DSH 插件 · 右侧栏面板）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/panel">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess on">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <header class="dsh-head">
+      <div class="dsh-crumbs">整理会议记录<span class="dsh-mode">标准模式<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+      <div class="dsh-utils"><div class="dsh-iconbtn on"><span data-slot="button-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L15.5 8.5M13.5 6.5l4 4M18.5 3v3M17 4.5h3M7 4v2.4M5.8 5.2h2.4M19.5 14v2.4M18.3 15.2h2.4"/></svg></span></div><div class="dsh-split"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></div></div>
+      <div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div>
+      <div class="dsh-tabs" role="tablist"><div class="dsh-tab on">对话</div><div class="dsh-tab">轨迹</div></div>
+    </header>
+    <div class="dsh-chat">
+      <div class="dsh-msg-me">帮我把这周的会议记录整理成一页</div>
+      <div class="dsh-msg-ai"><p>好的，我先读一下会议记录，再按议题归类。</p><p>整理好了，放在「会议纪要.md」。</p></div>
+    </div>
+    <div class="dsh-composer">
+      <div class="dsh-ph">描述你想要构建的内容，/ 调用指令，@ 文件或对话</div>
+      <div class="dsh-cbar"><div class="dsh-cl"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="dsh-mode"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg>工作区内修改<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="dsh-cr">DeepSeek V4.1 Flash<div class="dsh-send"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div></div></div>
+    </div>
+  </main>
+  <aside class="dsh-right">
+    <div class="dsh-rtabs"><div class="dsh-rtab"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>开始</div><div class="dsh-rtab on"><span data-slot="panel-title">魔法卡片</span></div></div>
+    <div data-slot="main">
+<div class="mc-page">
+<svg class="mc-sprite" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-arrange" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="9" rx="1.5"/><rect x="13" y="4" width="7" height="5" rx="1.5"/><rect x="13" y="11" width="7" height="9" rx="1.5"/><rect x="4" y="15" width="7" height="5" rx="1.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><path d="M7 3h10M7 21h10M8 3c0 6 8 5 8 9s-8 3-8 9M16 3c0 6-8 5-8 9s8 3 8 9"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM19 16v4M17 18h4"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2-3 2M12.5 14H16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<div class="mc-scroll side">
+  <header class="mc-head">
+    <svg class="mc-i mc-proj" aria-hidden="true"><use href="#i-folder"/></svg>
+    <h1 class="mc-title sm">我的项目</h1>
+    <span class="mc-sub">4 张关联卡片</span>
+    <span class="mc-sp"></span>
+    <button class="mc-ibtn" type="button" title="打开完整看板" aria-label="打开完整看板"><svg class="mc-i"><use href="#i-arrange"/></svg></button>
+    <button class="mc-btn pri" type="button"><svg class="mc-i"><use href="#i-plus"/></svg>新建卡片</button>
+  </header>
+
+  <section class="mc-grid g6" aria-label="本项目的卡片">
+    <article class="mc-card sk-solid no-h" style="--x:1;--y:1;--w:3;--h:2;--sk:var(--mc-s1)">
+      <div class="mc-cb">
+        <span class="mc-kicker">距元旦发版 · 1 月 1 日 周五</span>
+        <div class="mc-big">7<small>天</small>&nbsp;10<small>小时</small></div>
+        <span class="mc-sp"></span>
+        <div class="mc-cf between"><span>迭代第 21 天</span><span>共 28 天</span></div>
+        <div class="mc-bar"><i style="width:73%"></i></div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button>
+    </article>
+
+    <article class="mc-card is-pending" style="--x:4;--y:1;--w:3;--h:2">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-term"/></svg><strong>清理构建缓存</strong><span class="mc-sp"></span><span class="mc-tag warn">待授权</span></div>
+      <div class="mc-cb">
+        <div class="mc-code"><span class="clamp">Remove-Item 'D:\build\.cache' -Recurse -Force</span></div>
+        <span class="mc-sp"></span>
+        <div class="mc-row"><span class="mc-sub mc-tn mc-s12">每天 03:00</span><span class="mc-sp"></span><button class="mc-btn sm" type="button">查看并授权</button></div>
+      </div>
+    </article>
+
+    <article class="mc-card is-alert" style="--x:1;--y:3;--w:6;--h:3">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-pulse"/></svg><strong>服务可用性</strong><span class="mc-tag err">1 项异常</span><span class="mc-sp"></span><span class="mc-meta swap">38 秒前</span></div>
+      <div class="mc-cb">
+        <div class="mc-list">
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">API 网关</span><span class="mc-ticks"></span><span class="v">42 ms</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">对象存储</span><span class="mc-ticks"></span><span class="v">88 ms</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">设备隧道</span><span class="mc-ticks"></span><span class="v">131 ms</span></div>
+          <div class="mc-li"><i class="mc-st err"></i><span class="nm">构建机</span><span class="mc-ticks"><i></i></span><span class="v mc-err">超时</span></div>
+          <div class="mc-li"><i class="mc-st"></i><span class="nm">文档站</span><span class="mc-ticks"></span><span class="v">23 ms</span></div>
+        </div>
+        <div class="mc-cf">4 / 5 正常 · 每 60 秒检查</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button>
+    </article>
+
+    <article class="mc-card sk-tint" style="--x:1;--y:6;--w:6;--h:2;--sk:var(--mc-c5)">
+      <div class="mc-ch"><svg class="mc-i s14"><use href="#i-spark"/></svg><strong>仓库动态摘要</strong><span class="mc-tag acc">AI 刷新</span><span class="mc-sp"></span><span class="mc-meta swap">今天 09:00</span></div>
+      <div class="mc-cb">
+        <ul class="mc-ul">
+          <li><b>dsh-workspace</b> 新增 3 个问题，其中 1 个是远程主机断线后会话卡住</li>
+          <li><b>dsh-cli-bridge</b> 有人请求支持自定义超时，与 #41 重复</li>
+          <li>本周共合并 7 个合并请求，没有破坏性变更</li>
+        </ul>
+        <span class="mc-sp"></span>
+        <div class="mc-cf">来源 2 个仓库 · 每天 09:00 · 今日 AI 刷新 12 / 50 次</div>
+      </div>
+      <button class="mc-ibtn sm mc-more" type="button" aria-label="更多操作"><svg class="mc-i"><use href="#i-more"/></svg></button>
+    </article>
+  </section>
+
+  <p class="mc-foot">只显示关联到「我的项目」的卡片，在这里新建的卡片会自动关联。<span class="mc-a" role="link" tabindex="0">查看全部卡片</span></p>
+</div>
+</div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

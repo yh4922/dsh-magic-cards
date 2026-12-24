@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<title>插件设置 · DSH 魔法卡片</title>
+<link rel="stylesheet" href="dsh-shell.css">
+<link rel="stylesheet" href="app.css">
+<!-- 外框（DSH 插件 · 设置分区）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/settings">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess on">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <div class="dsh-bar"><div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div></div>
+    <div class="dsh-chat"></div>
+    <div class="dsh-composer">
+      <div class="dsh-ph">描述你想要构建的内容，/ 调用指令，@ 文件或对话</div>
+      <div class="dsh-cbar"><div class="dsh-cl"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="dsh-mode"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg>工作区内修改<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="dsh-cr">DeepSeek V4.1 Flash<div class="dsh-send"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div></div></div>
+    </div>
+  </main>
+  <div class="dsh-scrim"></div>
+  <div class="dsh-modal" role="dialog">
+    <div class="dsh-snav">
+      <div class="dsh-stitle">设置</div>
+      <div class="dsh-slist">
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>账号与余额</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>通用设置</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>模型</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>内置插件</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 5v8l-8 5-8-5V8z"/></svg>Agent 预设</div>
+        <div class="dsh-scell on"><span data-slot="entry-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L15.5 8.5M13.5 6.5l4 4M18.5 3v3M17 4.5h3M7 4v2.4M5.8 5.2h2.4M19.5 14v2.4M18.3 15.2h2.4"/></svg></span><span data-slot="entry-label">魔法卡片</span></div>
+      </div>
+    </div>
+    <div class="dsh-sbody">
+      <div class="dsh-stop"><div class="dsh-ghost">打开配置文件</div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></div></div>
+      <div data-slot="main">
+<div class="mc-set">
+<svg class="mc-sprite" aria-hidden="true">
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 19h14"/></symbol>
+</svg>
+<h1>魔法卡片</h1>
+
+<section class="mc-sec">
+  <h3>通知</h3>
+  <div class="mc-box">
+    <div class="mc-opt"><div>系统桌面通知<small>DSH 窗口不在前台时也能看到</small></div><span class="mc-sw on" role="switch" aria-checked="true" aria-label="系统桌面通知" tabindex="0"></span></div>
+    <div class="mc-opt"><div>页面内轻提示<small>在 DSH 页面右下角短暂显示</small></div><span class="mc-sw on" role="switch" aria-checked="true" aria-label="页面内轻提示" tabindex="0"></span></div>
+  </div>
+</section>
+
+<section class="mc-sec">
+  <h3>AI 刷新</h3>
+  <div class="mc-box">
+    <div class="mc-opt"><div>每日次数上限<small>今天已用 12 次，超出后当天不再执行</small></div><input class="mc-in w80 mc-tn" type="text" value="50" aria-label="每日次数上限"></div>
+  </div>
+</section>
+
+<section class="mc-sec">
+  <h3>浏览器抓取</h3>
+  <div class="mc-box">
+    <div class="mc-opt"><div>EGO lite<small>已检测到 0.6.5，正在运行；未运行时会跳过抓取</small></div><span class="mc-tag ok"><svg class="mc-i s12"><use href="#i-check"/></svg>可用</span></div>
+  </div>
+</section>
+
+<section class="mc-sec">
+  <h3>邮件</h3>
+  <div class="mc-box">
+    <div class="mc-form">
+      <label class="mc-f"><span>发信服务器</span><input class="mc-in" type="text" value="smtp.example.com"></label>
+      <label class="mc-f"><span>端口</span><input class="mc-in mc-tn" type="text" value="465"></label>
+      <label class="mc-f full"><span>账号</span><input class="mc-in" type="text" value="notify@example.com"></label>
+      <div class="mc-f full"><span>密码</span><div class="mc-secret"><input class="mc-in" type="password" value="12345678" aria-label="密码" readonly><span class="mc-tag ok"><svg class="mc-i s12"><use href="#i-check"/></svg>已设置</span><button class="mc-btn sm" type="button">更换</button></div></div>
+      <div class="mc-row full"><button class="mc-btn sm" type="button">发送测试邮件</button><span class="mc-sub mc-s12">上次测试 12-22 16:40 成功</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="mc-sec">
+  <h3>已授权的能力</h3>
+  <div class="mc-box">
+    <div class="mc-opt"><div>本机命令 · 备份笔记目录<small class="mc-mono">robocopy D:\notes E:\backup\notes /MIR</small></div><button class="mc-btn sm" type="button">撤销</button></div>
+    <div class="mc-opt"><div>外发地址 · 服务可用性<small class="mc-mono">https://hooks.example.com/robot/send</small></div><button class="mc-btn sm" type="button">撤销</button></div>
+    <div class="mc-opt"><div>本地文件 · 应用日志<small class="mc-mono">D:\logs\app.log</small></div><button class="mc-btn sm" type="button">撤销</button></div>
+  </div>
+</section>
+
+<section class="mc-sec">
+  <h3>数据</h3>
+  <div class="mc-row"><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-export"/></svg>导出整个看板</button><button class="mc-btn" type="button"><svg class="mc-i"><use href="#i-import"/></svg>导入 JSON</button><span class="mc-sub mc-s12">导出内容不含密钥</span></div>
+</section>
+</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

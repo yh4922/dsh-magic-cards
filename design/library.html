@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<title>组件样张 · DSH 魔法卡片</title>
+<link rel="stylesheet" href="dsh-shell.css">
+<link rel="stylesheet" href="app.css">
+<!-- 外框（DSH 插件 · 左侧栏入口）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/sidebar">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row on"><span data-slot="entry-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L15.5 8.5M13.5 6.5l4 4M18.5 3v3M17 4.5h3M7 4v2.4M5.8 5.2h2.4M19.5 14v2.4M18.3 15.2h2.4"/></svg></span><span data-slot="entry-label">魔法卡片</span></div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <div class="dsh-bar"><div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div></div>
+    <div data-slot="main">
+<div class="mc-page">
+<svg class="mc-sprite" aria-hidden="true">
+  <symbol id="i-canvas" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 15l3-4 2.5 3 1.5-2 2 3"/></symbol>
+</svg>
+<div class="mc-scroll">
+  <header class="mc-head">
+    <h1 class="mc-title">组件样张</h1>
+    <span class="mc-sub">AI 用这些组件拼出卡片内容；另有图片、操作按钮两种基础组件未列样张</span>
+  </header>
+
+  <section class="mc-lib" aria-label="组件">
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-big">1,284<small>次</small><span class="mc-tag ok">+12%</span></div></div>
+      <h3>数值指标</h3><span>一个大数字，可带单位和涨跌</span>
+    </article>
+
+    <article class="mc-tile" style="--k:var(--mc-c1)">
+      <div class="mc-demo"><svg class="mc-spark" viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true"><polygon class="ar" points="0,38 20,32 40,35 60,24 80,28 100,16 120,22 140,12 160,20 180,10 200,14 200,52 0,52"/><polyline class="ln" points="0,38 20,32 40,35 60,24 80,28 100,16 120,22 140,12 160,20 180,10 200,14"/></svg></div>
+      <h3>迷你走势</h3><span>不带坐标轴的趋势线，配合数值使用</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><svg class="mc-spark" viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path class="gd" d="M0 10H200M0 30H200M0 50H200"/><polyline class="ln" style="--k:var(--mc-c1)" points="0,44 25,38 50,40 75,26 100,30 125,18 150,22 175,12 200,16"/><polyline class="ln" style="--k:var(--mc-c3)" points="0,52 25,48 50,50 75,42 100,46 125,38 150,44 175,34 200,40"/></svg></div>
+      <h3>折线 / 面积图</h3><span>多条序列、网格线，详情里带坐标轴</span>
+    </article>
+
+    <article class="mc-tile" style="--k:var(--mc-c6)">
+      <div class="mc-demo"><div class="mc-cols" aria-hidden="true"><div><i style="--v:45%"></i>一</div><div><i style="--v:62%"></i>二</div><div><i style="--v:38%"></i>三</div><div><i style="--v:78%"></i>四</div><div class="now"><i style="--v:66%"></i>五</div><div><i style="--v:24%"></i>六</div><div><i style="--v:18%"></i>日</div></div></div>
+      <h3>柱状图</h3><span>按类别或时间段比较数量</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-row fill">
+        <svg class="mc-ring" width="66" height="66" viewBox="0 0 64 64" aria-hidden="true"><circle class="tr" cx="32" cy="32" r="26"/><circle class="sg" style="--k:var(--mc-c1)" cx="32" cy="32" r="26" stroke-dasharray="85 163.4"/><circle class="sg" style="--k:var(--mc-c2)" cx="32" cy="32" r="26" stroke-dasharray="49 163.4" stroke-dashoffset="-85"/><circle class="sg" style="--k:var(--mc-c3)" cx="32" cy="32" r="26" stroke-dasharray="29.4 163.4" stroke-dashoffset="-134"/></svg>
+        <div class="mc-col"><div class="mc-lg" style="--k:var(--mc-c1)">代码<b>52%</b></div><div class="mc-lg" style="--k:var(--mc-c2)">文档<b>30%</b></div><div class="mc-lg" style="--k:var(--mc-c3)">其他<b>18%</b></div></div>
+      </div></div>
+      <h3>环形图</h3><span>占比构成，或单个百分比</span>
+    </article>
+
+    <article class="mc-tile" style="--k:var(--mc-c3)">
+      <div class="mc-demo"><div class="mc-gaugew"><svg class="mc-gauge" viewBox="0 0 112 62" aria-hidden="true"><path class="tr" d="M12 56A44 44 0 0 1 100 56"/><path class="vl" d="M12 56A44 44 0 0 1 100 56" stroke-dasharray="94 138.2"/></svg><b>68<small>℃</small></b></div></div>
+      <h3>仪表盘</h3><span>有上下限的读数，如温度、负载</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo">
+        <div class="mc-cf between"><span>打包</span><span>82%</span></div><div class="mc-bar" style="--k:var(--mc-c2)"><i style="width:82%"></i></div>
+        <div class="mc-cf between"><span>上传</span><span>45%</span></div><div class="mc-bar" style="--k:var(--mc-c1)"><i style="width:45%"></i></div>
+      </div>
+      <h3>进度条</h3><span>完成度、配额、剩余时间</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-list">
+        <div class="mc-li"><i class="mc-st"></i><span class="nm">主库</span><span class="v">正常</span></div>
+        <div class="mc-li"><i class="mc-st warn"></i><span class="nm">从库</span><span class="v">延迟 4 秒</span></div>
+        <div class="mc-li"><i class="mc-st err"></i><span class="nm">备份任务</span><span class="v mc-err">失败</span></div>
+      </div></div>
+      <h3>状态列表</h3><span>多个对象各自的状态和读数</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-list">
+        <div class="mc-li"><span class="nm">网关</span><span class="mc-ticks"></span><span class="v">100%</span></div>
+        <div class="mc-li"><span class="nm">构建机</span><span class="mc-ticks"><i></i></span><span class="v mc-err">87.5%</span></div>
+      </div></div>
+      <h3>可用性条</h3><span>最近若干次检查的成功与失败</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-feed">
+        <div class="mc-fi new"><p>发布说明 2.4 已上线</p><time>10 分钟前</time></div>
+        <div class="mc-fi new"><p>周三例会改到 15:00</p><time>1 小时前</time></div>
+        <div class="mc-fi read"><p>测试环境证书下周到期</p><time>昨天</time></div>
+      </div></div>
+      <h3>条目列表</h3><span>订阅源、消息、待办，带未读标记</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><table class="mc-tbl"><thead><tr><th>进程</th><th>内存</th></tr></thead><tbody><tr><td>浏览器</td><td>2.3 GB</td></tr><tr><td>DSH</td><td>1.8 GB</td></tr></tbody></table></div>
+      <h3>表格</h3><span>多列数据，数字右对齐</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><dl class="mc-kv"><dt>版本</dt><dd>0.3.0-rc.3</dd><dt>运行时长</dt><dd>6 天 4 小时</dd><dt>主机名</dt><dd>WORKSTATION-01</dd></dl></div>
+      <h3>键值对</h3><span>几项固定属性的名称和取值</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-md"><strong>今日值班</strong>：后端组。交接文档在 <code>ops/handover.md</code>，有事先发群。</div></div>
+      <h3>文本</h3><span>便签、AI 摘要，支持 Markdown</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-heat" aria-hidden="true"><i style="--v:20"></i><i style="--v:45"></i><i style="--v:0"></i><i style="--v:70"></i><i style="--v:30"></i><i style="--v:0"></i><i style="--v:55"></i><i style="--v:85"></i><i style="--v:25"></i><i style="--v:40"></i><i style="--v:0"></i><i style="--v:60"></i><i style="--v:35"></i><i style="--v:75"></i><i style="--v:50"></i><i style="--v:15"></i><i style="--v:65"></i><i style="--v:0"></i><i style="--v:90"></i><i style="--v:40"></i><i style="--v:20"></i><i style="--v:0"></i><i style="--v:55"></i><i style="--v:30"></i><i style="--v:80"></i><i style="--v:45"></i><i style="--v:10"></i><i style="--v:60"></i><i style="--v:0"></i><i style="--v:35"></i><i style="--v:70"></i><i style="--v:25"></i><i style="--v:50"></i><i style="--v:95"></i><i style="--v:15"></i><i style="--v:40"></i><i style="--v:0"></i><i style="--v:65"></i><i style="--v:30"></i><i style="--v:75"></i><i style="--v:20"></i><i style="--v:55"></i><i style="--v:85"></i><i style="--v:0"></i><i style="--v:45"></i><i style="--v:60"></i><i style="--v:35"></i><i style="--v:10"></i><i style="--v:70"></i><i style="--v:50"></i><i style="--v:25"></i><i style="--v:80"></i><i style="--v:0"></i><i style="--v:40"></i><i style="--v:65"></i><i style="--v:90"></i></div></div>
+      <h3>日历热力图</h3><span>按天统计的活跃度或次数</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-clock">13:58:07</div><div class="mc-center">12 月 24 日 周四</div></div>
+      <h3>时钟 / 倒计时</h3><span>当前时间、距离某一刻还有多久</span>
+    </article>
+
+    <article class="mc-tile">
+      <div class="mc-demo"><div class="mc-sand"><svg class="mc-i"><use href="#i-canvas"/></svg>沙箱内自绘内容</div></div>
+      <h3>自定义 HTML</h3><span>组件不够用时的逃生舱，不能联网</span>
+    </article>
+  </section>
+</div>
+</div>
+    </div>
+  </main>
+</div>
+</body>
+</html>
