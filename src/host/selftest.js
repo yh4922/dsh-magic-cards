@@ -62,7 +62,7 @@ function readPlan (dataDir) {
  *   tools、sessions、actions 是取值函数：这几样装配得比自检晚，用到时才取
  * @returns {() => void} 清理函数：中止还没跑完的用例
  */
-export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, actions }) {
+export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, actions, secrets }) {
   const plan = readPlan(paths.dataDir)
   if (!plan) return () => {}
   const controller = new AbortController()
@@ -78,6 +78,27 @@ export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, 
       if (!tool) throw new Error(`没有这个工具：${String(item.name)}`)
       const result = await tool.execute(item.args ?? {}, { signal })
       devlog.write('selftest.case', { ...base, ok: result?.ok === true, ms: Date.now() - startedAt, shape: shapeOf(result) })
+    } catch (err) {
+      devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
+    }
+  }
+
+  /**
+   * 密钥存取走一个来回：写入一个随机探测值、读回比对、删除。
+   * 真实宿主的凭据服务能不能写只有这样才能确认；探测值是随机串，不涉及用户的任何密钥
+   */
+  async function runSecret (item) {
+    const startedAt = Date.now()
+    const base = { op: 'secret', label: item.label ?? null }
+    try {
+      const store = secrets?.()
+      if (!store) throw new Error('密钥功能未启用')
+      const probe = `selftest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      await store.set('selftest', 'probe', probe)
+      const afterSet = store.has('selftest', 'probe') === true && store.get('selftest', 'probe') === probe
+      await store.removeCard('selftest')
+      const afterRemove = store.has('selftest', 'probe') === false
+      devlog.write('selftest.case', { ...base, ok: afterSet && afterRemove, ms: Date.now() - startedAt, backend: store.backend(), afterSet, afterRemove })
     } catch (err) {
       devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
     }
@@ -149,6 +170,10 @@ export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, 
       }
       if (item?.op === 'action') {
         await runAction(item)
+        continue
+      }
+      if (item?.op === 'secret') {
+        await runSecret(item)
         continue
       }
       const repeat = Math.min(Math.max(Number(item?.repeat) || 1, 1), 5)

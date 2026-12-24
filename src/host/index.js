@@ -209,7 +209,7 @@ export function apply (ctx, config) {
     // 除了加载时检查一次，页面端每次加载也会经接口再触发一次：宿主只在文件内容变化时才重载，不能指望靠重载来触发
     ctx.effect(() => {
       const offs = []
-      const run = () => { offs.push(startSelfTest({ registry, devlog, ctx, paths, tools: () => tools, sessions: () => sessions, actions: () => actions })); return true }
+      const run = () => { offs.push(startSelfTest({ registry, devlog, ctx, paths, tools: () => tools, sessions: () => sessions, actions: () => actions, secrets: () => secrets })); return true }
       rt.runSelfTest = run
       run()
       return () => {
