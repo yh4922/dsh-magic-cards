@@ -56,15 +56,17 @@ test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React
   assert.deepEqual(requires, ['react', 'react/jsx-runtime'])
   assert.equal(code.includes('dangerouslySetInnerHTML'), false, '卡片内容不允许以 HTML 方式注入')
   assert.equal(/@deepseek-ai\/dsh-client-/.test(code), false, '不引用宿主的界面组件包')
-  // 看板、组件库与整套样式加起来约 100KB；留一点余量，超过说明有不该打进来的东西
-  assert.ok(Buffer.byteLength(code) < 128 * 1024, '产物应在 128KB 以内')
+  assert.equal(/document\.body\.(append|appendChild|prepend|insertBefore)/.test(code), false, '浮层都画在看板根节点内，不往 body 上挂节点')
+  // 看板、组件库、各浮层、拖拽、实时连接与整套样式、中英文案加起来约 215KB；留一点余量，超过说明有不该打进来的东西
+  assert.ok(Buffer.byteLength(code) < 256 * 1024, '产物应在 256KB 以内')
 })
 
 test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可移除样式、上报探测；ctx 异常时不抛错', { skip }, async () => {
   const { seen } = loadBundle()
   const required = []
   // 工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用
-  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
+  // memo 例外：它在模块加载时就包裹组件，桩里原样返回组件即可
+  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', memo: component => component, useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
   const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
   const mod = seen.registered.factory(id => {
     required.push(id)

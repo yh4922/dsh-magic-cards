@@ -111,11 +111,14 @@ test('看板：示例数据渲染出工具栏、筛选计数与全部可见卡�
   }
   assert.ok(html.indexOf('监控<b>') < html.indexOf('资讯<b>') && html.indexOf('资讯<b>') < html.indexOf('工作<b>'), '标签顺序与设计稿一致')
   assert.match(html, /<button class="mc-chip on"[^>]*aria-pressed="true"[^>]*>全部/)
-  for (const label of ['锁定布局', '通知', '一键排版']) {
-    assert.match(html, new RegExp(`<button class="mc-i?btn[^"]*"[^>]*disabled=""[^>]*>(<svg.*?</svg>)?(${label})?`), `${label} 按钮应禁用`)
-  }
-  assert.match(html, /<button class="mc-btn pri" type="button"[^>]*>.*?新建卡片<\/button>/)
-  assert.equal(/<button class="mc-btn pri"[^>]*disabled/.test(html), false, '新建卡片只是占位，不禁用')
+  const head = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+  assert.match(head, /<button class="mc-ibtn" type="button" aria-pressed="false" title="锁定布局" aria-label="锁定布局">/, '锁定布局是开关，默认未锁定')
+  assert.match(head, /<button class="mc-ibtn bell" type="button" disabled="" title="通知（后续版本提供）" aria-label="通知">/, '通知中心仍是占位')
+  assert.match(head, /<button class="mc-ibtn" type="button" title="导出整个看板为 JSON" aria-label="导出整个看板为 JSON">/)
+  assert.match(head, /<button class="mc-btn" type="button"><svg.*?<\/svg>一键排版<\/button>/, '一键排版可用')
+  assert.match(head, /<button class="mc-btn pri" type="button"><svg.*?<\/svg>新建卡片<\/button>/)
+  assert.equal(head.split('disabled=""').length - 1, 1, '工具栏里只有通知按钮是禁用的')
+  assert.ok(html.includes('<span class="mc-vline"></span><span class="mc-live off" role="status">实时更新未连接</span></nav>'), '筛选栏右侧显示实时连接状态')
 
   const cards = articles(html)
   assert.equal(cards.length, 11)
@@ -123,8 +126,36 @@ test('看板：示例数据渲染出工具栏、筛选计数与全部可见卡�
     assert.ok(html.includes(`<strong>${title}</strong>`), `应渲染标题「${title}」`)
   }
   assert.equal(html.includes('美元兑人民币'), false, '已隐藏的卡片不在「全部」里')
-  assert.ok(html.includes('class="mc-grid"'))
+  assert.ok(html.includes('<section class="mc-grid" style="--mc-cols:12;--mc-row:78px;--mc-gap:12px" aria-label="卡片">'), '网格的列数、行高、间距由内联变量给出')
   assert.ok(html.includes('--x:8;--y:3;--w:3;--h:3;--k:var(--mc-c3)'), '按 layout 定位并带主题色')
+  for (const card of cards) {
+    assert.match(card, /^<article class="[^"]*" style="[^"]*"( aria-label="[^"]*")? data-card-id="c_[a-z0-9]{8}" tabindex="0">/, '卡片带 id 并且可以用键盘聚焦')
+    assert.ok(card.includes('aria-haspopup="menu" aria-expanded="false"'), '「更多」按钮标明会弹出菜单')
+  }
+})
+
+test('看板：锁定布局、连接状态、软上限与筛选视图下的工具栏', () => {
+  const locked = renderBoard({ status: 'ready', list: sampleEntries(), locked: true, live: { status: 'connected', clientId: 'c1', clockOffset: 0 } })
+  assert.match(locked, /<button class="mc-ibtn on" type="button" aria-pressed="true" title="解除布局锁定" aria-label="锁定布局">/)
+  assert.match(locked, /<button class="mc-btn" type="button" disabled="" title="布局已锁定，解除后才能排版">/, '锁定后不能一键排版')
+  assert.ok(locked.includes('<section class="mc-grid is-locked"'), '锁定后网格带标记，样式据此隐藏缩放手柄')
+  assert.ok(locked.includes('<span class="mc-live" role="status">实时更新中</span>'))
+
+  for (const [status, text, tone] of [['connecting', '正在连接…', 'wait'], ['reconnecting', '连接已断开，正在重连…', 'wait'], ['offline', '实时更新未连接', 'off'], ['idle', '实时更新未连接', 'off']]) {
+    const html = renderBoard({ status: 'ready', list: sampleEntries(), live: { status, clientId: null, clockOffset: 0 } })
+    assert.ok(html.includes(`<span class="mc-live ${tone}" role="status">${text}</span>`), `连接状态 ${status}`)
+  }
+
+  const tagged = renderBoard({ status: 'ready', list: sampleEntries(), filter: { kind: 'tag', tag: '资讯' } })
+  assert.match(tagged, /<button class="mc-btn" type="button" disabled=""><svg.*?<\/svg>一键排版<\/button>/, '临时视图下不能一键排版')
+
+  const loading = renderBoard({ status: 'loading' })
+  const head = loading.slice(loading.indexOf('<header'), loading.indexOf('</header>'))
+  assert.equal(head.split('disabled=""').length - 1, 5, '还没有数据时工具栏的按钮都不可用')
+
+  const many = renderBoard({ status: 'ready', list: sampleEntries(), softLimit: 12 })
+  assert.ok(many.includes('<span class="mc-tag warn" role="status">卡片超过 12 张，可能影响性能</span>'), '13 张卡片超过了软上限 12')
+  assert.equal(renderBoard({ status: 'ready', list: sampleEntries(), softLimit: 13 }).includes('可能影响性能'), false, '刚好等于上限不提示')
 })
 
 test('看板：四种外观的类名与底色变量', () => {
@@ -231,8 +262,9 @@ test('看板：「已隐藏」视图显示暂停的卡片与说明', () => {
   for (const card of cards) {
     assert.ok(card.includes('<span class="mc-tag">已暂停</span>'))
     assert.match(card, /停在 \d\d-\d\d \d\d:\d\d/)
-    assert.match(card, /<button class="mc-btn sm" type="button" disabled=""[^>]*>恢复显示<\/button>/)
+    assert.ok(card.includes('<button class="mc-btn sm" type="button" data-act="restore">恢复显示</button>'), '恢复显示可以点')
     assert.equal(card.includes('mc-more'), false)
+    assert.equal(card.includes('mc-grip'), false, '已隐藏的卡片不能缩放')
   }
   assert.ok(cards[0].includes('美元兑人民币') && cards[0].includes('7.0486'))
   assert.ok(cards[1].includes('412<small>GB 可用</small>') && cards[1].includes('width:56%'))

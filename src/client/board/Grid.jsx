@@ -1,20 +1,345 @@
 /*
- * @Description: 卡片网格：12 列 CSS 网格，按每张卡片的 layout 定位。本里程碑不做拖拽与缩放
+ * @Description: 卡片网格：12 列 CSS 网格；指针拖拽与右下角缩放、目标格占位框、其余卡片让位的过渡动画，以及卡片上的点击 / 右键 / 键盘入口
  * @Author: Yohann
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Grid.jsx
  */
-import { Card } from './Card.jsx'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { t } from '../i18n.js'
+import { CardSlot } from './Card.jsx'
+import { dragCancel, dragEnd, dragMove, dragPreview, startDrag } from './drag.js'
+import { GRID_STYLE, gridMetrics } from './geometry.js'
+
+/** 在这些元素上按下不触发拖拽，交给它们自己处理点击 */
+const INTERACTIVE = 'button, a, input, textarea, select, label, summary, [role="button"], [contenteditable=""], [contenteditable="true"], [data-no-drag]'
+/** 「更多」按钮与菜单之间留的缝 */
+const MENU_GAP = 4
+/** 卡片右下角这么大的一块（像素）都算缩放手柄：手柄图标只有两道斜线，照着线条点太难 */
+const GRIP_ZONE = 20
+
+/**
+ * 这次按下是不是落在缩放手柄上
+ * @param {{ target: Element, clientX: number, clientY: number }} event
+ * @param {Element} el 卡片根节点
+ * @returns {boolean}
+ */
+function hitsGrip (event, el) {
+  // 已隐藏的卡片不渲染手柄，也就不能缩放
+  if (!el.querySelector(':scope > .mc-grip')) return false
+  if (event.target.closest('.mc-grip')) return true
+  const rect = el.getBoundingClientRect()
+  return event.clientX >= rect.right - GRIP_ZONE && event.clientY >= rect.bottom - GRIP_ZONE
+}
 
 /**
  * 卡片网格
- * @param {{ entries: Array<{ card: any, runtime: any, layout: { x: number, y: number, w: number, h: number } }>, label: string, children?: any }} props
- * children 用于在网格里追加说明文字（如已隐藏视图底部的提示）
+ * @param {{ store: any, actions: any, tracker: any, entries: Array<{ card: any, layout: { x: number, y: number, w: number, h: number } }>, draft: { id: string, kind: string, items: Record<string, { x: number, y: number, w: number, h: number }> } | null, label: string, canDrag: boolean, locked: boolean, menuId: string | null, lang?: unknown, pageRef: { current: HTMLElement | null }, children?: any }} props
+ * canDrag 为假时（布局已锁定，或处于按标签 / 已隐藏的临时视图）卡片只能点击；children 用于在网格里追加说明文字
  */
-export function Grid ({ entries, label, children }) {
+export function Grid ({ store, actions, tracker, entries, draft, label, canDrag, locked, menuId, lang, pageRef, children }) {
+  const gridRef = useRef(null)
+  /** 进行中的拖拽：{ session, el, pointerId, scrollEl, point, cleanup }。放在 ref 里，指针每动一下都不触发重渲染 */
+  const drag = useRef(null)
+  /** 上一次各卡片在网格里的位置，让位动画用它算「从哪儿来」 */
+  const flip = useRef({ width: 0, at: new Map(), drop: null })
+  // 事件处理函数里要用最新的值，但不想因为它们变化而重建处理函数
+  const latest = useRef({ entries, canDrag, locked })
+  latest.current = { entries, canDrag, locked }
+
+  /**
+   * 让位动画（FLIP）：布局变了之后，先用 transform 把卡片放回原来看上去的位置，再放开让它滑到新位置。
+   * 过渡时长由样式表里 .mc-card 的 transform 过渡决定；系统开了「减少动态效果」时样式表会关掉过渡，这里无需另行判断
+   */
+  function playFlip () {
+    const grid = gridRef.current
+    if (!grid) return
+    const memo = flip.current
+    const width = grid.clientWidth
+    // 窗口宽度变了，记录的位置已经不可比：只更新记录，不做动画
+    const comparable = memo.width === width
+    const gridRect = grid.getBoundingClientRect()
+    const next = new Map()
+    const moves = []
+    for (const el of grid.querySelectorAll('[data-card-id]')) {
+      const id = el.getAttribute('data-card-id')
+      const now = { left: el.offsetLeft, top: el.offsetTop }
+      next.set(id, now)
+      if (!comparable || el.hasAttribute('data-dragging')) continue
+      const prev = memo.at.get(id)
+      let from = null
+      if (memo.drop && memo.drop.id === id) {
+        // 刚松手的卡片：从松手时看上去的位置滑到落点
+        from = memo.drop
+      } else if (prev && (prev.left !== now.left || prev.top !== now.top)) {
+        // 上一段动画可能还没走完，把还没走完的那段位移算进来，连续让位时不会跳一下
+        const rect = el.getBoundingClientRect()
+        from = { left: prev.left + (rect.left - gridRect.left - now.left), top: prev.top + (rect.top - gridRect.top - now.top) }
+      }
+      if (!from) continue
+      const dx = from.left - now.left
+      const dy = from.top - now.top
+      if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) moves.push({ el, dx, dy })
+    }
+    memo.width = width
+    memo.at = next
+    memo.drop = null
+    if (moves.length === 0) return
+    // 读写分开：先统一写入起点，强制布局一次，再统一放开
+    for (const { el, dx, dy } of moves) {
+      el.style.transition = 'none'
+      el.style.transform = `translate(${dx}px, ${dy}px)`
+    }
+    void grid.offsetWidth
+    for (const { el } of moves) {
+      el.style.transition = ''
+      el.style.transform = ''
+    }
+  }
+
+  useLayoutEffect(playFlip)
+
+  /** 结束一次拖拽的善后：解除事件、清掉跟手用的内联样式 */
+  function finish (animateBack) {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    current.cleanup()
+    const { el, session } = current
+    const grid = gridRef.current
+    if (el.hasAttribute('data-dragging')) {
+      if (session.kind === 'move' && animateBack && grid) {
+        // 记下松手时看上去的位置，交给让位动画从这里滑到落点（或滑回原位）
+        const rect = el.getBoundingClientRect()
+        const gridRect = grid.getBoundingClientRect()
+        flip.current.drop = { id: session.id, left: rect.left - gridRect.left, top: rect.top - gridRect.top }
+      }
+      el.removeAttribute('data-dragging')
+      el.style.transform = ''
+      el.style.width = ''
+      el.style.height = ''
+    }
+    grid?.removeAttribute('data-dragging')
+  }
+
+  /** 让仓库的变更触发重渲染（动画随之播放）；仓库没有变化时不会重渲染，就手动播一次 */
+  function settle (change) {
+    const before = store.getBoardState()
+    change()
+    if (store.getBoardState() === before) playFlip()
+  }
+
+  /** 取消拖拽：卡片滑回原位，让位预览作废 */
+  function cancelDrag () {
+    const current = drag.current
+    if (!current) return
+    current.session = dragCancel(current.session)
+    finish(true)
+    settle(() => store.setDraft(null))
+  }
+
+  // 看板卸载时如果正拖着，按取消处理，不留全局事件监听
+  useEffect(() => () => {
+    if (!drag.current) return
+    drag.current.cleanup()
+    drag.current = null
+    store.setDraft(null)
+  }, [store])
+
+  /** 指针位置加上滚动容器当前的滚动量 */
+  const pointOf = (event, scrollEl) => ({ x: event.clientX, y: event.clientY, scrollX: scrollEl?.scrollLeft ?? 0, scrollY: scrollEl?.scrollTop ?? 0 })
+
+  /** 把会话的最新状态反映到界面：被拖的卡片直接改样式跟手，目标格变了才更新仓库里的让位预览 */
+  function reflect (previous) {
+    const current = drag.current
+    const { session, el } = current
+    if (session.phase !== 'active') return
+    if (!el.hasAttribute('data-dragging')) {
+      el.setAttribute('data-dragging', session.kind)
+      gridRef.current?.setAttribute('data-dragging', session.kind)
+    }
+    if (session.kind === 'move') {
+      el.style.transform = `translate(${session.dx}px, ${session.dy}px)`
+    } else {
+      const { metrics } = session
+      el.style.width = `${Math.max(metrics.colWidth, current.size.width + session.dx)}px`
+      el.style.height = `${Math.max(metrics.rowHeight, current.size.height + session.dy)}px`
+    }
+    if (previous.phase !== 'active' || previous.revision !== session.revision) store.setDraft(dragPreview(session))
+  }
+
+  function onPointerDown (event) {
+    if (event.button !== 0 || drag.current) return
+    const grid = gridRef.current
+    const el = event.target.closest?.('[data-card-id]')
+    if (!grid || !el || !grid.contains(el)) return
+    if (event.target.closest(INTERACTIVE)) return
+    const grip = hitsGrip(event, el)
+    const { entries: list, canDrag: enabled } = latest.current
+    // 不能调整布局时缩放手柄不起作用，也不当成点击卡片
+    if (grip && !enabled) return
+    const id = el.getAttribute('data-card-id')
+    const scrollEl = grid.closest('.mc-scroll')
+    const session = startDrag({
+      kind: grip ? 'resize' : 'move',
+      id,
+      items: list.map(entry => ({ id: entry.card.id, ...entry.layout })),
+      metrics: gridMetrics(grid.clientWidth),
+      point: pointOf(event, scrollEl),
+      enabled
+    })
+    if (!session) return
+    const pointerId = event.pointerId
+    // 捕获指针：拖到网格外、甚至窗口外，移动和松手事件仍然送到这张卡片（再冒泡到网格）。
+    // 捕获在卡片而不是网格上：捕获期间悬停状态跟着捕获目标走，卡片才不会在按下的瞬间丢掉悬停样式
+    try { el.setPointerCapture(pointerId) } catch {}
+    const onScroll = () => {
+      const current = drag.current
+      if (!current) return
+      const previous = current.session
+      current.session = dragMove(previous, { ...current.point, scrollX: scrollEl.scrollLeft, scrollY: scrollEl.scrollTop })
+      reflect(previous)
+    }
+    const onKey = keyEvent => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      keyEvent.stopPropagation()
+      cancelDrag()
+    }
+    // 兜底：卡片在拖拽途中被移除（别处删除了它）时捕获会失效，松手事件到不了网格。
+    // 这个监听排在 React 的处理之后，正常松手时拖拽已经结束，它什么也不做
+    const onStray = strayEvent => {
+      if (drag.current && strayEvent.pointerId === pointerId) cancelDrag()
+    }
+    scrollEl?.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pointerup', onStray)
+    window.addEventListener('pointercancel', onStray)
+    drag.current = {
+      session,
+      el,
+      pointerId,
+      scrollEl,
+      point: { x: event.clientX, y: event.clientY },
+      size: { width: el.offsetWidth, height: el.offsetHeight },
+      cleanup () {
+        scrollEl?.removeEventListener('scroll', onScroll)
+        window.removeEventListener('keydown', onKey, true)
+        window.removeEventListener('pointerup', onStray)
+        window.removeEventListener('pointercancel', onStray)
+        try { el.releasePointerCapture(pointerId) } catch {}
+      }
+    }
+  }
+
+  function onPointerMove (event) {
+    const current = drag.current
+    if (!current || event.pointerId !== current.pointerId) return
+    current.point = { x: event.clientX, y: event.clientY }
+    const previous = current.session
+    current.session = dragMove(previous, pointOf(event, current.scrollEl))
+    reflect(previous)
+  }
+
+  function onPointerUp (event) {
+    const current = drag.current
+    if (!current || event.pointerId !== current.pointerId) return
+    const { session, outcome } = dragEnd(current.session)
+    current.session = session
+    const moved = current.session.phase === 'moved'
+    finish(true)
+    if (outcome.type === 'click') {
+      actions.activate(session.id)
+    } else if (outcome.type === 'commit') {
+      settle(() => { actions.commitLayout(outcome.changes) })
+    } else {
+      settle(() => store.setDraft(null))
+      // 拖了但不允许拖：说一声原因，免得以为是卡住了
+      if (moved) actions.notify(t(latest.current.locked ? 'dragLocked' : 'dragFiltered'))
+    }
+  }
+
+  function onPointerCancel (event) {
+    const current = drag.current
+    if (current && event.pointerId === current.pointerId) cancelDrag()
+  }
+
+  /** 打开卡片菜单。锚点与看板大小都换算成相对看板根节点的坐标，菜单自己据此决定往哪边展开 */
+  function openMenu (id, anchorOf) {
+    const page = pageRef.current
+    if (!page) return
+    const pageRect = page.getBoundingClientRect()
+    store.openOverlay({ kind: 'menu', id, anchor: anchorOf(pageRect), bounds: { w: page.clientWidth, h: page.clientHeight } })
+  }
+
+  function onContextMenu (event) {
+    const el = event.target.closest?.('[data-card-id]')
+    if (!el) return
+    // 链接和输入框保留浏览器自己的右键菜单（复制链接、粘贴）
+    if (event.target.closest('a[href], input, textarea')) return
+    event.preventDefault()
+    if (drag.current) cancelDrag()
+    const id = el.getAttribute('data-card-id')
+    // 键盘上的菜单键触发时没有指针位置，改为贴着卡片左上角
+    const byKeyboard = event.clientX === 0 && event.clientY === 0
+    openMenu(id, pageRect => {
+      if (!byKeyboard) return { x: event.clientX - pageRect.left, y: event.clientY - pageRect.top }
+      const rect = el.getBoundingClientRect()
+      return { x: rect.left - pageRect.left + 12, y: rect.top - pageRect.top + 12 }
+    })
+  }
+
+  function onClick (event) {
+    const el = event.target.closest?.('[data-card-id]')
+    if (!el) return
+    const id = el.getAttribute('data-card-id')
+    const more = event.target.closest('.mc-more')
+    if (more) {
+      openMenu(id, pageRect => {
+        const rect = more.getBoundingClientRect()
+        return { x: rect.left - pageRect.left, y: rect.top - pageRect.top, w: rect.width, h: rect.height + MENU_GAP }
+      })
+      return
+    }
+    if (event.target.closest('[data-act="restore"]')) {
+      actions.setHidden(id, false)
+      return
+    }
+    // 卡片内容里的操作按钮组件要等动作系统接入，先给个说明
+    if (event.target.closest('.mc-cb button')) actions.unsupported('cardButton')
+  }
+
+  function onKeyDown (event) {
+    // 只处理焦点在卡片本身时的回车 / 空格；焦点在卡片里的按钮、链接上时由它们自己处理
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    if (!event.target.matches?.('[data-card-id]')) return
+    event.preventDefault()
+    actions.activate(event.target.getAttribute('data-card-id'))
+  }
+
+  const ghost = draft ? draft.items[draft.id] : null
   return (
-    <section className='mc-grid' aria-label={label}>
-      {entries.map(entry => <Card key={entry.card.id} entry={entry} layout={entry.layout} />)}
+    <section
+      ref={gridRef}
+      className={locked ? 'mc-grid is-locked' : 'mc-grid'}
+      style={GRID_STYLE}
+      aria-label={label}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onContextMenu={onContextMenu}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+      // 拦掉浏览器自带的拖放（选中的文字、图片），不然它会抢走指针事件
+      onDragStart={event => event.preventDefault()}
+    >
+      {ghost && <div className='mc-ghost' aria-hidden='true' style={{ '--x': ghost.x, '--y': ghost.y, '--w': ghost.w, '--h': ghost.h }} />}
+      {entries.map(entry => {
+        const id = entry.card.id
+        // 被拖的卡片留在原格，靠内联样式跟手；其余卡片按让位预览摆放
+        const layout = draft && draft.id !== id && draft.items[id] ? draft.items[id] : entry.layout
+        return <CardSlot key={id} store={store} tracker={tracker} id={id} layout={layout} menuOpen={menuId === id} lang={lang} />
+      })}
       {children}
     </section>
   )

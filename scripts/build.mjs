@@ -25,7 +25,9 @@ const TAIL = '\nreturn module.exports\n  }\n})\n'
 // React 由宿主模块表提供，绝不能打进产物
 const EXTERNAL = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client']
 const FORBIDDEN = ['react.production', 'react.development', '__SECRET_INTERNALS', '__CLIENT_INTERNALS', 'react-jsx-runtime.production']
-const MAX_BYTES = 200 * 1024
+// 看板交互（拖拽、各浮层、设置表单、实时连接、中英文案）接入后产物约 215KB；上限留出后续里程碑的余量。
+// 产物从本机宿主加载，不走公网，体积主要影响解析时间；真要是把 React 之类打了进来，会远超这个数
+const MAX_BYTES = 320 * 1024
 
 /**
  * 校验产物形态：外壳、模块 id、未混入 React 源码、体积上限

@@ -1,5 +1,5 @@
 /*
- * @Description: 看板的外部状态仓库（配合 useSyncExternalStore）：卡片列表、加载与错误状态、当前筛选、示例卡片写入进度
+ * @Description: 看板的外部状态仓库（配合 useSyncExternalStore）：卡片列表、筛选、实时连接状态、拖拽预览、浮层与提示；按卡片 id 细粒度订阅
  * @Author: Yohann
  * @Date: 2026-12-24 16:10:00
  * @FilePath: /src/client/store.js
@@ -7,13 +7,33 @@
 import { autoArrange } from '../shared/layout.js'
 import { CARD_SOFT_LIMIT } from '../shared/limits.js'
 import { sampleCards } from '../shared/samples.js'
+import { deepEqual } from '../shared/util.js'
 import * as defaultApi from './api.js'
+import { applyCardData as mergeCardData } from './live.js'
 
 /** 筛选：全部（未隐藏的）/ 某个标签 / 已隐藏 */
 export const FILTER_ALL = Object.freeze({ kind: 'all', tag: null })
 export const FILTER_HIDDEN = Object.freeze({ kind: 'hidden', tag: null })
 
+/** 「锁定布局」开关在 localStorage 里的键名 */
+export const LOCK_KEY = 'mcx:layout-locked'
+
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * 把宿主返回的运行时信息整理成固定形状
+ * @param {unknown} runtime
+ * @returns {{ data: object, status: object, history: object, pendingAuth: any[] }}
+ */
+export function normalizeRuntime (runtime) {
+  const source = isObject(runtime) ? runtime : {}
+  return {
+    data: isObject(source.data) ? source.data : {},
+    status: isObject(source.status) ? source.status : {},
+    history: isObject(source.history) ? source.history : {},
+    pendingAuth: Array.isArray(source.pendingAuth) ? source.pendingAuth : []
+  }
+}
 
 /**
  * 把宿主返回的一项整理成固定形状，后面的渲染代码就不用到处判空
@@ -22,16 +42,7 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
  */
 export function normalizeEntry (entry) {
   if (!isObject(entry) || !isObject(entry.card) || typeof entry.card.id !== 'string') return null
-  const runtime = isObject(entry.runtime) ? entry.runtime : {}
-  return {
-    card: entry.card,
-    runtime: {
-      data: isObject(runtime.data) ? runtime.data : {},
-      status: isObject(runtime.status) ? runtime.status : {},
-      history: isObject(runtime.history) ? runtime.history : {},
-      pendingAuth: Array.isArray(runtime.pendingAuth) ? runtime.pendingAuth : []
-    }
-  }
+  return { card: entry.card, runtime: normalizeRuntime(entry.runtime) }
 }
 
 /**
@@ -104,6 +115,39 @@ export function selectEntries (list, filter) {
 }
 
 /**
+ * 占着网格的卡片布局：隐藏的卡片不占位（与宿主的口径一致）
+ * @param {Array<{ card: any }>} list
+ * @returns {Array<{ id: string, x: number, y: number, w: number, h: number, pinned: boolean }>}
+ */
+export function visibleLayouts (list) {
+  return list
+    .filter(({ card }) => card.hidden !== true)
+    .map(({ card }) => ({ id: card.id, x: card.layout?.x, y: card.layout?.y, w: card.layout?.w, h: card.layout?.h, pinned: card.pinned === true }))
+}
+
+/**
+ * 把重新拉到的列表与本地列表合并：
+ * - protectedIds 里的卡片（正在拖拽、或布局已乐观应用但宿主还没确认）保留本地的位置，
+ *   否则拖到一半、或刚松手时来一次列表刷新，卡片会跳回旧位置；
+ * - 内容没变的卡片沿用本地对象，这样没变化的卡片不会跟着重渲染。
+ * @param {Array<{ card: any, runtime: any }>} incoming 宿主返回的列表（已整理）
+ * @param {Array<{ card: any, runtime: any }>} local 本地当前的列表
+ * @param {Set<string>} [protectedIds]
+ * @returns {Array<{ card: any, runtime: any }>} 顺序与 incoming 一致
+ */
+export function mergeLoaded (incoming, local, protectedIds = new Set()) {
+  const mine = new Map(local.map(entry => [entry.card.id, entry]))
+  return incoming.map(entry => {
+    const current = mine.get(entry.card.id)
+    if (!current) return entry
+    const next = protectedIds.has(entry.card.id)
+      ? { ...entry, card: { ...entry.card, layout: current.card.layout } }
+      : entry
+    return deepEqual(next.card, current.card) && deepEqual(next.runtime, current.runtime) ? current : next
+  })
+}
+
+/**
  * 把抛出的错误整理成可以放进状态里的普通对象
  * @param {unknown} err
  * @returns {{ message: string, kind: string, status: number, code: number | null }}
@@ -118,11 +162,40 @@ export function toErrorState (err) {
 }
 
 /**
- * 创建看板状态仓库
- * @param {{ api?: { listCards: Function, createCard: Function }, initial?: object, samples?: () => object[] }} [options]
- * api 与 samples 可替换，便于测试；initial 用于注入初始状态（渲染测试不走网络）
+ * 浏览器的 localStorage；隐私模式、被禁用或不在浏览器里时返回 null。
+ * 只在有 window 时才碰它：Node 里直接访问全局的 localStorage 会打印警告
+ * @returns {{ getItem: Function, setItem: Function } | null}
  */
-export function createBoardStore ({ api = defaultApi, initial, samples = sampleCards } = {}) {
+function browserStorage () {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+/** 读「锁定布局」开关，任何失败都当作未锁定 */
+function readLocked (storage) {
+  try {
+    return storage?.getItem(LOCK_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 写「锁定布局」开关，写不进去不影响本次会话内的开关状态 */
+function writeLocked (storage, locked) {
+  try {
+    storage?.setItem(LOCK_KEY, locked ? '1' : '0')
+  } catch {}
+}
+
+/**
+ * 创建看板状态仓库
+ * @param {{ api?: { listCards: Function, createCard: Function }, initial?: object, samples?: () => object[], storage?: { getItem: Function, setItem: Function } | null }} [options]
+ * api 与 samples 可替换，便于测试；initial 用于注入初始状态（渲染测试不走网络）；storage 缺省用浏览器的 localStorage
+ */
+export function createBoardStore ({ api = defaultApi, initial, samples = sampleCards, storage = browserStorage() } = {}) {
   let state = {
     /** idle 尚未加载 / loading 首次加载中 / ready 已有数据 / error 加载失败 */
     status: 'idle',
@@ -131,15 +204,72 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     softLimit: CARD_SOFT_LIMIT,
     filter: FILTER_ALL,
     seed: { status: 'idle', done: 0, total: 0, error: null },
+    /** 实时连接：idle 未启动 / connecting 首次连接中 / connected / reconnecting 断线重连中 / offline 运行环境不支持 */
+    live: { status: 'idle', clientId: null, clockOffset: 0 },
+    locked: readLocked(storage),
+    /** 拖拽或缩放中的让位预览：{ id, kind, items: { [卡片id]: { x, y, w, h } } }，不在拖拽时为 null */
+    draft: null,
+    /** 当前打开的浮层：{ kind: 'menu' | 'detail' | 'settings' | 'create' | 'confirmDelete', id?, anchor? }，同一时间只有一个 */
+    overlay: null,
+    /** 底部的轻提示：{ id, text, actionLabel?, onAction?, duration }，同一时间只有一条 */
+    toast: null,
     ...initial
   }
+  /*
+   * 订阅分三档，卡片数据每秒都在变，不能每次都让整个看板重渲染：
+   * - listeners：任何变化都通知（非界面代码与测试用）
+   * - boardListeners：只在看板级的东西变了才通知（列表结构、卡片规格、筛选、浮层……）；
+   *   board 是上一次看板级变化时的快照，推送只改某张卡片的运行时数据时它保持不变
+   * - cardListeners：某张卡片自己的条目（规格或运行时数据）变了才通知
+   */
+  let board = state
   const listeners = new Set()
+  const boardListeners = new Set()
+  /** @type {Map<string, Set<() => void>>} */
+  const cardListeners = new Map()
+  let index = new Map(state.list.map(entry => [entry.card.id, entry]))
+  /** 已乐观应用、宿主还没确认的布局改动涉及的卡片：id → 进行中的提交次数 */
+  const pendingLayout = new Map()
   // 只认最后一次发起的加载：连点「重试」时，慢的旧响应不能覆盖新的结果
   let loadSeq = 0
+  let toastSeq = 0
 
+  const notify = set => { for (const listener of [...set]) listener() }
+
+  /** 列表换过之后，找出条目对象变了（或被删了）的卡片并通知它们的订阅者 */
+  function syncIndex (list) {
+    const next = new Map(list.map(entry => [entry.card.id, entry]))
+    const changed = []
+    for (const [id, entry] of next) if (index.get(id) !== entry) changed.push(id)
+    for (const id of index.keys()) if (!next.has(id)) changed.push(id)
+    index = next
+    return changed
+  }
+
+  /** 看板级的状态变更 */
   const setState = patch => {
+    const listChanged = Object.hasOwn(patch, 'list') && patch.list !== state.list
     state = { ...state, ...patch }
-    for (const listener of [...listeners]) listener()
+    const changed = listChanged ? syncIndex(state.list) : []
+    board = state
+    for (const id of changed) {
+      const set = cardListeners.get(id)
+      if (set) notify(set)
+    }
+    notify(boardListeners)
+    notify(listeners)
+  }
+
+  /** 只换一张卡片的运行时数据：看板快照不动，只通知这张卡片的订阅者 */
+  function swapRuntime (id, next) {
+    const current = index.get(id)
+    if (!current || next === current) return false
+    state = { ...state, list: state.list.map(entry => (entry === current ? next : entry)) }
+    index.set(id, next)
+    const set = cardListeners.get(id)
+    if (set) notify(set)
+    notify(listeners)
+    return true
   }
 
   /**
@@ -151,9 +281,11 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     const hadData = state.status === 'ready'
     if (!hadData) setState({ status: 'loading', error: null })
     try {
-      const { list, softLimit } = normalizeListData(await api.listCards())
+      const data = normalizeListData(await api.listCards())
       if (seq !== loadSeq) return false
-      setState({ status: 'ready', error: null, list, softLimit, filter: resolveFilter(state.filter, list) })
+      const protectedIds = new Set([...pendingLayout.keys(), ...Object.keys(state.draft?.items ?? {})])
+      const list = mergeLoaded(data.list, state.list, protectedIds)
+      setState({ status: 'ready', error: null, list, softLimit: data.softLimit, filter: resolveFilter(state.filter, list) })
       return true
     } catch (err) {
       if (seq !== loadSeq || err?.kind === 'aborted') return false
@@ -196,15 +328,223 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     return failure === null
   }
 
+  /**
+   * 放入或替换一张卡片（新建、修改、复制、撤销删除之后用宿主返回的条目更新本地）
+   * @param {unknown} raw 宿主返回的 { card, runtime }
+   * @returns {{ card: any, runtime: any } | null} 整理后的条目；不是合法卡片时返回 null
+   */
+  function upsertEntry (raw) {
+    const entry = normalizeEntry(raw)
+    if (!entry) return null
+    const exists = index.has(entry.card.id)
+    const list = exists
+      ? state.list.map(item => (item.card.id === entry.card.id ? entry : item))
+      : [...state.list, entry]
+    setState({ list, filter: resolveFilter(state.filter, list) })
+    return entry
+  }
+
+  /**
+   * 只在本地改一张卡片的规格字段（乐观更新：先让界面生效，请求失败再改回来）
+   * @param {string} id
+   * @param {object} patch 顶层字段
+   * @returns {any | null} 修改前的卡片规格，卡片不存在时返回 null
+   */
+  function patchCard (id, patch) {
+    const current = index.get(id)
+    if (!current) return null
+    const list = state.list.map(item => (item === current ? { ...current, card: { ...current.card, ...patch } } : item))
+    setState({ list, filter: resolveFilter(state.filter, list) })
+    return current.card
+  }
+
+  /**
+   * 从本地移除一张卡片
+   * @param {string} id
+   * @returns {{ card: any, runtime: any } | null} 被移除的条目
+   */
+  function removeEntry (id) {
+    const current = index.get(id)
+    if (!current) return null
+    const list = state.list.filter(item => item !== current)
+    const patch = { list, filter: resolveFilter(state.filter, list) }
+    // 这张卡片的浮层（详情、设置、菜单）跟着关掉，不留一个指向不存在的卡片的抽屉
+    if (state.overlay?.id === id) patch.overlay = null
+    setState(patch)
+    return current
+  }
+
+  /**
+   * 替换一张卡片的运行时数据（「立即刷新」的结果）。只通知这张卡片的订阅者
+   * @param {string} id
+   * @param {unknown} runtime
+   * @returns {boolean} 卡片是否存在
+   */
+  function setRuntime (id, runtime) {
+    const current = index.get(id)
+    if (!current) return false
+    return swapRuntime(id, { ...current, runtime: normalizeRuntime(runtime) })
+  }
+
+  /**
+   * 合并一条 card.data 推送。只通知对应卡片的订阅者，看板不重渲染
+   * @param {{ id: string, sourceId?: string, data?: unknown, status?: unknown, history?: unknown }} frame
+   * @returns {boolean} 是否有变化（卡片不存在时为 false）
+   */
+  function applyCardData (frame) {
+    const current = index.get(frame?.id)
+    if (!current) return false
+    return swapRuntime(frame.id, mergeCardData(current, frame))
+  }
+
+  /**
+   * 在本地应用一批布局改动，并清掉拖拽预览
+   * @param {Array<{ id: string, x?: number, y?: number, w?: number, h?: number }>} items
+   * @returns {Array<{ id: string, x: number, y: number, w: number, h: number }>} 这些卡片改动前的布局，用于失败回滚与撤销
+   */
+  function applyLayouts (items) {
+    const byId = new Map(items.map(item => [item.id, item]))
+    const before = []
+    const list = state.list.map(entry => {
+      const item = byId.get(entry.card.id)
+      if (!item) return entry
+      const old = entry.card.layout ?? {}
+      const layout = { x: item.x ?? old.x, y: item.y ?? old.y, w: item.w ?? old.w, h: item.h ?? old.h }
+      before.push({ id: entry.card.id, x: old.x, y: old.y, w: old.w, h: old.h })
+      if (layout.x === old.x && layout.y === old.y && layout.w === old.w && layout.h === old.h) return entry
+      return { ...entry, card: { ...entry.card, layout } }
+    })
+    setState({ list, draft: null })
+    return before
+  }
+
+  /**
+   * 标记 / 取消标记「布局正在提交」。标记期间重新拉列表不会覆盖这些卡片的本地位置
+   * @param {string[]} ids
+   * @param {boolean} pending
+   */
+  function markLayoutPending (ids, pending) {
+    for (const id of ids) {
+      const count = (pendingLayout.get(id) ?? 0) + (pending ? 1 : -1)
+      if (count > 0) pendingLayout.set(id, count)
+      else pendingLayout.delete(id)
+    }
+  }
+
+  /**
+   * 设置或清除拖拽预览
+   * @param {{ id: string, kind: 'move' | 'resize', items: Record<string, { x: number, y: number, w: number, h: number }> } | null} draft
+   */
+  function setDraft (draft) {
+    if (draft === state.draft) return
+    setState({ draft: draft ?? null })
+  }
+
+  /**
+   * 切换「锁定布局」并记住
+   * @param {boolean} locked
+   */
+  function setLocked (locked) {
+    const next = locked === true
+    if (next === state.locked) return
+    writeLocked(storage, next)
+    setState({ locked: next })
+  }
+
+  /**
+   * 更新实时连接状态
+   * @param {{ status?: string, clientId?: string | null, clockOffset?: number }} patch
+   */
+  function setLive (patch) {
+    const next = { ...state.live, ...patch }
+    if (deepEqual(next, state.live)) return
+    setState({ live: next })
+  }
+
+  /**
+   * 打开一个浮层（替换当前的）
+   * @param {{ kind: string, id?: string, anchor?: object } | null} overlay
+   */
+  function openOverlay (overlay) {
+    setState({ overlay: overlay ?? null })
+  }
+
+  /** 关闭当前浮层 */
+  function closeOverlay () {
+    if (state.overlay !== null) setState({ overlay: null })
+  }
+
+  /**
+   * 显示一条轻提示，替换正在显示的那条
+   * @param {{ text: string, actionLabel?: string, onAction?: () => unknown, duration?: number }} toast
+   * @returns {number} 提示的 id
+   */
+  function showToast (toast) {
+    const id = ++toastSeq
+    setState({ toast: { duration: 4000, ...toast, id } })
+    return id
+  }
+
+  /**
+   * 收起轻提示
+   * @param {number} [id] 给了就只收起这一条：旧提示的定时器到点时，不会误收掉后来的新提示
+   */
+  function dismissToast (id) {
+    if (state.toast === null) return
+    if (id !== undefined && state.toast.id !== id) return
+    setState({ toast: null })
+  }
+
   return {
     getState: () => state,
     subscribe (listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    /** 看板级快照：卡片的运行时数据变化不会让它换对象 */
+    getBoardState: () => board,
+    subscribeBoard (listener) {
+      boardListeners.add(listener)
+      return () => boardListeners.delete(listener)
+    },
+    /**
+     * 取一张卡片的最新条目
+     * @param {string} id
+     * @returns {{ card: any, runtime: any } | undefined}
+     */
+    getEntry: id => index.get(id),
+    /**
+     * 订阅一张卡片的变化
+     * @param {string} id
+     * @param {() => void} listener
+     * @returns {() => void} 取消订阅
+     */
+    subscribeCard (id, listener) {
+      let set = cardListeners.get(id)
+      if (!set) cardListeners.set(id, (set = new Set()))
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+        if (set.size === 0 && cardListeners.get(id) === set) cardListeners.delete(id)
+      }
+    },
     load,
     setFilter,
-    seedSamples
+    seedSamples,
+    upsertEntry,
+    patchCard,
+    removeEntry,
+    setRuntime,
+    applyCardData,
+    applyLayouts,
+    markLayoutPending,
+    setDraft,
+    setLocked,
+    setLive,
+    openOverlay,
+    closeOverlay,
+    showToast,
+    dismissToast
   }
 }
 

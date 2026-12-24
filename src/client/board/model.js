@@ -6,9 +6,12 @@
  */
 import { COLORS, SKINS } from '../../shared/spec.js'
 import { renderDeep } from '../../shared/template.js'
-import { toTime } from '../widgets/calc.js'
+import { safeHref, toTime } from '../widgets/calc.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** 数据里常见的链接字段名，详情抽屉的「打开链接」按这个顺序找 */
+const LINK_KEYS = ['url', 'link', 'href']
 
 /**
  * 模板作用域：各数据源的最新数据按数据源 id 平铺，外加卡片参数
@@ -128,4 +131,39 @@ export function cardStyle (flags, layout) {
   else if (flags.skin === 'tint') style['--sk'] = `var(--mc-c${index})`
   else if (flags.skin === 'solid') style['--sk'] = `var(--mc-s${index})`
   return style
+}
+
+/**
+ * 点击卡片时要做什么。本里程碑只支持打开详情与打开链接，其余动作类型原样报出来由界面提示「暂未支持」
+ * @param {any} card
+ * @param {any} runtime
+ * @returns {{ type: 'detail' } | { type: 'link', url: string | null } | { type: 'unsupported', name: string }}
+ * link 的 url 已展开模板并只放行 http / https，不合法时为 null
+ */
+export function clickAction (card, runtime) {
+  const action = isObject(card?.onClick) ? card.onClick : { type: 'detail' }
+  if (action.type === 'detail' || action.type === undefined) return { type: 'detail' }
+  if (action.type === 'link') return { type: 'link', url: safeHref(renderDeep(action.url, cardScope(card, runtime))) }
+  return { type: 'unsupported', name: String(action.type) }
+}
+
+/**
+ * 这张卡片有没有可以打开的链接：先看点击动作，再看各数据源数据里的 url / link / href 字段
+ * @param {any} card
+ * @param {any} runtime
+ * @returns {string | null}
+ */
+export function cardLink (card, runtime) {
+  const action = clickAction(card, runtime)
+  if (action.type === 'link' && action.url) return action.url
+  const data = isObject(runtime?.data) ? runtime.data : {}
+  for (const sourceId of Object.keys(data)) {
+    const value = data[sourceId]
+    if (!isObject(value)) continue
+    for (const key of LINK_KEYS) {
+      const href = safeHref(value[key])
+      if (href) return href
+    }
+  }
+  return null
 }

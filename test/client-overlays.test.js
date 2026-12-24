@@ -1,0 +1,416 @@
+/*
+ * @Description: 浮层渲染测试：用 react-dom/server 渲染各浮层打开状态的看板（菜单、详情、设置、新建、删除确认、轻提示），检查关键文字、结构与无障碍属性
+ * @Author: Yohann
+ * @Date: 2026-12-24 17:40:00
+ * @FilePath: /test/client-overlays.test.js
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import * as esbuild from 'esbuild'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { sampleCards } from '../src/shared/samples.js'
+import { normalizeCard } from '../src/shared/spec.js'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const outDir = path.join(root, 'node_modules', '.cache', 'mcx-test')
+const outfile = path.join(outDir, `overlays-${process.pid}.mjs`)
+const NOW = Date.parse('2026-12-24T14:00:00+08:00')
+const DAY = 86400000
+
+// 文案兜底字典按浏览器语言选；固定成中文，断言才不随机器语言变化
+Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true })
+
+const ENTRY = `
+export { BoardView } from './src/client/board/Board.jsx'
+export { Card, CardSlot } from './src/client/board/Card.jsx'
+export { createBoardActions } from './src/client/board/actions.js'
+export { liveLabel } from './src/client/board/Filters.jsx'
+export { radioMove } from './src/client/overlays/controls.jsx'
+export { DetailDrawer } from './src/client/overlays/DetailDrawer.jsx'
+export { ConfirmDialog, TEMPLATES } from './src/client/overlays/Dialogs.jsx'
+export { createBoardStore } from './src/client/store.js'
+`
+
+/** @type {any} */
+let ui
+
+before(async () => {
+  await esbuild.build({
+    absWorkingDir: root,
+    stdin: { contents: ENTRY, resolveDir: root, loader: 'js', sourcefile: 'overlays-entry.js' },
+    outfile,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'es2022',
+    jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'react-dom'],
+    loader: { '.css': 'text' },
+    define: { __MCX_VERSION__: '"test"' },
+    logLevel: 'silent'
+  })
+  ui = await import(pathToFileURL(outfile).href)
+})
+
+after(() => {
+  try { fs.rmSync(outfile, { force: true }) } catch {}
+})
+
+/** 一张带历史、参数表单、两个数据源和告警规则的价格卡片 */
+function priceCard (extra = {}) {
+  return normalizeCard({
+    id: 'c_price',
+    title: '显示器到手价',
+    icon: 'globe',
+    tags: ['监控', '购物'],
+    color: 'c3',
+    layout: { x: 8, y: 3, w: 3, h: 3 },
+    createdBy: 'ai',
+    params: {
+      schema: [
+        { key: 'url', label: '商品页地址', type: 'url' },
+        { key: 'mode', label: '抓取方式', type: 'select', options: [{ value: 'browser', label: '浏览器抓取' }, { value: 'html', label: '静态抓取' }] },
+        { key: 'retries', label: '重试次数', type: 'number' },
+        { key: 'notify', label: '降价时通知', type: 'switch' },
+        { key: 'timeout', label: '超时', type: 'duration' },
+        { key: 'token', label: '比价接口令牌', type: 'secret' }
+      ],
+      values: { url: 'https://shop.example.com/item/100012345', mode: 'browser', retries: 2, notify: true, timeout: 30 }
+    },
+    sources: [
+      { id: 'main', type: 'browser', config: { url: '{{params.url}}' }, schedule: { mode: 'interval', every: 6, unit: 'h' }, history: { field: 'price', max: 500 } },
+      { id: 'rate', type: 'http', config: { url: 'https://api.example.com/rate' }, schedule: { mode: 'times', times: [{ days: 'daily', at: '09:00' }, { days: [1, 5], at: '18:30' }] } }
+    ],
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'metric', prefix: '¥', value: '{{main.price}}', delta: { text: '↓ ¥200', tone: 'ok' } },
+        { type: 'line', series: [{ from: 'main.price' }], step: true }
+      ]
+    },
+    onClick: { type: 'detail' },
+    rules: [{ id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'notify', title: '价格变化' }, { type: 'webhook', url: 'https://hooks.example.com/x' }], cooldownMin: 720 }],
+    ...extra
+  }, { now: NOW })
+}
+
+const priceRuntime = () => ({
+  data: { main: { price: '2,899', url: 'https://shop.example.com/item/100012345' }, rate: { usd: 7.05 } },
+  status: { main: { ok: true, at: NOW - 3 * 60000 }, rate: { ok: false, at: NOW - 60000, error: 'HTTP 502', failures: 2 } },
+  history: { 'main.price': [[NOW - 30 * DAY, 3299], [NOW - 20 * DAY, 3199], [NOW - 10 * DAY, 3099], [NOW, 2899]] },
+  pendingAuth: []
+})
+
+const entryOf = (card, runtime = {}) => ({ card, runtime: { data: {}, status: {}, history: {}, pendingAuth: [], ...runtime } })
+
+/** 示例卡片 + 价格卡片；static 数据源的数据按宿主的口径给出 */
+function boardList (extraCard = {}) {
+  const samples = sampleCards({ now: NOW }).filter(card => card.title !== '显示器到手价').map(card => {
+    const data = {}
+    const status = {}
+    for (const source of card.sources) {
+      data[source.id] = source.config?.value ?? null
+      status[source.id] = { ok: true, at: NOW }
+    }
+    return entryOf(card, { data, status })
+  })
+  return [...samples, entryOf(priceCard(extraCard), priceRuntime())]
+}
+
+/** 渲染看板，可带浮层与提示 */
+function renderBoard (initial) {
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: boardList(), ...initial }, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) }, storage: null })
+  return renderToStaticMarkup(createElement(ui.BoardView, { store }))
+}
+
+/** 截出浮层那一段（看板主体之后的部分） */
+const overlayOf = html => html.slice(html.indexOf('<div class="mc-ov">'))
+const count = (html, piece) => html.split(piece).length - 1
+
+function assertClean (html) {
+  for (const word of ['undefined', 'NaN', '[object Object]', 'dangerouslySetInnerHTML', '{{']) {
+    assert.equal(html.includes(word), false, `渲染结果里不应出现 ${word}`)
+  }
+}
+
+test('没有浮层时：看板里不渲染任何浮层节点', () => {
+  const html = renderBoard({})
+  assert.equal(html.includes('mc-ov'), false)
+  assert.equal(html.includes('mc-toast'), false)
+  assert.equal(html.includes('mc-scrim'), false)
+  assert.match(html, /^<div class="mc-page"><div class="mc-scroll">/, '浮层与看板主体同在看板根节点内')
+})
+
+test('卡片菜单：项目齐全，按锚点定位，所属卡片高亮', () => {
+  const html = renderBoard({ overlay: { kind: 'menu', id: 'c_price', anchor: { x: 176, y: 316 }, bounds: { w: 1000, h: 700 } } })
+  assertClean(html)
+  const layer = overlayOf(html)
+  assert.match(layer, /^<div class="mc-ov"><div class="mc-catch"><\/div><div class="mc-menu" role="menu" aria-label="更多操作" tabindex="-1" style="left:176px;top:316px">/)
+  const labels = [...layer.matchAll(/<div id="mcx-menu-\d+" class="mc-mi[^"]*" role="menuitem"><svg.*?<\/svg>([^<]+)<\/div>/g)].map(match => match[1])
+  assert.deepEqual(labels, ['立即刷新', '让 AI 修改', '设置', '复制一张', '关联项目', '置顶', '隐藏', '导出 JSON', '删除'])
+  assert.equal(count(layer, '<div class="mc-msep" role="separator"></div>'), 2)
+  assert.match(layer, /<div id="mcx-menu-10" class="mc-mi danger" role="menuitem">/)
+  // 这张卡片有一个数据源上次抓取失败，所以同时带着异常的红框
+  assert.match(html, /<article class="mc-card is-alert is-menu" style="[^"]*" aria-label="显示器到手价" data-card-id="c_price"/, '菜单所属的卡片高亮')
+  assert.equal(count(html, 'is-menu'), 1)
+  assert.equal(count(html, 'aria-expanded="true"'), 1)
+
+  // 贴着右下角打开：翻到指针的左上方
+  const flipped = overlayOf(renderBoard({ overlay: { kind: 'menu', id: 'c_price', anchor: { x: 980, y: 680 }, bounds: { w: 1000, h: 700 } } }))
+  assert.ok(flipped.includes('style="left:792px;top:376px"'))
+
+  // 置顶 / 已隐藏的卡片：两项换成反向操作
+  const hidden = sampleCards({ now: NOW }).find(card => card.hidden)
+  const list = [entryOf({ ...hidden, pinned: true })]
+  const state = overlayOf(renderBoard({ list, filter: { kind: 'hidden', tag: null }, overlay: { kind: 'menu', id: hidden.id, anchor: { x: 10, y: 10 }, bounds: { w: 1000, h: 700 } } }))
+  assert.ok(state.includes('取消置顶') && state.includes('恢复显示'))
+  assert.equal(state.includes('>隐藏<'), false)
+
+  const gone = renderBoard({ overlay: { kind: 'menu', id: '不存在', anchor: { x: 0, y: 0 }, bounds: { w: 100, h: 100 } } })
+  assert.equal(gone.includes('mc-menu'), false, '卡片已经不在时菜单不渲染')
+})
+
+test('详情抽屉：头部、主数值、趋势图、统计、页签、告警规则与底部按钮', () => {
+  const html = renderBoard({ overlay: { kind: 'detail', id: 'c_price' } })
+  assertClean(html)
+  const layer = overlayOf(html)
+  assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim light"><\/div><aside class="mc-drawer" role="dialog" aria-modal="true" aria-label="卡片详情" tabindex="-1">/)
+  assert.match(layer, /<div class="mc-wh"><svg class="mc-i".*?<\/svg><h2>显示器到手价<\/h2><span class="mc-tag">监控<\/span><span class="mc-tag">购物<\/span><span class="mc-sp"><\/span><button class="mc-ibtn" type="button" aria-label="关闭" title="关闭">/)
+  assert.ok(layer.includes('<div class="mc-wb" style="--k:var(--mc-c3)">'), '图表用卡片的主题色')
+  assert.ok(layer.includes('<div class="mc-big"><small>¥</small>2,899<span class="mc-tag ok">↓ ¥200</span><span class="mc-aside">更新于 '), '主数值取卡片的第一个数值指标')
+
+  // 趋势图：四条刻度、阶梯线（卡片上的折线图用了 step）、最新点、起止时间
+  assert.deepEqual([...layer.matchAll(/<span class="y" style="top:([\d.]+)px">([^<]+)<\/span>/g)].map(match => [match[1], match[2]]), [['14', '3,299'], ['48.67', '3,166'], ['83.33', '3,032'], ['118', '2,899']])
+  assert.ok(layer.includes('<svg class="mc-spark" viewBox="0 0 346 132" preserveAspectRatio="none" aria-hidden="true"><path class="gd" d="M0 14H346M0 48.67H346M0 83.33H346M0 118H346"></path>'))
+  assert.ok(layer.includes('<path class="ln" d="M0 14H115.33V40H230.67V66H346V118"></path>'), '横向按时间比例，纵向最高在上')
+  assert.ok(layer.includes('<path class="ar" d="M0 14H115.33V40H230.67V66H346V118V132H0Z"></path>'))
+  assert.ok(layer.includes('<circle class="pt" cx="346" cy="118" r="3.5"></circle>'))
+  assert.ok(layer.includes('<div class="x"><span>11-24</span><span>12-02</span><span>12-09</span><span>12-17</span><span>12-24</span></div>'))
+  assert.ok(layer.includes('<div class="mc-stats"><div><span>当前</span><b>2,899</b></div><div><span>最高</span><b>3,299</b></div><div><span>最低</span><b>2,899</b></div></div>'))
+
+  // 页签：默认「运行记录」，列出各数据源的当前状态
+  assert.deepEqual([...layer.matchAll(/role="tab" id="mcx-tab-(\w+)" data-tab="\w+" aria-selected="(\w+)" aria-controls="mcx-tabpanel" tabindex="(-?\d)">([^<]+)</g)].map(match => match.slice(1)), [['runs', 'true', '0', '运行记录'], ['raw', 'false', '-1', '原始数据'], ['sources', 'false', '-1', '数据源']])
+  assert.ok(layer.includes('<div id="mcx-tabpanel" role="tabpanel" aria-labelledby="mcx-tab-runs"><div class="mc-list">'))
+  assert.match(layer, /<div class="mc-li"><i class="mc-st"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v mc-ell" title="成功">main · 成功<\/span><\/div>/)
+  assert.match(layer, /<div class="mc-li"><i class="mc-st err"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v mc-err mc-ell" title="HTTP 502">rate · HTTP 502<\/span><\/div>/)
+
+  // 告警规则只读
+  assert.ok(layer.includes('<h3>告警规则</h3><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span></div><div class="mc-sub mc-tn mc-s12">冷却 12 小时</div></div>'))
+
+  // 底部：数据里有链接时出现「打开链接」
+  const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
+  assert.deepEqual([...foot.matchAll(/<button class="mc-btn" type="button"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['打开链接', '让 AI 修改', '设置'])
+  assert.equal(count(html, '<aside'), 1)
+})
+
+test('详情抽屉：原始数据与数据源页签；没有历史、没有数值、没有链接时相应的部分不出现', () => {
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(priceCard(), priceRuntime())] }, storage: null })
+  const actions = ui.createBoardActions({ store })
+  const render = initialTab => renderToStaticMarkup(createElement(ui.DetailDrawer, { store, actions, id: 'c_price', initialTab }))
+
+  const raw = render('raw')
+  assert.ok(raw.includes('<pre class="mc-raw" tabindex="0" aria-label="原始数据">{\n  &quot;main&quot;: {\n    &quot;price&quot;: &quot;2,899&quot;,'), '格式化的 JSON，放在可滚动的等宽块里')
+  assert.ok(raw.includes('aria-labelledby="mcx-tab-raw"'))
+  assert.equal(raw.includes('mc-list'), false)
+
+  const sources = render('sources')
+  assert.ok(sources.includes('<dl class="mc-kv mc-srckv"><dt>标识</dt><dd class="mc-mono">main</dd><dt>类型</dt><dd>浏览器抓取</dd><dt>定时</dt><dd>每 6 小时</dd><dt>上次状态</dt><dd>成功 · '))
+  assert.ok(sources.includes('<dd class="mc-mono">rate</dd><dt>类型</dt><dd>HTTP 接口</dd><dt>定时</dt><dd>每天 09:00，每周一、周五 18:30</dd><dt>上次状态</dt><dd class="mc-err">HTTP 502 · '))
+
+  const bare = normalizeCard({ id: 'c_note', title: '便签', view: { type: 'stack', children: [{ type: 'text', text: '记得交周报' }] } }, { now: NOW })
+  const plainStore = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(bare)] }, storage: null })
+  const plain = renderToStaticMarkup(createElement(ui.DetailDrawer, { store: plainStore, actions: ui.createBoardActions({ store: plainStore }), id: 'c_note' }))
+  assertClean(plain)
+  assert.equal(plain.includes('mc-chart'), false, '没有历史就不显示图表')
+  assert.equal(plain.includes('mc-stats'), false)
+  assert.equal(plain.includes('mc-big'), false)
+  assert.ok(plain.includes('<div class="mc-sub mc-s12 mc-tn">还没有数据</div>'))
+  assert.ok(plain.includes('这张卡片没有数据源。'))
+  assert.equal(plain.includes('告警规则'), false, '没有规则时不出这一节')
+  assert.equal(plain.includes('打开链接'), false)
+  assert.ok(plain.includes('<svg class="mc-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l4 4v12H6z'), '没有图标的卡片用便签图标')
+
+  const linked = normalizeCard({ id: 'c_link', title: '文档', onClick: { type: 'link', url: 'https://docs.example.com' } }, { now: NOW })
+  const linkStore = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(linked)] }, storage: null })
+  assert.ok(renderToStaticMarkup(createElement(ui.DetailDrawer, { store: linkStore, actions: ui.createBoardActions({ store: linkStore }), id: 'c_link' })).includes('打开链接'), '点击动作是链接时也出现')
+})
+
+test('设置抽屉：通用、外观与刷新、动态参数表单、只读规则与底部按钮', () => {
+  const html = renderBoard({ overlay: { kind: 'settings', id: 'c_price' } })
+  assertClean(html)
+  const layer = overlayOf(html)
+  assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim light"><\/div><aside class="mc-drawer" role="dialog" aria-modal="true" aria-label="卡片设置" tabindex="-1">/)
+  assert.ok(layer.includes('<h2>卡片设置 · 显示器到手价</h2>'))
+  assert.deepEqual([...layer.matchAll(/<h3>([^<]+)/g)].map(match => match[1]), ['通用', '外观与刷新', '卡片参数', '告警规则'])
+
+  // 通用
+  assert.ok(layer.includes('在卡片上显示<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="在卡片上显示标题" tabindex="0"></span></span><input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
+  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><\/select>/)
+  assert.equal(layer.includes('链接地址'), false, '点击动作是「打开详情」时不出地址输入框')
+  assert.match(layer, /<select class="mc-in" aria-label="关联项目" title="关联项目（后续版本提供）" disabled=""><option value="" selected="">不关联<\/option><\/select>/)
+  assert.deepEqual([...layer.matchAll(/<span class="mc-pill">([^<]+)<button class="mc-pillx" type="button" aria-label="移除标签「([^」]+)」"/g)].map(match => match[1]), ['监控', '购物'])
+  assert.match(layer, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加<\/button>/)
+
+  // 外观四选一、主题色六选一、尺寸快捷档
+  const radios = label => {
+    const group = layer.slice(layer.indexOf(`role="radiogroup" aria-label="${label}"`))
+    return [...group.slice(0, group.indexOf('</div>')).matchAll(/<(?:span|i)(?: class="(on)")?[^>]*role="radio" aria-checked="(true|false)"(?: aria-label="([^"]+)")?[^>]*tabindex="(-?\d)"[^>]*>([^<]*)/g)].map(match => `${match[5] || match[3]}${match[2] === 'true' ? '✓' : ''}`)
+  }
+  assert.deepEqual(radios('卡片外观'), ['默认✓', '浅色底', '纯色', '图片'])
+  assert.deepEqual(radios('主题色'), ['蓝', '绿', '橙✓', '红', '紫', '青'])
+  assert.deepEqual(radios('尺寸'), ['小 3×2', '中 3×3✓', '宽 6×2', '大 6×4'])
+  assert.ok(layer.includes('<i class="on" style="--sk:var(--mc-c3)" role="radio" aria-checked="true" aria-label="橙" title="橙" data-value="c3" tabindex="0"></i>'))
+
+  // 每个数据源的定时
+  assert.ok(layer.includes('<span><span class="mc-mono">main</span> · 浏览器抓取</span>'), '有多个数据源时标出是哪一个')
+  assert.deepEqual(radios('刷新方式'), ['按间隔✓', '固定时刻', '仅手动'])
+  assert.ok(layer.includes('<span class="mc-sub mc-s12">每</span><input class="mc-in w48 mc-tn" type="text" inputMode="decimal" aria-label="间隔数值" value="6"/>'))
+  assert.match(layer, /<select class="mc-in w72" aria-label="间隔单位"><option value="s">秒<\/option><option value="m">分钟<\/option><option value="h" selected="">小时<\/option><\/select>/)
+  assert.equal(count(layer, '<input class="mc-in w96 mc-tn" type="time"'), 3, '固定时刻：每天 09:00，周一、周五 18:30 各一行')
+  assert.match(layer, /<option value="daily" selected="">每天<\/option><option value="1">周一<\/option>.*?<option value="7">周日<\/option><\/select><input class="mc-in w96 mc-tn" type="time" aria-label="时刻" value="09:00"\/>/)
+  assert.match(layer, /<option value="5" selected="">周五<\/option>.*?<input class="mc-in w96 mc-tn" type="time" aria-label="时刻" value="18:30"\/>/)
+  assert.equal(count(layer, 'aria-label="删除这个时刻"'), 3)
+  assert.match(layer, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加时刻<\/button>/)
+
+  // 按参数定义动态渲染
+  assert.ok(layer.includes('卡片参数<span class="mc-tag acc">AI 生成的表单</span></h3>'))
+  assert.ok(layer.includes('<label class="mc-f"><span>商品页地址</span><input class="mc-in mono" type="text" inputMode="url" value="https://shop.example.com/item/100012345"/></label>'))
+  assert.match(layer, /<div class="mc-f"><span>抓取方式<\/span><select class="mc-in" aria-label="抓取方式"><option value="browser" selected="">浏览器抓取<\/option><option value="html">静态抓取<\/option><\/select><\/div>/)
+  assert.ok(layer.includes('<label class="mc-f"><span>重试次数</span><input class="mc-in mono" type="text" inputMode="decimal" value="2"/></label>'))
+  assert.ok(layer.includes('<div class="mc-row"><span class="mc-lbl">降价时通知</span><span class="mc-sp"></span><span class="mc-sw on" role="switch" aria-checked="true" aria-label="降价时通知" tabindex="0"></span></div>'))
+  assert.match(layer, /<div class="mc-f"><span>超时<\/span><div class="mc-row"><input class="mc-in w48 mc-tn" type="text" inputMode="decimal" aria-label="超时" value="30"\/><select class="mc-in w72" aria-label="间隔单位"><option value="s" selected="">秒/)
+  assert.ok(layer.includes('<div class="mc-f"><span>比价接口令牌</span><div class="mc-secret"><input class="mc-in" type="password" readOnly="" placeholder="••••••••" aria-label="比价接口令牌" value=""/><span class="mc-tag">未设置</span><button class="mc-btn sm" type="button" disabled="" title="更换（后续版本提供）">更换</button></div></div>'), '密钥只显示状态，不显示也不能在这里填值')
+
+  // 规则只读、底部按钮；没有改动时「保存」不可点
+  assert.ok(layer.includes('告警规则<span class="mc-sp"></span><span class="mc-sub mc-s12 mc-w400">只读，规则编辑后续版本提供</span></h3><div class="mc-rule">'))
+  const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
+  assert.match(foot, /^<div class="mc-wf"><button class="mc-btn" type="button"><svg.*?<\/svg>让 AI 修改<\/button><span class="mc-sp"><\/span><button class="mc-btn" type="button">取消<\/button><button class="mc-btn pri" type="button" disabled="">保存<\/button><\/div>/)
+  assert.equal(layer.includes('mc-ferr'), false, '规格合法时没有错误提示')
+  assert.equal(layer.includes('mc-dialog'), false, '没有未保存的改动时不出二次确认')
+})
+
+test('设置抽屉：自定义尺寸、链接动作、间隔低于下限的就地提示、无参数无数据源的卡片', () => {
+  const odd = priceCard({
+    layout: { x: 1, y: 1, w: 5, h: 3 },
+    onClick: { type: 'link', url: 'https://shop.example.com/item/1' },
+    sources: [{ id: 'main', type: 'browser', config: {}, schedule: { mode: 'interval', every: 1, unit: 'm' } }]
+  })
+  const layer = overlayOf(renderBoard({ list: [entryOf(odd)], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.ok(layer.includes('<span class="on" role="radio" aria-checked="true" data-value="5x3" tabindex="0">自定义 5×3</span>'), '不是快捷档的尺寸单独显示一项')
+  assert.match(layer, /<option value="link" selected="">打开链接<\/option>/)
+  assert.ok(layer.includes('<label class="mc-f"><span>链接地址</span><input class="mc-in mono" type="text" inputMode="url" placeholder="https://" value="https://shop.example.com/item/1"/></label>'))
+  assert.ok(layer.includes('aria-label="间隔数值" aria-invalid="true" value="1"/>'))
+  assert.ok(layer.includes('<small class="mc-ferr" role="alert"><svg class="mc-i s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3zM12 10v4.5M12 17.5v.01"></path></svg>这类数据源的刷新间隔不能小于 5 分钟</small>'), '间隔小于最小间隔时就地提示')
+  assert.equal(layer.includes('<span class="mc-mono">main</span> ·'), false, '只有一个数据源时不必标名字')
+
+  const session = overlayOf(renderBoard({ list: [entryOf(priceCard({ onClick: { type: 'session', prompt: '看看' } }))], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(session, /<option value="keep" selected="">保持原动作（session）<\/option>/, '还不能编辑的动作原样保留')
+
+  const bare = normalizeCard({ id: 'c_note', title: '便签', showTitle: false, skin: 'solid', color: 'c5', layout: { x: 1, y: 1, w: 6, h: 4 } }, { now: NOW })
+  const plain = overlayOf(renderBoard({ list: [entryOf(bare)], overlay: { kind: 'settings', id: 'c_note' } }))
+  assertClean(plain)
+  assert.deepEqual([...plain.matchAll(/<h3>([^<]+)/g)].map(match => match[1]), ['通用', '外观与刷新', '告警规则'], '没有参数定义时不出「卡片参数」')
+  assert.ok(plain.includes('<span class="mc-sw sm" role="switch" aria-checked="false" aria-label="在卡片上显示标题" tabindex="0"></span>'))
+  assert.ok(plain.includes('<span class="on" role="radio" aria-checked="true" data-value="solid" tabindex="0">纯色</span>'))
+  assert.ok(plain.includes('<span class="on" role="radio" aria-checked="true" data-value="6x4" tabindex="0">大 6×4</span>'))
+  assert.ok(plain.includes('这张卡片没有数据源，不需要设置刷新。'))
+  assert.ok(plain.includes('这张卡片没有告警规则。'))
+  assert.match(plain, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加<\/button>/)
+})
+
+test('新建卡片对话框：描述输入、关联项目占位、8 个模板、导入 JSON、开始创建与填充示例卡片', () => {
+  const html = renderBoard({ overlay: { kind: 'create' } })
+  assertClean(html)
+  const layer = overlayOf(html)
+  assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim"><\/div><div class="mc-dialog" role="dialog" aria-modal="true" aria-label="新建卡片" tabindex="-1"><div class="mc-dh"><h2>新建卡片<\/h2><button class="mc-ibtn sm" type="button" aria-label="关闭" title="关闭">/)
+  assert.match(layer, /<label class="mc-f"><span>想在卡片上看到什么<\/span><textarea class="mc-in" data-autofocus="" placeholder="例如：[^"]+"><\/textarea><\/label>/)
+  assert.match(layer, /<span class="mc-lbl">关联项目<\/span><select class="mc-in w160" aria-label="关联项目" title="关联项目（后续版本提供）" disabled="">/)
+  assert.deepEqual([...layer.matchAll(/<button class="mc-tpl" type="button"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['系统监控', '网页监控', '接口数据', '订阅源', '倒计时', 'AI 摘要', '本机命令', '便签'])
+  assert.equal(ui.TEMPLATES.length, 8)
+  assert.ok(layer.includes('想先看看效果？<button class="mc-a mc-linkbtn" type="button">填充示例卡片</button>'))
+  const foot = layer.slice(layer.indexOf('<div class="mc-df">'))
+  assert.ok(foot.includes('会新建一个会话，AI 确认细节后创建'))
+  assert.ok(foot.includes('<input type="file" accept=".json,application/json" hidden="" aria-hidden="true" tabindex="-1"/>'), '文件选择框藏在对话框里，不往页面别处挂节点')
+  assert.ok(foot.includes('<button class="mc-btn" type="button">导入 JSON</button><button class="mc-btn pri" type="button">开始创建</button>'))
+
+  const seeding = overlayOf(renderBoard({ overlay: { kind: 'create' }, seed: { status: 'running', done: 1, total: 13, error: null } }))
+  assert.ok(seeding.includes('<button class="mc-a mc-linkbtn" type="button" disabled="">填充示例卡片</button>'), '示例卡片写入期间不能重复点')
+
+  // 空看板上同样能打开
+  const empty = renderBoard({ list: [], overlay: { kind: 'create' } })
+  assert.ok(empty.includes('还没有卡片') && empty.includes('role="dialog" aria-modal="true" aria-label="新建卡片"'))
+})
+
+test('删除确认：看板内的小对话框，焦点默认在「取消」上', () => {
+  const html = renderBoard({ overlay: { kind: 'confirmDelete', id: 'c_price' } })
+  const layer = overlayOf(html)
+  assert.ok(layer.startsWith('<div class="mc-ov"><div class="mc-scrim"></div><div class="mc-dialog sm" role="alertdialog" aria-modal="true" aria-labelledby="mcx-confirm-title" aria-describedby="mcx-confirm-body" tabindex="-1"><div class="mc-dh"><h2 id="mcx-confirm-title">删除「显示器到手价」？</h2></div>'))
+  assert.ok(layer.includes('<p id="mcx-confirm-body">它的定时任务和告警规则会一并停止。删除后几秒内可以撤销。</p>'))
+  assert.ok(layer.includes('<button class="mc-btn" type="button" data-autofocus="">取消</button><button class="mc-btn danger" type="button">删除</button>'))
+  assert.equal(html.includes('显示器到手价</strong>'), true, '确认之前卡片还在看板上')
+
+  const custom = renderToStaticMarkup(createElement(ui.ConfirmDialog, { title: '放弃未保存的改动？', confirmLabel: '放弃改动', cancelLabel: '继续编辑', onConfirm () {}, onCancel () {} }))
+  assert.ok(custom.includes('<button class="mc-btn" type="button" data-autofocus="">继续编辑</button><button class="mc-btn pri" type="button">放弃改动</button>'))
+  assert.equal(custom.includes('aria-describedby'), false)
+})
+
+test('轻提示：底部一条，可带操作按钮；与浮层同时存在时都在看板根节点内', () => {
+  const undo = renderBoard({ toast: { id: 1, text: '已隐藏「D 盘空间」，它的定时任务已停止', actionLabel: '撤销', onAction () {}, duration: 6000 } })
+  assert.ok(undo.endsWith('<div class="mc-toast" role="status" aria-live="polite"><span class="mc-ell">已隐藏「D 盘空间」，它的定时任务已停止</span><button type="button">撤销</button></div></div>'))
+  assert.equal(count(undo, 'mc-toast'), 1)
+
+  const plain = renderBoard({ toast: { id: 2, text: '设置已保存', duration: 4000 } })
+  assert.ok(plain.endsWith('<div class="mc-toast plain" role="status" aria-live="polite"><span class="mc-ell">设置已保存</span></div></div>'))
+
+  const both = renderBoard({ overlay: { kind: 'detail', id: 'c_price' }, toast: { id: 3, text: '已刷新「显示器到手价」', duration: 4000 } })
+  assert.ok(both.indexOf('mc-drawer') < both.indexOf('mc-toast'), '提示画在抽屉之后，不会被它盖住')
+  assert.match(both, /^<div class="mc-page">.*<\/div>$/s)
+})
+
+test('拖拽预览：目标格画占位框，被拖的卡片留在原格，其余卡片按让位结果摆放', () => {
+  const list = boardList()
+  const a = list[0].card
+  const b = list[1].card
+  const draft = { id: a.id, kind: 'move', items: { [a.id]: { x: 4, y: 1, w: 3, h: 2 }, [b.id]: { x: 4, y: 3, w: 3, h: 2 } } }
+  const html = renderBoard({ list, draft })
+  assert.ok(html.includes('<div class="mc-ghost" aria-hidden="true" style="--x:4;--y:1;--w:3;--h:2"></div>'), '占位框在目标格')
+  assert.match(html, new RegExp(`<article class="mc-card" style="--x:1;--y:1;--w:3;--h:2;[^"]*" aria-label="${a.title}" data-card-id="${a.id}"`), '被拖的卡片留在原格，靠内联样式跟手')
+  assert.match(html, new RegExp(`<article class="mc-card" style="--x:4;--y:3;--w:3;--h:2;[^"]*" aria-label="${b.title}" data-card-id="${b.id}"`), '被挤开的卡片按预览摆放')
+  assert.equal(renderBoard({ list }).includes('mc-ghost'), false)
+})
+
+test('视口外的卡片只留外壳：类名、位置与尺寸照旧，不渲染内容', () => {
+  const entry = boardList()[0]
+  const layout = { x: 1, y: 1, w: 3, h: 2 }
+  const full = renderToStaticMarkup(createElement(ui.Card, { entry, layout }))
+  const idle = renderToStaticMarkup(createElement(ui.Card, { entry, layout, inView: false }))
+  assert.ok(full.includes('mc-ch') && full.includes('mc-cb') && full.includes('mc-spark'))
+  assert.equal(idle, `<article class="mc-card is-idle" style="--x:1;--y:1;--w:3;--h:2;--k:var(--mc-c1)" aria-label="${entry.card.title}" data-card-id="${entry.card.id}" tabindex="0"></article>`)
+  const alert = { ...entry, runtime: { ...entry.runtime, status: { main: { ok: false, at: NOW, error: 'x' } } } }
+  assert.match(renderToStaticMarkup(createElement(ui.Card, { entry: alert, layout, inView: false })), /^<article class="mc-card is-alert is-idle"/, '数据源失败的红框在外壳上也保留')
+
+  // 卡片位：仓库里没有这张卡片时不渲染
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: [entry] }, storage: null })
+  assert.equal(renderToStaticMarkup(createElement(ui.CardSlot, { store, id: '不存在', layout })), '')
+  assert.ok(renderToStaticMarkup(createElement(ui.CardSlot, { store, id: entry.card.id, layout })).startsWith('<article class="mc-card"'))
+})
+
+test('控件：实时状态文案键与单选组的方向键', () => {
+  assert.deepEqual(ui.liveLabel('connected'), { key: 'liveOn', tone: 'on' })
+  assert.deepEqual(ui.liveLabel('reconnecting'), { key: 'liveReconnecting', tone: 'wait' })
+  assert.deepEqual(ui.liveLabel('connecting'), { key: 'liveConnecting', tone: 'wait' })
+  assert.deepEqual(ui.liveLabel('offline'), { key: 'liveOff', tone: 'off' })
+  assert.deepEqual(ui.liveLabel(undefined), { key: 'liveOff', tone: 'off' })
+
+  const options = [{ value: 'a' }, { value: 'b', disabled: true }, { value: 'c' }]
+  assert.equal(ui.radioMove(options, 'a', 'ArrowRight'), 'c', '跳过不可选的项')
+  assert.equal(ui.radioMove(options, 'c', 'ArrowDown'), 'a', '到头回绕')
+  assert.equal(ui.radioMove(options, 'a', 'ArrowLeft'), 'c')
+  assert.equal(ui.radioMove(options, 'x', 'ArrowRight'), 'c', '当前值不在选项里时从第一项算起')
+  assert.equal(ui.radioMove(options, 'a', 'Enter'), undefined)
+  assert.equal(ui.radioMove([], 'a', 'ArrowRight'), undefined)
+})
