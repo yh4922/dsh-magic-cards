@@ -98,6 +98,10 @@ test('liveUrl / parseFrame：地址跟随页面协议，帧必须是带 type 的
   assert.equal(liveUrl({ protocol: 'https:', host: 'dsh.example.com' }), 'wss://dsh.example.com/api/dsh-magic-cards/ws')
   assert.equal(liveUrl({ protocol: 'http:', host: '' }), null)
   assert.equal(liveUrl(), null, '不在浏览器里时拿不到页面地址')
+  // 桌面版：页面由自定义协议提供，WebSocket 必须连宿主给的真实地址
+  assert.equal(liveUrl({ protocol: 'dsh-app:', host: 'app' }, 'http://127.0.0.1:11934'), 'ws://127.0.0.1:11934/api/dsh-magic-cards/ws')
+  assert.equal(liveUrl({ protocol: 'dsh-app:', host: 'app' }, 'https://host.example.com:8443/'), 'wss://host.example.com:8443/api/dsh-magic-cards/ws')
+  assert.equal(liveUrl({ protocol: 'http:', host: '127.0.0.1:1' }, '不是地址'), 'ws://127.0.0.1:1/api/dsh-magic-cards/ws', '地址不合法时退回页面地址')
 
   assert.deepEqual(parseFrame('{"type":"pong"}'), { type: 'pong' })
   for (const bad of ['', 'not json', '[]', 'null', '{"type":1}', '{"id":"a"}', undefined, { type: 'pong' }]) {

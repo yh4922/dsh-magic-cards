@@ -133,17 +133,38 @@ export function handleFrame (frame, { store, reload, now = Date.now }) {
 }
 
 /**
- * 实时接口的地址：与页面同源，协议跟随页面（https 页面用 wss）
+ * 宿主注入的真实服务地址（桌面版才有；网页版没有）。只给 WebSocket 用：
+ * 桌面版的页面由自定义协议提供，自定义协议不能升级成 WebSocket，必须连这个地址；
+ * 而 HTTP 请求必须继续用页面同源的相对地址，直连这个地址拿不到登录凭据。
+ * @returns {string | undefined}
+ */
+export function hostStreamBaseUrl () {
+  try {
+    const base = globalThis.__DSH_TRANSPORT__?.streamBaseUrl
+    return typeof base === 'string' && base !== '' ? base : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 实时接口的地址：优先用宿主给的真实服务地址，否则与页面同源；协议跟随所取地址（https 用 wss）
  * @param {{ protocol?: string, host?: string }} [loc] 缺省取 window.location
+ * @param {string} [streamBaseUrl] 缺省取宿主注入的地址；传空串表示不使用
  * @returns {string | null} 拿不到页面地址时返回 null
  */
-export function liveUrl (loc) {
+export function liveUrl (loc, streamBaseUrl = hostStreamBaseUrl()) {
   let source = loc
+  if (streamBaseUrl) {
+    // 地址不合法就退回页面地址
+    try { source = new URL(streamBaseUrl) } catch {}
+  }
   if (!source) {
     try { source = window.location } catch {}
   }
   if (!source || typeof source.host !== 'string' || !source.host) return null
-  return `${source.protocol === 'https:' ? 'wss:' : 'ws:'}//${source.host}${WS_PATH}`
+  const secure = source.protocol === 'https:' || source.protocol === 'wss:'
+  return `${secure ? 'wss:' : 'ws:'}//${source.host}${WS_PATH}`
 }
 
 /** 页面是否在前台；拿不到 document 时按可见处理 */

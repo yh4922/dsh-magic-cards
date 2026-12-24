@@ -6,6 +6,7 @@
  */
 import { version as reactVersion } from 'react'
 import { request } from './api.js'
+import { hostStreamBaseUrl, liveUrl } from './live.js'
 
 /**
  * 安全读取服务：优先 ctx.get（可选依赖的正规读法），任何异常都视为不存在
@@ -84,15 +85,17 @@ export function reportClientApply (ctx, slots) {
  */
 function probeRealtime () {
   try {
-    if (typeof WebSocket !== 'function' || typeof location === 'undefined') return
-    const url = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/dsh-magic-cards/ws`
+    if (typeof WebSocket !== 'function') return
+    const url = liveUrl()
+    if (!url) return
+    const via = hostStreamBaseUrl() ? 'streamBaseUrl' : 'location'
     const socket = new WebSocket(url)
     let done = false
     const finish = payload => {
       if (done) return
       done = true
       clearTimeout(timer)
-      hello({ event: 'probe.ws', ...payload })
+      hello({ event: 'probe.ws', via, ...payload })
       try { socket.close() } catch {}
     }
     const timer = setTimeout(() => finish({ ok: false, message: '5 秒内没有收到 hello 帧' }), 5000)
