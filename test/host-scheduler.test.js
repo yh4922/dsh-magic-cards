@@ -828,7 +828,7 @@ test('cards + scheduler：运行态由调度器提供，static 建卡即有数�
   assert.deepEqual(cards.list().map(item => Object.keys(item.runtime.data)), [['main'], ['main'], ['main'], ['main']])
 
   const refreshed = await cards.refresh('c_existing')
-  assert.deepEqual(refreshed, { runtime: scheduler.getRuntime('c_existing') })
+  assert.deepEqual(refreshed, { runtime: { ...scheduler.getRuntime('c_existing'), secrets: {} } })
   assert.equal(count('http'), 2)
   await assert.rejects(cards.refresh('c_missing'), err => err.code === 1404)
   await assert.rejects(cards.refresh('c_existing', 5), err => err.code === 1400)

@@ -1,5 +1,5 @@
 /*
- * @Description: 开发期自检：由数据目录里的 dev-selftest.json 触发，在真实宿主里直接跑数据源并把结果的形状记入 dev.log
+ * @Description: 开发期自检：由数据目录里的 dev-selftest.json 触发，在真实宿主里直接跑数据源、调用 AI 工具或发起建卡会话，并把结果的形状记入 dev.log
  * @Author: Yohann
  * @Date: 2026-12-24 18:30:00
  * @FilePath: /src/host/selftest.js
@@ -33,7 +33,10 @@ export function shapeOf (value, depth = 0) {
 }
 
 /**
- * 读取触发文件。格式：{ "nonce": "任意串", "cases": [{ "type": "system", "config": {...}, "repeat": 2, "gapMs": 1500 }] }
+ * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有三种：
+ *   数据源 { "type": "system", "config": {...}, "repeat": 2, "gapMs": 1500 }
+ *   AI 工具 { "op": "tool", "name": "magic_cards_list", "args": {} }
+ *   建卡会话 { "op": "session", "input": { "kind": "create", "prompt": "…" } }
  * 同一个 nonce 只跑一次：跑完把 nonce 记到同目录的 dev-selftest.done，热加载不会反复执行
  * @param {string} dataDir
  * @returns {{ nonce: string, cases: any[] } | null}
@@ -53,18 +56,71 @@ function readPlan (dataDir) {
 
 /**
  * 有新的触发文件就跑一遍自检，没有就什么都不做
- * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string } }} deps
+ * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null }} deps
+ *   tools 与 sessions 是取值函数：这两样装配得比自检晚，用到时才取
  * @returns {() => void} 清理函数：中止还没跑完的用例
  */
-export function startSelfTest ({ registry, devlog, ctx, paths }) {
+export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions }) {
   const plan = readPlan(paths.dataDir)
   if (!plan) return () => {}
   const controller = new AbortController()
   const sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.() })
+  const errorText = err => String(err?.message ?? err).slice(0, 300)
+
+  /** 调用一个 AI 工具的执行体。结果只记形状；ok 是布尔值，不含用户内容，原样记下方便一眼看出成败 */
+  async function runTool (item, signal) {
+    const startedAt = Date.now()
+    const base = { op: 'tool', name: item.name ?? null, label: item.label ?? null }
+    try {
+      const tool = (tools?.() ?? []).find(def => def.name === item.name)
+      if (!tool) throw new Error(`没有这个工具：${String(item.name)}`)
+      const result = await tool.execute(item.args ?? {}, { signal })
+      devlog.write('selftest.case', { ...base, ok: result?.ok === true, ms: Date.now() - startedAt, shape: shapeOf(result) })
+    } catch (err) {
+      devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
+    }
+  }
+
+  /** 发起一次建卡 / 改卡会话。会话 id、是否发出、失败原因都不是用户内容，原样记录；草稿只记长度 */
+  async function runSession (item) {
+    const startedAt = Date.now()
+    const base = { op: 'session', label: item.label ?? null }
+    try {
+      const launcher = sessions?.()
+      if (!launcher) throw new Error('会话功能未启用')
+      const result = await launcher.launchCardSession(item.input ?? {})
+      devlog.write('selftest.case', {
+        ...base,
+        ok: result.sent === true,
+        ms: Date.now() - startedAt,
+        sessionId: result.sessionId,
+        sent: result.sent,
+        reason: result.reason ?? null,
+        workspaceId: result.workspaceId ?? null,
+        cwd: result.cwd,
+        draftChars: typeof result.draft === 'string' ? result.draft.length : 0
+      })
+    } catch (err) {
+      devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
+    }
+  }
+
   ;(async () => {
     try { fs.writeFileSync(path.join(paths.dataDir, 'dev-selftest.done'), plan.nonce, 'utf8') } catch {}
+    // 让出一轮：入口里靠可选服务挂载的部分（工具注册等）可能比自检晚一拍就绪
+    await sleep(10)
+    if (controller.signal.aborted) return
     devlog.write('selftest.start', { nonce: plan.nonce, cases: plan.cases.length })
     for (const item of plan.cases.slice(0, 30)) {
+      if (controller.signal.aborted) return
+      if (item?.op === 'tool') {
+        await runTool(item, AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT_MS)]))
+        continue
+      }
+      if (item?.op === 'session') {
+        await runSession(item)
+        continue
+      }
       const repeat = Math.min(Math.max(Number(item?.repeat) || 1, 1), 5)
       for (let round = 1; round <= repeat; round++) {
         if (controller.signal.aborted) return

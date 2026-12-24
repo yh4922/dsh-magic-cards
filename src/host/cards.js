@@ -142,7 +142,22 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
     return { data, status, history: {}, pendingAuth: sensitiveItems(card) }
   }
 
-  const present = card => ({ card: publicCard(card), runtime: runtimeOf(card) })
+  /**
+   * 各密钥参数是否已经填写，页面据此显示「未设置 / 已设置」。
+   * 密钥存储在后续里程碑接入，在那之前一律是 false；真实值永远不出现在这里。
+   * @param {any} card
+   * @returns {Record<string, boolean>}
+   */
+  function secretsOf (card) {
+    const out = {}
+    const schema = Array.isArray(card?.params?.schema) ? card.params.schema : []
+    for (const item of schema) {
+      if (isPlainObject(item) && item.type === 'secret' && typeof item.key === 'string') out[item.key] = false
+    }
+    return out
+  }
+
+  const present = card => ({ card: publicCard(card), runtime: { ...runtimeOf(card), secrets: secretsOf(card) } })
 
   /**
    * 归一化并校验，失败抛 1001
@@ -371,8 +386,9 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
   async function refresh (id, sourceId) {
     const card = mustGet(id)
     if (sourceId !== undefined && sourceId !== null && typeof sourceId !== 'string') throw cardError(ERR.BAD_REQUEST, 'sourceId 必须是字符串')
-    if (!scheduler) return { runtime: runtimeOf(card) }
-    return { runtime: await scheduler.refresh(card.id, sourceId ?? undefined) }
+    const secrets = secretsOf(card)
+    if (!scheduler) return { runtime: { ...runtimeOf(card), secrets } }
+    return { runtime: { ...await scheduler.refresh(card.id, sourceId ?? undefined), secrets } }
   }
 
   return {

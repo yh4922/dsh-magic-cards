@@ -62,7 +62,8 @@ test('cards：create 补全默认值并返回运行时信息', () => {
     data: { main: { price: 12, list: [1, 2] } },
     status: { main: { ok: true, at: '2026-12-24T08:00:00.000Z' } },
     history: {},
-    pendingAuth: []
+    pendingAuth: [],
+    secrets: {}
   })
   assert.equal(cards.count(), 1)
   assert.deepEqual(cards.get(card.id).card, card)

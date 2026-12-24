@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、数据源清单与试跑、调度统计，响应体统一 { code, msg, data }
+ * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、数据源清单与试跑、调度统计、建卡会话与模板，响应体统一 { code, msg, data }
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/routes.js
@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isPlainObject } from '../shared/util.js'
 import { API_BASE, PKG_NAME } from './meta.js'
+import { listTemplates } from './sessions.js'
 
 export const MAX_HELLO_BYTES = 16384
 /** 卡片接口的请求体上限（512KB） */
@@ -213,7 +214,7 @@ function readApiBody (req) {
 /**
  * 创建卡片接口的分发函数：一条前缀路由进来，按「方法 + 路径」分给业务层。
  * 业务层抛出的带 code 的错误在这里统一转成 { code, msg, data } 与对应的 HTTP 状态码。
- * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function }, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>, registry?: ReturnType<typeof import('./registry.js').createRegistry> }} rt
+ * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function }, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>, registry?: ReturnType<typeof import('./registry.js').createRegistry>, sessions?: ReturnType<typeof import('./sessions.js').createSessionLauncher> }} rt
  * @returns {(req: any, res: any, peer?: any) => Promise<void>}
  */
 export function createApiDispatcher (rt) {
@@ -296,6 +297,18 @@ export function createApiDispatcher (rt) {
     if (head === 'stats' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
       return mustScheduler().stats()
+    }
+    if (head === 'templates' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      return { list: listTemplates() }
+    }
+    if (head === 'sessions' && segments.length === 1) {
+      if (method !== 'POST') throw badMethod('POST')
+      if (!rt.sessions) throw apiError(503, CODE_UNAVAILABLE, '会话功能未启用')
+      const body = await readApiBody(req)
+      if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { kind, prompt?, template?, cardId?, projectId? } 对象')
+      // 宿主建不了会话、发不出消息都是正常结果（data.sent 为 false），页面会退回「填入草稿」
+      return rt.sessions.launchCardSession(body)
     }
     if (head === 'export' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')

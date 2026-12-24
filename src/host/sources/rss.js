@@ -56,17 +56,19 @@ export function parseFeed (xml, { limit = LIMIT_DEFAULT, baseUrl, load }) {
   // 同样不用选择器找根节点：rdf:RDF 带命名空间
   const root = $.root().children().filter((_, el) => el.type === 'tag').first()
   const rootName = root[0]?.name
+  // url 与 link 是同一个地址：条目列表组件认的是 url，多给一份就能把 items 原样交给它
+  const entry = (title, link, time, summary) => ({ title, link, url: link, time, summary })
   const rssChannel = rootName === 'rss' || rootName === 'rdf:RDF' ? child(root, 'channel') : $([])
   if (rssChannel.length > 0) {
     // RSS 1.0（RDF）的 item 与 channel 平级，2.0 的在 channel 里面
     const nodes = rssChannel.children().filter((_, el) => el.name === 'item')
     const list = nodes.length > 0 ? nodes : root.children().filter((_, el) => el.name === 'item')
-    const items = list.slice(0, limit).toArray().map(el => ({
-      title: squash(child(el, 'title').text()),
-      link: absolute(child(el, 'link').text() || child(el, 'guid').text()),
-      time: toIso(child(el, 'pubDate', 'dc:date', 'date').text()),
-      summary: plain(child(el, 'description', 'content:encoded').text())
-    }))
+    const items = list.slice(0, limit).toArray().map(el => entry(
+      squash(child(el, 'title').text()),
+      absolute(child(el, 'link').text() || child(el, 'guid').text()),
+      toIso(child(el, 'pubDate', 'dc:date', 'date').text()),
+      plain(child(el, 'description', 'content:encoded').text())
+    ))
     return { title: squash(child(rssChannel, 'title').text()), items }
   }
 
@@ -77,12 +79,12 @@ export function parseFeed (xml, { limit = LIMIT_DEFAULT, baseUrl, load }) {
       // 一篇文章可能带多个 link（评论、附件等），正文链接是 rel=alternate 或没写 rel 的那个
       const main = links.filter((_, node) => !node.attribs?.rel || node.attribs.rel === 'alternate').first()
       const link = (main.length > 0 ? main : links.first()).attr('href')
-      return {
-        title: squash(child(el, 'title').text()),
-        link: absolute(link),
-        time: toIso(child(el, 'updated', 'published').text()),
-        summary: plain(child(el, 'summary', 'content').text())
-      }
+      return entry(
+        squash(child(el, 'title').text()),
+        absolute(link),
+        toIso(child(el, 'updated', 'published').text()),
+        plain(child(el, 'summary', 'content').text())
+      )
     })
     return { title: squash(child(feed, 'title').text()), items }
   }
@@ -99,7 +101,7 @@ export default {
       { key: 'headers', type: 'object', required: false, description: '请求头' },
       { key: 'timeoutMs', type: 'number', required: false, description: '超时毫秒数，缺省 15000，上限 30000' }
     ],
-    output: '{ title, items: [{ title, link, time, summary }] }。time 为 ISO 时间串（解析不了为 null），summary 为去掉标签的纯文本（最长 300 字）'
+    output: '{ title, items: [{ title, link, url, time, summary }] }。url 与 link 相同，time 为 ISO 时间串（解析不了为 null），summary 为去掉标签的纯文本（最长 300 字）'
   },
   /**
    * @param {any} config

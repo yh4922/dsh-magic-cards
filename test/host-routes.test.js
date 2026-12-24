@@ -163,7 +163,7 @@ test('routes：卡片增删改查、复制、批量布局的成功响应', async
   const first = r.json.data.card
   assert.equal(first.title, '第一张')
   assert.equal(first.createdBy, 'user')
-  assert.deepEqual(Object.keys(r.json.data.runtime), ['data', 'status', 'history', 'pendingAuth'])
+  assert.deepEqual(Object.keys(r.json.data.runtime), ['data', 'status', 'history', 'pendingAuth', 'secrets'])
   assert.deepEqual(r.json.data.runtime.data, { main: { price: 12 } })
 
   r = await call('PUT', `/cards/${first.id}`, { title: '改名', color: 'c3' })
@@ -435,7 +435,7 @@ test('routes：POST /cards/:id/refresh 立即执行并返回运行态', async ()
   let r = await call('POST', `/cards/${made.card.id}/refresh`)
   assert.equal(r.status, 200, JSON.stringify(r.json))
   assert.deepEqual(Object.keys(r.json.data), ['runtime'])
-  assert.deepEqual(Object.keys(r.json.data.runtime), ['data', 'status', 'history', 'pendingAuth'])
+  assert.deepEqual(Object.keys(r.json.data.runtime), ['data', 'status', 'history', 'pendingAuth', 'secrets'])
   assert.deepEqual(r.json.data.runtime.data, { main: { price: 12 } })
   assert.equal(r.json.data.runtime.status.main.ok, true)
   assert.equal(r.json.data.runtime.status.cmd.pending, true, '手动刷新也过不了授权闸门')

@@ -307,9 +307,9 @@ test('rss：解析 RSS 2.0，时间归一成 ISO，摘要去标签', async () =>
   const out = await run('rss', { url: `${base}/rss` })
   assert.equal(out.title, '示例博客')
   assert.deepEqual(out.items, [
-    { title: '第一篇 & 开始', link: `${base}/posts/1`, time: '2026-12-24T00:00:00.000Z', summary: '这是 摘要， 带换行。' },
-    { title: '第二篇', link: 'https://blog.example.com/posts/2', time: '2026-12-23T10:30:00.000Z', summary: '正文内容' },
-    { title: '第三篇', link: 'https://blog.example.com/posts/3', time: null, summary: '' }
+    { title: '第一篇 & 开始', link: `${base}/posts/1`, url: `${base}/posts/1`, time: '2026-12-24T00:00:00.000Z', summary: '这是 摘要， 带换行。' },
+    { title: '第二篇', link: 'https://blog.example.com/posts/2', url: 'https://blog.example.com/posts/2', time: '2026-12-23T10:30:00.000Z', summary: '正文内容' },
+    { title: '第三篇', link: 'https://blog.example.com/posts/3', url: 'https://blog.example.com/posts/3', time: null, summary: '' }
   ])
   assert.equal((await run('rss', { url: `${base}/rss`, limit: 2 })).items.length, 2)
   assert.equal((await run('rss', { url: `${base}/rss`, limit: 0 })).items.length, 1, 'limit 至少为 1')
@@ -319,7 +319,7 @@ test('rss：解析 Atom，取正文链接，过长的摘要截短', async () => 
   const out = await run('rss', { url: `${base}/atom`, limit: 5 })
   assert.equal(out.title, 'Atom 示例')
   assert.equal(out.items.length, 2)
-  assert.deepEqual(out.items[0], { title: '条目甲', link: 'https://atom.example.com/a', time: '2026-12-24T01:02:03.000Z', summary: '甲的摘要' })
+  assert.deepEqual(out.items[0], { title: '条目甲', link: 'https://atom.example.com/a', url: 'https://atom.example.com/a', time: '2026-12-24T01:02:03.000Z', summary: '甲的摘要' })
   assert.equal(out.items[1].link, `${base}/b`, '相对链接按订阅源地址补全')
   assert.equal(out.items[1].time, '2026-12-19T16:00:00.000Z')
   assert.equal(out.items[1].summary.length, 301)
