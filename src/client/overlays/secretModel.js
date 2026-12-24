@@ -1,50 +1,19 @@
 /*
- * @Description: 密钥的使用位置（纯函数）：从卡片规格里找出引用了 {{secret.键}} 的数据源与动作，说明它会被发到哪里，填写前让用户看清楚
+ * @Description: 密钥的使用位置（纯函数）：从卡片规格里找出引用了 {{secret.键}} 的位置，说明它会被用到哪个目标、哪些位置不允许使用密钥，以及哪些使用位置还等着用户确认
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/secretModel.js
  */
-import { collectRefs, getPath } from '../../shared/template.js'
+import { pinnedOrigin, SECRET_FIELDS, SECRET_KIND, SECRET_LOCAL_TARGET } from '../../shared/spec.js'
+import { collectRefs, expandParams } from '../../shared/template.js'
 import { t } from '../i18n.js'
-import { describeWhere } from './authModel.js'
+import { toText } from '../widgets/calc.js'
+import { describeWhere, pendingItems } from './authModel.js'
 
-const PARAM_REF_RE = /\{\{\s*params\.([^{}\s]+)\s*\}\}/g
 /** 目标地址最多显示这么长：这里只是给人看的提示，完整内容在规格里 */
 const TARGET_MAX = 80
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-
-/**
- * 只展开地址里的 {{params.x}}，其余引用（数据源的数据、密钥）保持字面：
- * 参数是用户自己填的、页面拿得到；别的值要到宿主运行时才知道
- * @param {string} url
- * @param {Record<string, unknown>} values 卡片的参数取值
- * @returns {string}
- */
-export function expandParams (url, values) {
-  return url.replace(PARAM_REF_RE, (raw, path) => {
-    const value = getPath(values, path)
-    return typeof value === 'string' || typeof value === 'number' ? String(value) : raw
-  })
-}
-
-/**
- * 一个地址会把请求发到哪台主机、是否加密
- * @param {unknown} url 规格里的地址（可能带模板）
- * @param {Record<string, unknown>} values 卡片的参数取值
- * @returns {{ host: string, insecure: boolean } | { literal: string } | null}
- * 解析得出主机名时给 host（不是 https 的 insecure 为真）；地址要到运行时才确定（主机名本身是模板）时给 literal；没有地址时为 null
- */
-export function urlTarget (url, values) {
-  if (typeof url !== 'string' || url.trim() === '') return null
-  const expanded = expandParams(url.trim(), values)
-  try {
-    const parsed = new URL(expanded)
-    // 主机名里还留着模板（{{…}} 被解析成了转义字符）说明它要到运行时才知道
-    if (parsed.hostname && !/%7b|\{/i.test(parsed.hostname)) return { host: parsed.host, insecure: parsed.protocol !== 'https:' }
-  } catch {}
-  return { literal: expanded.length > TARGET_MAX ? `${expanded.slice(0, TARGET_MAX)}…` : expanded }
-}
 
 /** 类型的名称：数据源或动作；词条里没有的原样显示 */
 function typeName (prefix, type) {
@@ -53,50 +22,89 @@ function typeName (prefix, type) {
 }
 
 /**
- * 一处使用位置的说明
- * @param {string} where 位置，如 sources.main、onClick
- * @param {any} card
- * @param {{ url: unknown, command: boolean, email: boolean, typeText: string }} holder 这个位置上的数据源 / 动作的要点
- * @returns {{ where: string, whereText: string, kind: 'host' | 'dynamic' | 'command' | 'email' | 'other', text: string, insecure: boolean }}
- */
-function usageOf (where, card, holder) {
-  const base = { where, whereText: describeWhere(where, card), insecure: false }
-  if (holder.command) return { ...base, kind: 'command', text: t('usageCommand') }
-  if (holder.email) return { ...base, kind: 'email', text: t('usageEmail') }
-  const target = urlTarget(holder.url, isObject(card?.params?.values) ? card.params.values : {})
-  if (target === null) return { ...base, kind: 'other', text: t('usageOther', { name: holder.typeText }) }
-  if (target.host !== undefined) return { ...base, kind: 'host', text: t('usageSendTo', { host: target.host }), insecure: target.insecure }
-  // 地址要到运行时才确定：把字面地址给出来。只有明写着不是 https 的协议才提示「未加密」，看不出协议的不乱说
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(target.literal)
-  return { ...base, kind: 'dynamic', text: t('usageSendToDynamic', { url: target.literal }), insecure: scheme !== null && scheme[1].toLowerCase() !== 'https' }
-}
-
-/**
- * 这个密钥会被用在哪里：数据源的配置、点击事件、告警规则的动作、卡片按钮的动作里，凡是引用了 {{secret.键}} 的都列出来。
- * 引用可以出现在地址、请求头、请求体、命令等任何位置
+ * 这个密钥会被用在哪里。凡是引用了 {{secret.键}} 的位置都列出来，口径与宿主一致（判断用的是同一份 shared/spec.js）：
+ * 只有 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令文本里可以用密钥，
+ * 目标是「协议 + 主机 + 端口」或本机命令；其余位置（旧数据里可能有）标成不允许，保存时宿主会拒绝。
+ * 和宿主一样先展开参数再看：参数值也是规格的一部分
  * @param {any} card 卡片规格
  * @param {string} key 密钥参数的键
- * @returns {ReturnType<typeof usageOf>[]} 没有任何地方引用时为空数组
+ * @returns {Array<{ where: string, whereText: string, kind: 'origin' | 'command' | 'dynamic' | 'other', target: string | null, text: string, insecure: boolean, forbidden: boolean, unpinned: boolean }>}
+ * 没有任何地方引用时为空数组。target 与宿主授权项里的 target 是同一个写法（源字符串或 'local-command'），定不下来时为 null；
+ * forbidden 表示这个位置（或其中某个字段）不允许使用密钥；unpinned 表示地址的协议、主机、端口不是写死的，目标定不下来
  */
 export function secretUsages (card, key) {
   if (!isObject(card) || typeof key !== 'string' || key === '') return []
   const ref = `secret.${key}`
-  const uses = node => isObject(node) && collectRefs(node).includes(ref)
+  const uses = node => collectRefs(node).some(path => path === ref || path.startsWith(`${ref}.`))
+  const values = isObject(card.params?.values) ? card.params.values : {}
   const out = []
-  const action = (where, item) => {
-    if (!uses(item)) return
-    out.push(usageOf(where, card, { url: item.url, command: item.type === 'command', email: item.type === 'email', typeText: typeName('act_', item.type) }))
+  /** 一处数据源配置或动作 */
+  const site = (scope, type, target, where, typeText) => {
+    if (!isObject(target)) return
+    const expanded = expandParams(target, values)
+    if (!isObject(expanded)) return
+    const fields = Object.keys(expanded).filter(field => uses(expanded[field]))
+    if (fields.length === 0) return
+    const table = SECRET_FIELDS[scope]
+    const allowed = typeof type === 'string' && Object.hasOwn(table, type) ? table[type] : []
+    const base = { where, whereText: describeWhere(where, card), target: null, insecure: false, forbidden: fields.some(field => !allowed.includes(field)), unpinned: false }
+    if (!fields.some(field => allowed.includes(field))) {
+      // 整个位置都不允许用密钥：没有「目标」可言，只说它出现在哪一类东西里
+      out.push({ ...base, kind: 'other', text: t('usageOther', { name: typeText }) })
+    } else if (type === 'command') {
+      out.push({ ...base, kind: 'command', target: SECRET_LOCAL_TARGET, text: t('usageCommand') })
+    } else {
+      const origin = pinnedOrigin(expanded.url)
+      if (origin !== null) {
+        out.push({ ...base, kind: 'origin', target: origin, text: t('usageSendTo', { target: origin }), insecure: origin.startsWith('http:') })
+        return
+      }
+      // 地址的源取决于运行时才知道的值：把字面地址给出来。只有明写着不是 https 的协议才提示「未加密」，看不出协议的不乱说
+      const url = toText(expanded.url).trim()
+      const literal = url.length > TARGET_MAX ? `${url.slice(0, TARGET_MAX)}…` : url
+      const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(literal)
+      out.push({ ...base, kind: 'dynamic', text: t('usageSendToDynamic', { url: literal }), insecure: scheme !== null && scheme[1].toLowerCase() !== 'https', unpinned: true })
+    }
   }
-  for (const source of Array.isArray(card.sources) ? card.sources : []) {
-    if (!isObject(source) || !uses(source.config)) continue
-    out.push(usageOf(`sources.${source.id}`, card, { url: source.config.url, command: source.type === 'command', email: false, typeText: typeName('srcType_', source.type) }))
+  const action = (where, item) => {
+    if (isObject(item)) site('action', item.type, item, where, typeName('act_', item.type))
+  }
+  const sources = Array.isArray(card.sources) ? card.sources : []
+  for (const source of sources) {
+    if (isObject(source)) site('source', source.type, source.config, `sources.${source.id}`, typeName('srcType_', source.type))
   }
   action('onClick', card.onClick)
-  for (const rule of Array.isArray(card.rules) ? card.rules : []) {
+  const rules = Array.isArray(card.rules) ? card.rules : []
+  for (const rule of rules) {
     if (!isObject(rule) || !Array.isArray(rule.actions)) continue
     rule.actions.forEach((item, index) => action(`rules.${rule.id}.actions.${index}`, item))
   }
-  const children = Array.isArray(card.view?.children) ? card.view.children : []
+  const view = card.view
+  const children = isObject(view) && Array.isArray(view.children) ? view.children : []
   children.forEach((child, index) => { if (isObject(child) && child.type === 'button') action(`view.children.${index}.action`, child.action) })
+  // 上面几处之外的任何地方（标题、文本组件、自定义内容、数据源的其他字段……）都不该出现密钥：按规格的顶层字段各列一条
+  const rest = {
+    ...card,
+    sources: Array.isArray(card.sources) ? sources.map(source => (isObject(source) ? { ...source, config: undefined } : source)) : card.sources,
+    onClick: undefined,
+    rules: Array.isArray(card.rules) ? rules.map(rule => (isObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
+    view: isObject(view) && Array.isArray(view.children)
+      ? { ...view, children: children.map(child => (isObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+      : view
+  }
+  for (const field of Object.keys(rest)) {
+    if (!uses(rest[field])) continue
+    out.push({ where: field, whereText: field === 'view' ? t('whereView') : t('whereField', { path: field }), kind: 'other', target: null, text: '', insecure: false, forbidden: true, unpinned: false })
+  }
   return out
+}
+
+/**
+ * 这个密钥还等着用户确认的使用位置（宿主把「密钥 → 目标」当成一类授权：密钥填好之后规格又改了、多出新的目标时会出现）
+ * @param {any} runtime
+ * @param {string} key 密钥参数的键
+ * @returns {ReturnType<typeof pendingItems>}
+ */
+export function pendingSecretUses (runtime, key) {
+  return pendingItems(runtime).filter(item => item.kind === SECRET_KIND && item.key === key)
 }

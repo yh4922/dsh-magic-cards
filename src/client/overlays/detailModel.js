@@ -17,6 +17,8 @@ export const CHART_BOX = Object.freeze({ width: 346, height: 132, top: 14, botto
 export const RAW_MAX_CHARS = 20000
 /** 抽屉开着期间有新数据到达时，运行记录最多隔这么久重新拉一次 */
 export const RUNS_REFRESH_MS = 5000
+/** 宿主给「待授权」的数据源写的原因就是这三个字（src/host/scheduler.js），别的待确认原因（如密钥的使用位置待确认）各有各的说法 */
+const HOST_PENDING_TEXT = '待授权'
 
 /**
  * 数字的展示文本：最多两位小数，整数部分加千分位。不用 toLocaleString，结果不随机器语言变化
@@ -219,8 +221,8 @@ export function sourceRows (card, runtime) {
       kind,
       state,
       label,
-      // 待授权的原因就是「待授权」三个字，和名称重复，不再说一遍
-      reason: kind === 'pending' ? '' : reason,
+      // 待授权的原因若就是「待授权」三个字，和名称重复，不再说一遍；说了具体在等什么的（密钥的使用位置待确认）照常显示
+      reason: kind === 'pending' && (reason === HOST_PENDING_TEXT || reason === label) ? '' : reason,
       secretKey: kind === 'secret' ? last.needsSecret : null,
       ran: last !== null,
       at: last ? toTime(last.at) : null,

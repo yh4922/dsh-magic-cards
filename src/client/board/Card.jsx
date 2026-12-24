@@ -12,9 +12,10 @@ import { Icon } from '../icons.jsx'
 import { HTML_WHERE, isHtmlGranted, pendingItems } from '../overlays/authModel.js'
 import { projectMark } from '../store.js'
 import { Ago } from '../widgets/Ago.jsx'
-import { albumSlides, dateTimeText, toText } from '../widgets/calc.js'
+import { dateTimeText, toText } from '../widgets/calc.js'
 import { HtmlView } from '../widgets/HtmlView.jsx'
 import { Cover } from '../widgets/Image.jsx'
+import { vettedSlides } from '../widgets/imageModel.js'
 import { resolveWidget } from '../widgets/registry.js'
 import { cardClassName, cardFlags, cardStyle, latestAt, renderChildren } from './model.js'
 import { useInView } from './viewport.js'
@@ -71,7 +72,7 @@ function contentAsksAuth (card, runtime, children) {
     return !isHtmlGranted(card, runtime) && pendingItems(runtime).some(item => item.where === HTML_WHERE)
   }
   // 与图片组件自己的判断一致：待授权且一张图都没有时，它在图片的位置上给出授权引导
-  return children.some(child => child.type === 'image' && albumSlides(child).length === 0)
+  return children.some(child => child.type === 'image' && vettedSlides(child).length === 0)
 }
 
 /**

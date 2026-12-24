@@ -494,7 +494,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   /**
    * 立即刷新。含 AI 刷新数据源的卡片每次刷新都消耗模型额度，先弹一次确认。
    * 请求进行期间这张卡片带着忙碌标记，菜单里的「立即刷新」不可用；请求怎么结束（成功、失败、超时）都会摘掉。
-   * 浏览器抓取与 AI 刷新可能要等很久才返回：等的只是这一个请求，页面其余部分照常可用
+   * 浏览器抓取与 AI 刷新可能要等很久才返回：等的只是这一个请求，页面其余部分照常可用。
+   * 手动刷新得太勤时宿主会挡掉一部分数据源（throttled）：这不是失败，说明还要等多久即可
    * @param {string} id
    * @param {{ confirmed?: boolean }} [options] confirmed 为真表示用户已经在确认框里点了「刷新」
    * @returns {Promise<boolean>} 已经在刷新时不重复发请求，返回 false
@@ -510,6 +511,12 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     try {
       const data = await api.refreshCard(id)
       if (data?.runtime) store.setRuntime(id, data.runtime)
+      if (data?.throttled === true) {
+        // 被节流的数据源这次没有去取：照实说要等多久，不报「已刷新」，也不当成失败（没被节流的数据源已经照常刷新了）
+        const wait = Number(data.retryAfterSec)
+        toast(Number.isFinite(wait) && wait > 0 ? t('refreshThrottled', { n: Math.ceil(wait) }) : t('refreshThrottledSoon'))
+        return true
+      }
       // 没真的刷新（浏览器没开、今天的 AI 次数用完、数据源用不了、密钥没填）时照实说，不报「已刷新」
       const flags = cardFlags(entry.card, data?.runtime, [])
       const secret = secretNeeds(store.getEntry(id)?.runtime ?? data?.runtime)[0]

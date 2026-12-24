@@ -7,11 +7,18 @@
 
 const COLOR_RE = /^c[1-6]$/
 const SAFE_LINK_RE = /^https?:\/\//i
-const REMOTE_IMAGE_RE = /^(https:\/\/|data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,])/i
+const DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i
 /** 插件自己的接口前缀：相册图片由宿主从本机读出来，走这个前缀下的同源地址 */
 const API_IMAGE_PREFIX = '/api/dsh-magic-cards/'
-/** 路径里的 . 与 .. 段（含转义写法）和反斜杠：浏览器会把它们规整掉，地址就指到别的接口上去了 */
-const PATH_ESCAPE_RE = /(^|\/)(\.|%2e){1,2}(\/|$)|\\|%5c/i
+/**
+ * 空白、控制字符、反斜杠：浏览器解析地址时会悄悄处理掉它们（制表符与换行被删、首尾空白被去掉、反斜杠当成斜杠），
+ * 按字面检查过的地址交到浏览器手里就成了另一个地址。正常的图片地址里不会有这些字符，见到就拒绝
+ */
+const URL_NOISE_RE = /[\s\u0000-\u001f\u007f\\]/
+/** 路径里的 . 与 .. 段（含转义写法）、转义的斜杠与反斜杠：浏览器或宿主会把它们规整掉，地址就指到别的接口上去了 */
+const PATH_ESCAPE_RE = /(^|\/)(\.|%2e){1,2}(\/|$)|%2f|%5c/i
+/** 取不到页面的源（测试环境、不透明的源）时解析相对地址用的占位；.invalid 是保留域名，不会和真实地址撞上 */
+const NO_ORIGIN = 'http://mcx.invalid'
 
 /** 可用性条最多画多少根：设计稿里是 16 根（78px 宽） */
 export const TICKS_MAX = 16
@@ -107,38 +114,53 @@ export function safeHref (url) {
   return typeof url === 'string' && SAFE_LINK_RE.test(url.trim()) ? url.trim() : null
 }
 
-/**
- * 图片地址只放行三种：插件自己的同源接口地址、图片类型的 data URL、https。
- * 其余一律不渲染：http 是明文，blob: 和别的同源路径没有正当来源
- * @param {unknown} src
- * @returns {string | null}
- */
-export function safeImageSrc (src) {
-  if (typeof src !== 'string') return null
-  const url = src.trim()
-  if (REMOTE_IMAGE_RE.test(url)) return url
-  if (!url.startsWith(API_IMAGE_PREFIX)) return null
-  return PATH_ESCAPE_RE.test(url.split(/[?#]/)[0]) ? null : url
+/** 页面的源；取不到或不是 http(s) 时给占位 */
+function pageOrigin () {
+  const origin = globalThis.location?.origin
+  return typeof origin === 'string' && /^https?:\/\/[^/]+$/i.test(origin) ? origin : NO_ORIGIN
+}
+
+/** 是不是带协议的完整地址（不依赖基准地址就能解析） */
+function isAbsoluteUrl (text) {
+  try {
+    return Boolean(new URL(text))
+  } catch {
+    return false
+  }
 }
 
 /**
- * 相册要轮播的图片。items 是数组时用它（每项 { url, name }，也接受直接写地址），地址不合格的丢掉；
- * 没有 items 时退回单张的 src
- * @param {{ items?: unknown, src?: unknown, alt?: unknown } | null | undefined} item 展开模板后的图片组件属性
- * @returns {Array<{ src: string, name: string }>}
+ * 图片地址本身合不合格。放行三种：插件自己的同源接口地址、图片类型的 data URL，以及调用方明确允许时的 https 远程图片。
+ * 其余一律不渲染：http 是明文，blob: 和别的同源路径没有正当来源。
+ * 远程图片能不能放行不由这里决定——那要看规格原文里地址是怎么来的（见 imageModel.js），这里只管地址长得对不对。
+ * 同源与否按浏览器解析之后的结果判断，不按字符串前缀：前缀对得上的字符串，解析出来未必还是那个地址
+ * @param {unknown} src
+ * @param {boolean} [remote] 是否允许 https 远程图片，缺省不允许
+ * @returns {string | null} 合格时原样返回
  */
-export function albumSlides (item) {
-  const slides = []
-  if (Array.isArray(item?.items)) {
-    for (const entry of item.items) {
-      const isRow = entry !== null && typeof entry === 'object'
-      const src = safeImageSrc(isRow ? (entry.url ?? entry.src) : entry)
-      if (src) slides.push({ src, name: isRow ? toText(entry.name) : '' })
-    }
-    return slides
+export function safeImageSrc (src, remote = false) {
+  if (typeof src !== 'string' || src === '') return null
+  // 图片的 data URL 不联网，里面的空白只是内容（内联 SVG 常带空格）；协议与类型必须从第一个字符起就对得上
+  if (DATA_IMAGE_RE.test(src)) return src
+  // // 开头是「协议相对地址」，指向别的主机
+  if (URL_NOISE_RE.test(src) || src.startsWith('//')) return null
+  const origin = pageOrigin()
+  const absolute = isAbsoluteUrl(src)
+  // 不以 / 开头的相对地址是相对当前页面路径解析的，落在哪儿说不准
+  if (!absolute && !src.startsWith('/')) return null
+  let url
+  try {
+    url = new URL(src, origin)
+  } catch {
+    return null
   }
-  const src = safeImageSrc(item?.src)
-  return src ? [{ src, name: toText(item.alt) }] : []
+  // blob: 的 origin 也可能与页面相同，协议要一并对上；页面的源取不到时，完整地址无从认定是同源
+  if (url.origin === origin && /^https?:$/.test(url.protocol) && !(absolute && origin === NO_ORIGIN)) {
+    if (!url.pathname.startsWith(API_IMAGE_PREFIX)) return null
+    // 解析时 . 与 .. 段已经被规整掉了；这里拒绝的是「规整之后仍在前缀里」的写法，它指向的不是字面上的那个接口
+    return PATH_ESCAPE_RE.test(src.split(/[?#]/)[0]) ? null : src
+  }
+  return remote === true && url.protocol === 'https:' ? src : null
 }
 
 /**

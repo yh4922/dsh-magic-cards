@@ -7,6 +7,7 @@
 import { COLORS, SKINS } from '../../shared/spec.js'
 import { renderDeep } from '../../shared/template.js'
 import { safeHref, toText, toTime } from '../widgets/calc.js'
+import { imageSlides } from '../widgets/imageModel.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -27,7 +28,9 @@ export function cardScope (card, runtime) {
 }
 
 /**
- * 展开卡片里每个组件的模板，得到可以直接交给组件渲染的属性
+ * 展开卡片里每个组件的模板，得到可以直接交给组件渲染的属性。
+ * 这是页面上唯一一处把数据展开进组件属性的地方，图片要显示哪些地址也在这里定下来（slides / blocked）：
+ * 远程图片能不能加载取决于规格原文里地址是怎么来的，展开之后就看不出哪一段是数据拼进去的了
  * @param {any} card
  * @param {any} runtime
  * @returns {Array<Record<string, any>>} 不是 stack 视图时返回空数组；不是对象的子项保留为 { type: undefined } 交给「不支持的组件」处理
@@ -39,6 +42,8 @@ export function renderChildren (card, runtime) {
   return view.children.map(child => {
     if (!isObject(child)) return { type: undefined }
     const rendered = renderDeep(child, scope)
+    // 放在展开之后覆盖：规格里自己写的 slides / blocked 不作数
+    if (child.type === 'image') Object.assign(rendered, imageSlides(child, rendered))
     // type 不参与模板：组件类型必须是规格里写死的，不能由数据决定
     return { ...rendered, type: child.type }
   })

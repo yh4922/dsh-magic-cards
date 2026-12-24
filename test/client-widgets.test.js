@@ -66,14 +66,15 @@ test('colorVar / colorStyle：只认 c1–c6', () => {
   assert.equal(colorStyle(undefined), undefined)
 })
 
-test('safeHref / safeImageSrc：只放行安全的协议', () => {
+test('safeHref / safeImageSrc：只放行安全的协议；远程图片要调用方明确允许', () => {
   assert.equal(safeHref('https://example.com/a'), 'https://example.com/a')
   assert.equal(safeHref(' http://example.com '), 'http://example.com')
   for (const bad of ['javascript:alert(1)', 'file:///c:/x', 'data:text/html,<b>', '//example.com', '', null, 1]) assert.equal(safeHref(bad), null)
   assert.ok(safeImageSrc('data:image/svg+xml,%3Csvg%3E'))
   assert.ok(safeImageSrc('data:image/png;base64,AAAA'))
-  assert.ok(safeImageSrc('https://example.com/a.jpg'))
-  for (const bad of ['javascript:alert(1)', 'data:text/html,<script>', 'file:///c:/a.png', 'C:\\a.png', null]) assert.equal(safeImageSrc(bad), null)
+  assert.equal(safeImageSrc('https://example.com/a.jpg'), null, '缺省不放行远程图片：能不能放行要看规格原文')
+  assert.ok(safeImageSrc('https://example.com/a.jpg', true))
+  for (const bad of ['javascript:alert(1)', 'data:text/html,<script>', 'file:///c:/a.png', 'C:\\a.png', null]) assert.equal(safeImageSrc(bad, true), null)
 })
 
 test('resolveSeries：values 直接取，from 取历史，非数字的点丢弃', () => {

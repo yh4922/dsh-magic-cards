@@ -399,10 +399,11 @@ test('动作表单：七种类型各自的字段；需要授权的类型就地�
   const trusted = '<small class="mc-hintline">只能写死，或用 {{params.参数}} 引用卡片参数；不能引用数据源的数据</small>'
   assert.equal(count(command, trusted), 2, '命令与工作目录：只能写死或引用参数')
   assert.ok(command.includes('</textarea><small class="mc-hintline">只能写死'), '提示紧跟在命令输入框下面')
-  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">卡片的数据不拼进命令，而是通过环境变量交给它：MCX_DATA（各数据源当前数据的 JSON；过大时不提供，改设 MCX_DATA_TRUNCATED=1），另有 MCX_CARD_ID、MCX_CARD_TITLE、MCX_TRIGGER、MCX_RULE_ID</p>'), '命令动作另说明数据从环境变量来')
+  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">命令和工作目录只能写死或引用参数 {{params.x}}；卡片数据以 JSON 形式从标准输入传入</p>'), '命令动作另说明数据从标准输入来')
+  assert.equal(/MCX_|环境变量/.test(command), false, '宿主不再通过环境变量传数据，提示里不留变量名')
   assert.equal(command.includes('{{数据源.字段}}'), false, '命令动作没有哪个字段能引用数据源的数据，不出现那句提示')
   const hook = fields({ type: 'webhook', url: 'https://hooks.example.com/{{main.id}}' })
-  assert.ok(hook.includes('<span>Webhook 地址</span><input class="mc-in mono" type="text" inputMode="url" placeholder="https://" value="https://hooks.example.com/{{main.id}}"/><small class="mc-hintline">主机必须写死，或来自参数、密钥；{{数据源.字段}} 只能出现在路径和查询串里</small>'))
+  assert.ok(hook.includes('<span>Webhook 地址</span><input class="mc-in mono" type="text" inputMode="url" placeholder="https://" value="https://hooks.example.com/{{main.id}}"/><small class="mc-hintline">协议、主机和端口必须写死或来自参数；{{数据源.字段}} 与密钥只能出现在路径和查询串里</small>'))
   assert.ok(hook.includes('<p class="mc-sub mc-s12 mc-p0">其余字段可以用 {{数据源.字段}}、{{params.参数}} 引用卡片的数据</p>'), '请求头与请求体照常可以引用数据')
   assert.equal(hook.includes(trusted), false)
   const mail = fields({ type: 'email', to: 'a@x.com' })

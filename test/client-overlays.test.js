@@ -397,7 +397,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
   const unset = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: false, other: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
   assert.ok(unset.includes('<span class="mc-tag">未设置</span>') && !unset.includes('已设置'))
 
-  // 密钥会被用在哪里：位置 + 目标（展开参数后的主机名），不是 https 的醒目提示；内容只当纯文本
+  // 密钥会被用在哪里：位置 + 目标（展开参数后的协议、主机与端口，与宿主授权项里的目标同一个写法），不是 https 的醒目提示；内容只当纯文本
   const used = priceCard({
     sources: [
       { id: 'main', type: 'http', config: { url: '{{params.url}}/api?key={{secret.token}}' }, schedule: { mode: 'manual' } },
@@ -406,7 +406,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
     rules: [{ id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'command', command: 'curl -H "T: {{secret.token}}" https://x' }], cooldownMin: 1 }]
   })
   const usage = overlayOf(renderBoard({ list: [entryOf(used, priceRuntime())], overlay: { kind: 'settings', id: 'c_price' } }))
-  assert.match(usage, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">发送到 shop\.example\.com<\/b><\/li><li><span>数据源 legacy<\/span><b class="mc-mono">发送到 old\.example\.com<\/b><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>第 1 条告警规则的第 1 个动作<\/span><b>传给本机命令<\/b><\/li><\/ul><span>填写前请确认上面的目标是你信任的地址：保存后，卡片每次运行都会把密钥发到那里。<\/span><\/div><div class="mc-secret">/, '说明放在输入框上方')
+  assert.match(usage, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">发送到 https:\/\/shop\.example\.com<\/b><\/li><li><span>数据源 legacy<\/span><b class="mc-mono">发送到 http:\/\/old\.example\.com<\/b><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>第 1 条告警规则的第 1 个动作<\/span><b>传给本机命令<\/b><\/li><\/ul><span>填写前请确认上面的目标是你信任的地址：保存后，卡片每次运行都会把密钥发到那里。<\/span><\/div><div class="mc-secret">/, '说明放在输入框上方')
   assert.equal(usage.includes('<b>x</b>'), false)
 
   // 规则列表（收起状态）、底部按钮；没有改动时「保存」不可点

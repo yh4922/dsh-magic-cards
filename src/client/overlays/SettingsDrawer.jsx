@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除）、告警规则编辑、授权状态；保存时只提交改动过的字段
+ * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除、使用位置与待确认的使用位置）、告警规则编辑、授权状态；保存时只提交改动过的字段
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/SettingsDrawer.jsx
@@ -21,7 +21,7 @@ import { durationText } from './detailModel.js'
 import { ConfirmDialog, useProjects } from './Dialogs.jsx'
 import { ActionFields, AuthMark, RuleEditor } from './RuleEditor.jsx'
 import { fieldOptions, sourceOptions } from './ruleModel.js'
-import { secretUsages } from './secretModel.js'
+import { pendingSecretUses, secretUsages } from './secretModel.js'
 import { projectSelectOptions } from './sessionModel.js'
 import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
@@ -94,11 +94,12 @@ function ScheduleField ({ source, showName, error, mark, onChange }) {
 /**
  * 密钥参数：只显示「已设置 / 未设置」；设置或更换时展开一个密码输入框。
  * 输入的值只在这个组件的局部状态里，提交的那一刻就清空，不进表单、不进仓库
- * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void, focus?: boolean }} props
+ * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, pending?: number, onAuth?: () => void, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void, focus?: boolean }} props
  * usages 是这个密钥在规格里被用到的位置：填写之前先让用户看清它会被发到哪里；
+ * pending 是这个密钥还等着确认的使用位置有几处（密钥填好之后规格改了、多出新的目标），onAuth 打开授权确认对话框；
  * focus 为真表示抽屉就是为了填它才打开的（从卡片上的「待填密钥」点进来）：滚到它这儿，还没设置的话直接展开输入框并把焦点放进去
  */
-function SecretField ({ label, isSet, usages, onSave, onAskClear, focus = false }) {
+function SecretField ({ label, isSet, usages, pending = 0, onAuth, onSave, onAskClear, focus = false }) {
   const ref = useRef(null)
   const [editing, setEditing] = useState(focus && !isSet)
   const [value, setValue] = useState('')
@@ -143,8 +144,11 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear, focus = false 
                   <li key={usage.where}>
                     {/* 位置与目标都来自卡片规格，只当纯文本显示 */}
                     <span>{usage.whereText}</span>
-                    <b className={usage.kind === 'host' || usage.kind === 'dynamic' ? 'mc-mono' : undefined}>{usage.text}</b>
+                    {usage.text && <b className={usage.kind === 'origin' || usage.kind === 'dynamic' ? 'mc-mono' : undefined}>{usage.text}</b>}
                     {usage.insecure && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageInsecure')}</span>}
+                    {/* 旧数据里可能留着的写法：宿主不会在这些位置带上密钥，下次保存也会被拒绝，标出来让用户知道要改 */}
+                    {usage.forbidden && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageForbidden')}</span>}
+                    {usage.unpinned && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageUnpinned')}</span>}
                   </li>
                 ))}
               </ul>
@@ -152,6 +156,13 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear, focus = false 
             </>
             )}
       </div>
+      {/* 密钥已经填过，但规格里多出了新的使用目标：确认之前宿主不会把密钥用到那里 */}
+      {pending > 0 && (
+        <div className='mc-row'>
+          <span className='mc-tag warn'>{t('secretUsePending')}</span>
+          <button className='mc-btn sm' type='button' onClick={onAuth}>{t('menuAuthPlain')}</button>
+        </div>
+      )}
       {editing
         ? (
           // 两种状态各带 key：结构相近，不带 key 时 React 会复用同一个输入框节点，autoFocus 不生效，焦点也会留在被复用的按钮上
@@ -199,11 +210,12 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear, focus = false 
 
 /**
  * 按参数定义渲染一个表单项
- * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], secretFocus?: boolean, onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void }} props
- * secretSet、secretUsages、secretFocus 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里、抽屉是不是为了填它才打开的；
+ * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], secretPending?: number, secretFocus?: boolean, onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void, onSecretAuth?: () => void }} props
+ * secretSet、secretUsages、secretPending、secretFocus 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里、
+ * 有几处使用位置等着确认（onSecretAuth 打开授权确认）、抽屉是不是为了填它才打开的；
  * 密钥的保存与清除不经过表单，直接走各自的接口
  */
-function ParamField ({ def, value, error, secretSet, secretUsages: usages, secretFocus, onChange, onSecretSave, onSecretClear }) {
+function ParamField ({ def, value, error, secretSet, secretUsages: usages, secretPending, secretFocus, onChange, onSecretSave, onSecretClear, onSecretAuth }) {
   const label = toText(def.label) || def.key
   const invalid = error ? true : undefined
   if (def.type === 'switch') {
@@ -211,7 +223,7 @@ function ParamField ({ def, value, error, secretSet, secretUsages: usages, secre
   }
   if (def.type === 'secret') {
     // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」
-    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} focus={secretFocus === true} onSave={onSecretSave} onAskClear={onSecretClear} />
+    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} pending={secretPending ?? 0} onAuth={onSecretAuth} focus={secretFocus === true} onSave={onSecretSave} onAskClear={onSecretClear} />
   }
   if (def.type === 'select') {
     const options = selectOptions(def).map(option => ({ value: option.key, label: option.label }))
@@ -575,10 +587,12 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
                   secretSet={isSecretSet(entry.runtime, def.key)}
                   // 密钥交给宿主后用的是已保存的规格，所以按已保存的那一版算，不按表单里没保存的改动
                   secretUsages={def.type === 'secret' ? secretUsages(card, def.key) : undefined}
+                  secretPending={def.type === 'secret' ? pendingSecretUses(entry.runtime, def.key).length : undefined}
                   secretFocus={def.key === secretTarget}
                   onChange={value => setParam(def.key, value)}
                   onSecretSave={value => actions.setSecret(id, def.key, value)}
                   onSecretClear={() => setConfirming({ kind: 'secret', key: def.key, label: toText(def.label) || def.key })}
+                  onSecretAuth={openAuth}
                 />
               ))}
             </div>

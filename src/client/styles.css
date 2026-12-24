@@ -439,6 +439,7 @@ body[data-ds-dark-theme] .mcx .mc-card.sk-solid, body[data-ds-dark-theme] .mcx .
   .mcx .mc-btn, .mcx .mc-card { transition: none; }
 }
 .mcx .mc-note.gap { margin-bottom: 12px; }
+.mcx .mc-note.err { background: color-mix(in oklch, var(--mc-err) 13%, transparent); color: var(--mc-err-ink); }
 /* 渲染出错时的一行提示：整页出错用在根节点下，单卡出错用在卡片里 */
 .mcx .mc-crash { margin: 0; padding: calc(var(--dsh-frame-top-clearance, 0px) + 16px) 24px 16px; font-size: 13px; color: var(--mc-err-ink); overflow-wrap: anywhere; }
 .mcx .mc-card .mc-crash { padding: 0; font-size: 12px; }

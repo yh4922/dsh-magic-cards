@@ -13,7 +13,7 @@ import * as esbuild from 'esbuild'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createBoardActions } from '../src/client/board/actions.js'
-import { cardFlags, countAlerts, hasAiSource, statusKind, statusReasons } from '../src/client/board/model.js'
+import { cardFlags, countAlerts, hasAiSource, renderChildren, statusKind, statusReasons } from '../src/client/board/model.js'
 import { runRows, sourceRows } from '../src/client/overlays/detailModel.js'
 import { menuItems, nextMenuIndex, parseProjectKey, projectFilterItems, projectLinkItems } from '../src/client/overlays/menuModel.js'
 import { projectSelectOptions, sessionBody } from '../src/client/overlays/sessionModel.js'
@@ -23,7 +23,8 @@ import {
   createBoardStore, filterByProject, isTempView, normalizeProjectFilter, normalizeProjects, PROJECT_ALL, PROJECT_KEY, PROJECT_NONE,
   projectMark, projectOptions, resolveProject, selectEntries, summarize
 } from '../src/client/store.js'
-import { ALBUM_INTERVAL_MIN_SEC, ALBUM_INTERVAL_SEC, albumIntervalMs, albumSlides, carouselDots, safeImageSrc, slideIndex } from '../src/client/widgets/calc.js'
+import { ALBUM_INTERVAL_MIN_SEC, ALBUM_INTERVAL_SEC, albumIntervalMs, carouselDots, safeImageSrc, slideIndex } from '../src/client/widgets/calc.js'
+import { vettedSlides } from '../src/client/widgets/imageModel.js'
 import { normalizeCard } from '../src/shared/spec.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -38,6 +39,7 @@ export { BoardView } from './src/client/board/Board.jsx'
 export { Card } from './src/client/board/Card.jsx'
 export { Filters } from './src/client/board/Filters.jsx'
 export { createBoardActions } from './src/client/board/actions.js'
+export { renderChildren } from './src/client/board/model.js'
 export { CardMenu, ProjectMenu } from './src/client/overlays/CardMenu.jsx'
 export { DetailDrawer } from './src/client/overlays/DetailDrawer.jsx'
 export { CreateDialog, RefreshConfirm } from './src/client/overlays/Dialogs.jsx'
@@ -123,25 +125,29 @@ function setup (entries = sixEntries(), { overrides, storage = null, projects = 
 
 // ---------------------------------------------------------------- 相册
 
-test('safeImageSrc：只放行插件自己的同源接口、图片类型的 data URL 和 https', () => {
+test('safeImageSrc：只放行插件自己的同源接口、图片类型的 data URL，以及调用方允许时的 https', () => {
   for (const ok of [
     `${BASE}/cards/c_1/files/main/a%20b.jpg`,
     `${BASE}/cards/c_1/files/main/%E6%B9%96.png?v=2`,
     `${BASE}/cards/c_1/files/main/a..b.jpg`,
     'data:image/png;base64,AAAA',
-    'data:image/svg+xml,%3Csvg%3E',
-    'https://example.com/a.jpg',
-    '  https://example.com/a.jpg  '
-  ]) assert.equal(safeImageSrc(ok), ok.trim(), ok)
+    'data:image/svg+xml,%3Csvg%3E'
+  ]) assert.equal(safeImageSrc(ok), ok, ok)
+  assert.equal(safeImageSrc('https://example.com/a.jpg', true), 'https://example.com/a.jpg')
+  assert.equal(safeImageSrc('https://example.com/a.jpg'), null, '远程图片缺省不放行')
   for (const bad of [
     'http://example.com/a.jpg', 'blob:http://127.0.0.1/uuid', '//example.com/api/dsh-magic-cards/a.jpg', 'api/dsh-magic-cards/a.jpg',
     '/api/workspaces', '/api/dsh-magic-cardsx/a.jpg', '/API/dsh-magic-cards/a.jpg', `${BASE}/../workspaces`, `${BASE}/cards/../../sessions`,
     `${BASE}/cards/%2e%2e/%2E%2e/sessions`, `${BASE}/./x`, `${BASE}/cards/..`, `${BASE}\\..\\x`, `${BASE}/cards/c%5c..%5cx`,
+    // 首尾的空白不再悄悄去掉：带空白的地址一律不认
+    '  https://example.com/a.jpg  ',
     'javascript:alert(1)', 'data:text/html,<script>', 'data:image/bmp;base64,AA', 'file:///c:/a.png', 'C:\\a.png', 'ftp://x/a.png', '', null, undefined, 42, {}
-  ]) assert.equal(safeImageSrc(bad), null, String(bad))
+  ]) assert.equal(safeImageSrc(bad, true), null, String(bad))
 })
 
-test('albumSlides / albumIntervalMs / slideIndex：相册的图片、间隔与轮播位置', () => {
+test('相册的图片清单 / albumIntervalMs / slideIndex：相册的图片、间隔与轮播位置', () => {
+  /** 规格里的图片组件 + 数据 → 组件要显示的图片（走真实的展开路径） */
+  const slidesOf = (child, data = {}) => vettedSlides(renderChildren({ view: { type: 'stack', children: [child] } }, { data })[0])
   const items = [
     { url: `${BASE}/cards/c/files/main/1.jpg`, name: '1.jpg', size: 10, mtime: 1 },
     { url: 'http://example.com/2.jpg', name: '明文地址' },
@@ -150,17 +156,19 @@ test('albumSlides / albumIntervalMs / slideIndex：相册的图片、间隔与�
     { src: 'https://example.com/5.jpg', name: 5 },
     null, 'javascript:alert(1)', { name: '没有地址' }
   ]
-  assert.deepEqual(albumSlides({ items }), [
+  const expected = [
     { src: `${BASE}/cards/c/files/main/1.jpg`, name: '1.jpg' },
     { src: 'https://example.com/3.jpg', name: '' },
     { src: 'data:image/png;base64,AAAA', name: '' },
     { src: 'https://example.com/5.jpg', name: '5' }
-  ], '地址不合格的丢掉，其余保持顺序')
-  assert.deepEqual(albumSlides({ items: [], src: 'https://example.com/a.jpg' }), [], '写了 items 就以它为准，哪怕是空的（数据源还没有数据）')
-  assert.deepEqual(albumSlides({ src: 'https://example.com/a.jpg', alt: '风景' }), [{ src: 'https://example.com/a.jpg', name: '风景' }])
-  assert.deepEqual(albumSlides({ src: 'http://example.com/a.jpg' }), [])
-  assert.deepEqual(albumSlides({ items: 'x' }), [], '模板没取到数组：没有 items 也没有 src')
-  assert.deepEqual(albumSlides(null), [])
+  ]
+  assert.deepEqual(slidesOf({ type: 'image', items: '{{main.items}}' }, { main: { items } }), expected, '地址不合格的丢掉，其余保持顺序')
+  assert.deepEqual(slidesOf({ type: 'image', items }), expected, '直接写在规格里的列表同样')
+  assert.deepEqual(slidesOf({ type: 'image', items: [], src: 'https://example.com/a.jpg' }), [], '写了 items 就以它为准，哪怕是空的（数据源还没有数据）')
+  assert.deepEqual(slidesOf({ type: 'image', src: 'https://example.com/a.jpg', alt: '风景' }), [{ src: 'https://example.com/a.jpg', name: '风景' }])
+  assert.deepEqual(slidesOf({ type: 'image', src: 'http://example.com/a.jpg' }), [])
+  assert.deepEqual(slidesOf({ type: 'image', items: 'x' }), [], '模板没取到数组：没有 items 也没有 src')
+  assert.deepEqual(vettedSlides(null), [])
 
   assert.equal(ALBUM_INTERVAL_SEC, 8)
   assert.equal(ALBUM_INTERVAL_MIN_SEC, 3)
@@ -187,7 +195,8 @@ test('albumSlides / albumIntervalMs / slideIndex：相册的图片、间隔与�
 })
 
 test('相册渲染：多张时带上一张 / 下一张与「第 N 张，共 M 张」；待授权时给授权引导；坏地址不出图', () => {
-  const widget = (item, ctx = { history: {} }) => renderToStaticMarkup(createElement(ui.resolveWidget('image'), { item, ctx }))
+  // 图片要显示哪些地址是展开模板时按规格原文定的，所以从规格走一遍展开再交给组件
+  const widget = (item, ctx = { history: {} }) => renderToStaticMarkup(createElement(ui.resolveWidget('image'), { item: ui.renderChildren({ view: { type: 'stack', children: [item] } }, {})[0], ctx }))
   const items = [{ url: `${BASE}/cards/c/files/main/1.jpg`, name: '湖 <1>' }, { url: `${BASE}/cards/c/files/main/2.jpg`, name: '山' }, { url: 'http://example.com/x.jpg', name: '丢掉' }]
   const album = widget({ type: 'image', items, caption: '周末出游', fit: 'contain', interval: 5 })
   assert.equal(count(album, '<img'), 1, '一次只渲染当前这一张')

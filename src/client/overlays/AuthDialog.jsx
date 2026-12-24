@@ -1,5 +1,5 @@
 /*
- * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / Webhook 地址 / 邮件收件人 / 自定义内容及其完整内容，可逐项勾选；只有一个提交按钮，提交的就是勾选的那几项
+ * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / Webhook 地址 / 邮件收件人 / 自定义内容 / 密钥使用及其完整内容，可逐项勾选；只有一个提交按钮，提交的就是勾选的那几项
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/AuthDialog.jsx
@@ -93,6 +93,8 @@ export function AuthDialog ({ store, actions, id, onClose, initial = {} }) {
                 </dl>
               )}
               {view.risk && <div className='mc-note' role='note'><Icon name='warn' /><span>{t(view.risk)}</span></div>}
+              {/* 密钥要发到不加密的地址：路上的任何人都看得到，单独用红色说一遍 */}
+              {view.insecure && <div className='mc-note err' role='note'><Icon name='warn' /><span>{t('authSecretInsecure')}</span></div>}
             </div>
           ))}
           <FieldError text={error} />

@@ -28,6 +28,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, c
 const ENTRY = `
 export { Board, BoardView, describeError } from './src/client/board/Board.jsx'
 export { Card } from './src/client/board/Card.jsx'
+export { renderChildren } from './src/client/board/model.js'
 export { ErrorBoundary, errorMessage } from './src/client/ErrorBoundary.jsx'
 export { Icon, ICON_NAMES, hasIcon } from './src/client/icons.jsx'
 export { createBoardStore } from './src/client/store.js'
@@ -554,7 +555,8 @@ test('组件：照设计稿样张的结构输出', () => {
   assert.ok(renderWidget({ type: 'clock', mode: 'clock', caption: '东京' }).includes('<div class="mc-center">东京</div>'))
   assert.match(renderWidget({ type: 'clock', mode: 'countdown', target: Date.now() + 90061000 }), /^<div class="mc-big" role="timer">1<small>天<\/small>\u00a01<small>小时<\/small><\/div>$/)
 
-  const figure = renderWidget({ type: 'image', src: 'https://example.com/a.jpg', alt: '风景', caption: '周末出游', index: 3, total: 12 })
+  // 图片要显示哪些地址是展开模板时按规格原文定的，所以从规格走一遍展开再交给组件
+  const figure = renderWidget(ui.renderChildren({ view: { type: 'stack', children: [{ type: 'image', src: 'https://example.com/a.jpg', alt: '风景', caption: '周末出游', index: 3, total: 12 }] } }, {})[0])
   // 服务端渲染会在最前面加一条图片预加载的 <link>，这里只比组件自己的输出
   assert.ok(figure.endsWith('<figure class="mc-fig"><img class="mc-fade" src="https://example.com/a.jpg" alt="风景" referrerPolicy="no-referrer" decoding="async" loading="lazy" draggable="false"/></figure><div class="mc-cf"><span class="mc-ell">周末出游 · 第 3 张，共 12 张</span></div>'))
 

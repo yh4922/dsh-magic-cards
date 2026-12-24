@@ -7,15 +7,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
-import { albumIntervalMs, albumSlides, carouselDots, slideIndex, toNumber, toText } from './calc.js'
+import { albumIntervalMs, carouselDots, slideIndex, toNumber, toText } from './calc.js'
+import { vettedSlides } from './imageModel.js'
 
 /**
  * 相册的轮播状态：多于一张时按间隔自动换下一张；页面不可见时停表（卡片离开视口时整个组件都卸载了，不用另管）
- * @param {Record<string, any>} item 展开模板后的图片组件属性
+ * @param {Record<string, any>} item 展开模板后的图片组件属性。要显示哪些图片在展开模板时就按规格原文定好了（item.slides），这里不再看 src / items
  * @returns {{ slides: Array<{ src: string, name: string }>, index: number, go: (step: number) => void }}
  */
 function useAlbum (item) {
-  const slides = albumSlides(item)
+  const slides = vettedSlides(item)
   const count = slides.length
   const [at, setAt] = useState(0)
   const ms = albumIntervalMs(item.interval)
@@ -38,10 +39,10 @@ function useAlbum (item) {
 
 /**
  * 当前这张图，底下垫着上一张：新图加载完才淡入，中间不会露出空白。加载失败显示占位，而不是破图标记
- * @param {{ slide?: { src: string, name: string }, className?: string, fit?: unknown, alt?: string, empty: string }} props
- * empty 是没有可显示的图片时的说明文字
+ * @param {{ slide?: { src: string, name: string }, className?: string, fit?: unknown, alt?: string, empty: string, tip?: string }} props
+ * empty 是没有可显示的图片时的说明文字，tip 是这时悬停在占位上的补充说明（为什么没有图）
  */
-function Slides ({ slide, className, fit, alt, empty }) {
+function Slides ({ slide, className, fit, alt, empty, tip }) {
   const src = slide?.src ?? null
   /** 换图时记下上一张，垫在下面 */
   const trail = useRef({ now: src, under: null })
@@ -51,7 +52,7 @@ function Slides ({ slide, className, fit, alt, empty }) {
   const style = fit === 'contain' ? { objectFit: 'contain' } : undefined
   const under = trail.current.under
   const cls = name => (className ? `${className} ${name}` : name)
-  if (!src || failed === src) return <span className={cls('mc-ph')}>{src ? t('imageFailed') : empty}</span>
+  if (!src || failed === src) return <span className={cls('mc-ph')} title={src ? undefined : tip}>{src ? t('imageFailed') : empty}</span>
   return (
     <>
       {under && under !== failed && <img key={under} className={className} style={style} src={under} alt='' referrerPolicy='no-referrer' decoding='async' draggable={false} />}
@@ -117,6 +118,15 @@ function emptyText (item, ctx) {
   return toText(item.alt) || t('imageBlocked')
 }
 
+/**
+ * 没有图片可显示时悬停在占位上的说明：地址里拼入了卡片数据而被拦下的，要说清楚不是地址写错了
+ * @param {Record<string, any>} item
+ * @returns {string | undefined}
+ */
+function emptyTip (item) {
+  return item.blocked > 0 ? t('imageMixedBlocked') : undefined
+}
+
 /** 「查看并授权」按钮：点击由网格统一处理（data-act） */
 const authButton = () => <button className='mc-btn sm' type='button' data-act='auth'>{t('menuAuthPlain')}</button>
 
@@ -134,7 +144,7 @@ export function Cover ({ item, ctx, children }) {
   const needAuth = slides.length === 0 && ctx?.pending === true
   return (
     <>
-      <Slides slide={slides[index]} className='mc-photo' fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} />
+      <Slides slide={slides[index]} className='mc-photo' fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} tip={emptyTip(item)} />
       {children}
       {(caption || sub || dots.count > 0 || needAuth) && (
         <div className='mc-cap'>
@@ -165,7 +175,7 @@ export function Image ({ item, ctx }) {
   return (
     <>
       <figure className='mc-fig'>
-        <Slides slide={slides[index]} fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} />
+        <Slides slide={slides[index]} fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} tip={emptyTip(item)} />
         {slides.length > 1 && <Nav go={go} />}
       </figure>
       {(text || needAuth) && <div className='mc-cf'><span className='mc-ell'>{text}</span>{needAuth && <><span className='mc-sp' />{authButton()}</>}</div>}

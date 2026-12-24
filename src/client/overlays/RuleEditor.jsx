@@ -12,8 +12,8 @@ import { AUTH_ACTION_TYPES } from './authModel.js'
 import { FieldError, Segmented, Select, Switch } from './controls.jsx'
 import { describeRule } from './detailModel.js'
 import {
-  ACTION_TYPES, COMPARE_OPS, CONDITION_KINDS, emptyActionForm, emptyConditionForm, formToRule, GROUP_ITEM_KINDS, LINK_TARGETS,
-  moveItem, newRuleForm, NOTIFY_LEVELS, switchConditionKind, WEBHOOK_METHODS
+  ACTION_TYPES, CLICK_ONLY_ACTION_TYPES, COMPARE_OPS, CONDITION_KINDS, emptyActionForm, emptyConditionForm, formToRule, GROUP_ITEM_KINDS, LINK_TARGETS,
+  moveItem, newRuleForm, NOTIFY_LEVELS, RULE_ACTION_TYPES, switchConditionKind, WEBHOOK_METHODS
 } from './ruleModel.js'
 
 /** 字段输入框共用的候选列表 id（同一时间只开着一个设置抽屉） */
@@ -45,12 +45,14 @@ function actionName (type) {
 
 /**
  * 一个动作的表单：类型下拉 + 该类型的字段
- * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean }} props
+ * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean, rule?: boolean }} props
  * errors 的键是「prefix.字段名」；label 是类型下拉的名称；granted 为真表示这个动作（已保存的内容）已经授权过，不必再提示「保存后需要授权」。
+ * rule 为真表示这是告警规则里的动作：规则由宿主在后台触发，页面端动作（打开详情、打开链接）不会执行，所以类型下拉里不提供；
+ * 已有规格里带着的照原样只读显示并说明原因，用户可以换成别的类型或删掉它。
  * 字段下方的提示按宿主实际的规则分开写：命令与工作目录、邮件收件人、Webhook 的主机是用户授权的对象，不能由数据源的数据决定；
  * 笼统地说「可以引用数据」会让人照着写、保存后却执行不了
  */
-export function ActionFields ({ form, onChange, errors, prefix, label, granted = false }) {
+export function ActionFields ({ form, onChange, errors, prefix, label, granted = false, rule = false }) {
   const set = patch => onChange({ ...form, ...patch })
   const err = name => errors[`${prefix}.${name}`]
   const invalid = name => (err(name) ? true : undefined)
@@ -72,9 +74,12 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
       <FieldError text={err(name)} />
     </label>
   )
-  const types = ACTION_TYPES.includes(form.type) ? ACTION_TYPES : [...ACTION_TYPES, form.type]
+  const offered = rule ? RULE_ACTION_TYPES : ACTION_TYPES
+  // 不在可选项里的类型（页面不认识的，或规则里留着的页面端动作）照样列出来：不能因为打开了表单就悄悄换成别的
+  const types = offered.includes(form.type) ? offered : [...offered, form.type]
+  const clickOnly = rule && CLICK_ONLY_ACTION_TYPES.includes(form.type)
   // 表单最下面那句「可以引用卡片的数据」：有字段另有限制的类型说「其余字段」，全部字段都有限制的命令动作不说这句
-  const tail = { link: 'templateHint', session: 'templateHint', notify: 'templateHint', webhook: 'templateHintRest', email: 'templateHintRest' }[form.type]
+  const tail = clickOnly ? undefined : { link: 'templateHint', session: 'templateHint', notify: 'templateHint', webhook: 'templateHintRest', email: 'templateHintRest' }[form.type]
   return (
     <>
       <div className='mc-f'>
@@ -82,8 +87,15 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
         <Select label={label} value={form.type} options={types.map(type => ({ value: type, label: actionName(type) }))} onChange={type => set({ type })} />
         <FieldError text={err('type')} />
       </div>
+      {clickOnly && (
+        <>
+          <p className='mc-err mc-s12 mc-p0' role='note'>{t('actionClickOnly')}</p>
+          {/* 内容只读：这个动作在规则里不会执行，改它没有意义 */}
+          {form.type === 'link' && <dl className='mc-kv'><dt>{t('fieldLinkUrl')}</dt><dd className='mc-mono'>{form.url}</dd></dl>}
+        </>
+      )}
       {!granted && AUTH_ACTION_TYPES.includes(form.type) && <p className='mc-sub mc-s12 mc-p0 mc-row'><Icon name='lock' size={12} />{t('authAfterSave')}</p>}
-      {form.type === 'link' && (
+      {form.type === 'link' && !clickOnly && (
         <>
           {input('url', 'fieldLinkUrl', { mono: true, inputMode: 'url', placeholder: 'https://' })}
           <div className='mc-row'>
@@ -137,8 +149,8 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
             </div>
           </div>
           <FieldError text={err('timeoutSec')} />
-          {/* 变量名以宿主 command 动作的实现为准（src/host/actions/command.js） */}
-          <p className='mc-sub mc-s12 mc-p0'>{t('hintCommandEnv')}</p>
+          {/* 卡片数据怎么交给命令以宿主 command 动作的实现为准（src/host/actions/command.js）：走标准输入，不进命令行也不进环境变量 */}
+          <p className='mc-sub mc-s12 mc-p0'>{t('hintCommandStdin')}</p>
         </>
       )}
       {tail && <p className='mc-sub mc-s12 mc-p0'>{t(tail)}</p>}
@@ -299,6 +311,8 @@ export function RuleEditor ({ card, rules, baseRules, onChange, errors, fields, 
               <div className='mc-row'>
                 {rule.actions.map((action, i) => [
                   <span key={`a${i}`} className='mc-pill'>{actionName(action.type)}</span>,
+                  // 规格里原来就带着的页面端动作：收起时也标出来，不用展开才知道它不会执行
+                  CLICK_ONLY_ACTION_TYPES.includes(action.type) ? <span key={`c${i}`} className='mc-tag err'>{t('actionClickOnlyTag')}</span> : null,
                   saved ? <AuthMark key={`m${i}`} auth={auth.get(where(i))} name={actionName(action.type)} onAuth={onAuth} onRevoke={onRevoke} /> : null
                 ])}
                 <span className='mc-sp' />
@@ -332,7 +346,7 @@ export function RuleEditor ({ card, rules, baseRules, onChange, errors, fields, 
                     <button className='mc-ibtn sm' type='button' aria-label={t('removeAction')} title={t('removeAction')} onClick={() => setActions(rule.actions.filter((_, n) => n !== i))}><Icon name='x' size={14} /></button>
                   </div>
                   {result && !result.busy && saved && <p className={result.ok ? 'mc-sub mc-s12 mc-p0' : 'mc-err mc-s12 mc-p0'} role='status'>{t(result.ok ? 'testOk' : (result.pending ? 'testPending' : 'testFailed'), { message: result.message })}</p>}
-                  <ActionFields form={action} onChange={next => setActions(rule.actions.map((old, n) => (n === i ? next : old)))} errors={errors} prefix={`${prefix}.actions.${i}`} label={t('actionType')} granted={saved && auth.get(where(i))?.state === 'granted'} />
+                  <ActionFields form={action} onChange={next => setActions(rule.actions.map((old, n) => (n === i ? next : old)))} errors={errors} prefix={`${prefix}.actions.${i}`} label={t('actionType')} granted={saved && auth.get(where(i))?.state === 'granted'} rule />
                 </div>
               )
             })}

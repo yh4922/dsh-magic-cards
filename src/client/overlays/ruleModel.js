@@ -4,13 +4,18 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/ruleModel.js
  */
-import { ACTION_TYPES } from '../../shared/spec.js'
+import { ACTION_TYPES, RULE_ACTION_TYPES } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
 import { t } from '../i18n.js'
 import { NOTIFY_LEVELS } from '../notify.js'
 
-export { ACTION_TYPES, NOTIFY_LEVELS }
+export { ACTION_TYPES, NOTIFY_LEVELS, RULE_ACTION_TYPES }
 
+/**
+ * 只能用于点击的动作（打开详情、打开链接）：它们在页面上执行，要有人在页面前才有意义。
+ * 规则是宿主在后台触发的，这两种动作不会执行，所以规则里不提供；宿主的校验也会拒绝带着它们的规则
+ */
+export const CLICK_ONLY_ACTION_TYPES = Object.freeze(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)))
 export const LINK_TARGETS = Object.freeze(['browser', 'sidebar'])
 export const WEBHOOK_METHODS = Object.freeze(['POST', 'GET', 'PUT', 'PATCH', 'DELETE'])
 /** 比较条件的运算：missing 是规格里 exists 且 value 为 false 的写法，表单里拆成单独一项 */
@@ -492,6 +497,11 @@ export function ruleFormErrors (form) {
   const errors = { ...conditionFormErrors(form.when) }
   if (form.actions.length === 0) errors.actions = t('errActionsEmpty')
   form.actions.forEach((action, index) => {
+    // 规则里不能用页面端动作：报在类型上，其余字段不必再查
+    if (CLICK_ONLY_ACTION_TYPES.includes(action.type)) {
+      errors[`actions.${index}.type`] = t('errActionClickOnly')
+      return
+    }
     const problems = actionFormErrors(action)
     for (const key of Object.keys(problems)) errors[`actions.${index}.${key}`] = problems[key]
   })

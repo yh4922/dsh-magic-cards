@@ -259,7 +259,7 @@ test('授权模型与对话框：自定义内容是单独一类，完整源码�
   assert.deepEqual(parseWhere('view'), { scope: 'view' })
   assert.equal(describeWhere('view', htmlCard()), '卡片的显示内容')
   const view = authView({ kind: 'html', where: 'view', value: NASTY, fingerprint: 'fp_html' }, htmlCard())
-  assert.deepEqual(view, { key: 'fp_html', kind: 'html', kindText: '自定义内容', where: 'view', whereText: '卡片的显示内容', value: NASTY, fingerprint: 'fp_html', danger: false, risk: 'authHtmlRisk', details: [] })
+  assert.deepEqual(view, { key: 'fp_html', kind: 'html', kindText: '自定义内容', where: 'view', whereText: '卡片的显示内容', value: NASTY, fingerprint: 'fp_html', danger: false, risk: 'authHtmlRisk', insecure: false, details: [] })
   assert.equal(authView({ kind: 'command', where: 'onClick', value: 'x', fingerprint: 'a' }, htmlCard()).risk, 'authCommandRisk')
   assert.equal(authView({ kind: 'file', where: 'sources.main', value: 'x', fingerprint: 'a' }, htmlCard()).risk, null)
   assert.equal(authViews(htmlCard(), runtimeOf({ pendingAuth: granted() })).length, 1)

@@ -1,14 +1,16 @@
 /*
- * @Description: 授权的数据整理（纯函数）：待授权 / 已授权项的可读说明、对话框里的勾选与提交体、按位置查授权状态
+ * @Description: 授权的数据整理（纯函数）：待授权 / 已授权项（含密钥的使用位置）的可读说明、对话框里的勾选与提交体、按位置查授权状态
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/authModel.js
  */
+import { SECRET_KIND } from '../../shared/spec.js'
 import { t } from '../i18n.js'
 import { toText } from '../widgets/calc.js'
 import { describeSchedule, durationText } from './detailModel.js'
 
-export const AUTH_KINDS = Object.freeze(['command', 'file', 'webhook', 'email', 'html'])
+/** 授权的种类。secret 是「把已填的密钥用到某个目标」：密钥填好之后规格改了、多出新的目标时，要用户再确认一次才会带着密钥发出去 */
+export const AUTH_KINDS = Object.freeze(['command', 'file', 'webhook', 'email', 'html', SECRET_KIND])
 /** 自定义 HTML 视图在授权项里的位置 */
 export const HTML_WHERE = 'view'
 /** 需要人工授权才会执行的动作类型 */
@@ -20,13 +22,19 @@ const text = value => (typeof value === 'string' ? value : '')
 /**
  * 把宿主给的一项授权内容整理成固定形状
  * @param {unknown} raw
- * @returns {{ kind: string, where: string, value: string, fingerprint: string } | null} 没有位置时返回 null
+ * @returns {{ kind: string, where: string, value: string, fingerprint: string, key?: string, target?: string } | null} 没有位置时返回 null。
+ * key、target 只有密钥使用这一类才有：哪个密钥参数、用到哪个目标（源字符串，或表示本机命令的 'local-command'）
  */
 export function normalizeAuthItem (raw) {
   if (!isObject(raw)) return null
   const where = text(raw.where)
   if (where === '') return null
-  return { kind: AUTH_KINDS.includes(raw.kind) ? raw.kind : 'command', where, value: toText(raw.value), fingerprint: text(raw.fingerprint) }
+  const item = { kind: AUTH_KINDS.includes(raw.kind) ? raw.kind : 'command', where, value: toText(raw.value), fingerprint: text(raw.fingerprint) }
+  if (item.kind === SECRET_KIND) {
+    item.key = text(raw.key)
+    item.target = text(raw.target)
+  }
+  return item
 }
 
 /**
@@ -49,15 +57,23 @@ export function grantedItems (runtime) {
 }
 
 /**
- * 按位置查授权状态，设置与详情抽屉用它在数据源、动作旁边标「待授权」或给出「撤销授权」
+ * 按位置查授权状态，设置与详情抽屉用它在数据源、动作旁边标「待授权」或给出「撤销授权」。
+ * 同一个位置上可能有不止一项：这个位置自己的授权（命令、Webhook 地址……），外加若干项密钥使用。
+ * 只要其中有一项待授权，这个位置就是待授权；标记指向的那一项优先取位置自己的授权，没有才取密钥使用
  * @param {any} runtime
  * @returns {Map<string, { state: 'pending' | 'granted', item: { kind: string, where: string, value: string, fingerprint: string } }>}
  */
 export function authByWhere (runtime) {
   const map = new Map()
-  for (const item of grantedItems(runtime)) map.set(item.where, { state: 'granted', item })
-  // 待授权的后写：同一位置两边都有时（内容刚改过）以待授权为准
-  for (const item of pendingItems(runtime)) map.set(item.where, { state: 'pending', item })
+  /** 位置自己的授权排在密钥使用前面，其余保持宿主给的顺序 */
+  const ordered = items => [...items.filter(item => item.kind !== SECRET_KIND), ...items.filter(item => item.kind === SECRET_KIND)]
+  const put = (state, item) => {
+    // 同一种状态里先到的留下（已经排过序）
+    if (map.get(item.where)?.state !== state) map.set(item.where, { state, item })
+  }
+  for (const item of ordered(grantedItems(runtime))) put('granted', item)
+  // 待授权的后写：同一位置两边都有时（内容刚改过，或另有密钥使用等着确认）以待授权为准
+  for (const item of ordered(pendingItems(runtime))) put('pending', item)
   return map
 }
 
@@ -150,8 +166,9 @@ export function specAt (where, card) {
  * 授权对话框里的一项：类型、位置说明、完整内容，以及从规格里补充的几行说明
  * @param {{ kind: string, where: string, value: string, fingerprint: string }} item
  * @param {any} card
- * @returns {{ key: string, kind: string, kindText: string, where: string, whereText: string, value: string, fingerprint: string, danger: boolean, risk: string | null, details: Array<{ label: string, text: string, mono?: boolean }> }}
- * danger 为真的（本机命令）类型标签用红色；risk 是要醒目写出来的风险说明的文案键（本机命令、自定义内容才有）
+ * @returns {{ key: string, kind: string, kindText: string, where: string, whereText: string, value: string, fingerprint: string, danger: boolean, risk: string | null, insecure: boolean, details: Array<{ label: string, text: string, mono?: boolean }> }}
+ * danger 为真的（本机命令）类型标签用红色；risk 是要醒目写出来的说明的文案键（本机命令、自定义内容、密钥使用才有）；
+ * insecure 表示密钥要用到的目标是 http（不加密），对话框里另给一条醒目的提示
  */
 export function authView (item, card) {
   const { source, action } = specAt(item.where, card)
@@ -173,7 +190,8 @@ export function authView (item, card) {
     value: item.value,
     fingerprint: item.fingerprint,
     danger: item.kind === 'command',
-    risk: item.kind === 'command' ? 'authCommandRisk' : (item.kind === 'html' ? 'authHtmlRisk' : null),
+    risk: { command: 'authCommandRisk', html: 'authHtmlRisk', [SECRET_KIND]: 'authSecretRisk' }[item.kind] ?? null,
+    insecure: item.kind === SECRET_KIND && /^http:/i.test(text(item.target)),
     details
   }
 }
