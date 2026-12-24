@@ -34,6 +34,38 @@ const card = (id, over = {}) => normalizeCard({ id, title: `卡片 ${id}`, ...ov
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const siblings = file => fs.readdirSync(path.dirname(file)).sort()
 
+test('store：flushSync 在返回前落盘，新实例立刻能读到（热加载场景）', () => {
+  const file = tmpFile()
+  const store = createCardStore({ file, devlog: fakeLog() })
+  store.load()
+  store.insert(card('c_a'))
+  // 不等合并窗口，也不 await：卸载路径是同步的
+  assert.equal(store.flushSync(), true)
+  assert.deepEqual(readJson(file).cards.map(item => item.id), ['c_a'])
+  assert.deepEqual(siblings(file), ['cards.json'])
+
+  const next = createCardStore({ file, devlog: fakeLog() })
+  assert.deepEqual(next.load(), { count: 1, corrupt: null })
+  assert.equal(store.flushSync(), true, '没有改动时直接返回')
+  assert.equal(store.stats().pending, false)
+})
+
+test('store：flushSync 之后，先前已开始的异步写入不会把较旧的快照盖回去', async () => {
+  const file = tmpFile()
+  const store = createCardStore({ file, devlog: fakeLog() })
+  store.load()
+  store.insert(card('c_a'))
+  // 启动一次异步落盘（快照里只有 c_a），不等它完成
+  const inFlight = store.flush()
+  store.insert(card('c_b'))
+  assert.equal(store.flushSync(), true)
+  assert.deepEqual(readJson(file).cards.map(item => item.id), ['c_a', 'c_b'])
+  await inFlight
+  await store.flush()
+  assert.deepEqual(readJson(file).cards.map(item => item.id), ['c_a', 'c_b'], '较旧的异步快照没有盖回去')
+  assert.deepEqual(siblings(file), ['cards.json'], '被放弃的临时文件已清理')
+})
+
 test('store：文件不存在视为空，写入后落盘为 { version: 1, cards }，不留临时文件', async () => {
   const file = tmpFile()
   const store = createCardStore({ file, devlog: fakeLog() })

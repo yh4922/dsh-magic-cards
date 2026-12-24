@@ -90,6 +90,9 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
   let writes = 0
   let failures = 0
   let lastError = null
+  // 是否有异步写入正在进行，以及同步落盘发生过几次：两者配合，防止较旧的异步快照盖掉同步写入的内容
+  let writing = false
+  let syncEpoch = 0
 
   /**
    * 把读不了的原文件挪到一边保留，供用户手工恢复
@@ -177,6 +180,8 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
     if (!dirty) return
     // 先清标记再取快照：写盘期间发生的新修改会重新置脏，由下一轮写入
     dirty = false
+    writing = true
+    const epoch = syncEpoch
     const text = JSON.stringify({ version: STORE_VERSION, cards }, null, 2)
     const tmp = `${file}.tmp-${process.pid}-${++seq}`
     try {
@@ -189,6 +194,11 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
       } finally {
         await handle.close()
       }
+      // 写盘期间发生过同步落盘：磁盘上已是更新的内容，这份较旧的快照不能再盖上去
+      if (epoch !== syncEpoch) {
+        try { await fsp.rm(tmp, { force: true }) } catch {}
+        return
+      }
       await renameWithRetry(tmp, file)
       writes++
       failures = 0
@@ -200,6 +210,8 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
       log('store.write.failed', { file, failures, message: lastError })
       try { await fsp.rm(tmp, { force: true }) } catch {}
       if (failures <= RETRY_MAX && !timer) arm(RETRY_DELAY_MS, true)
+    } finally {
+      writing = false
     }
   }
 
@@ -336,6 +348,45 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
   }
 
   /**
+   * 同步落盘，供插件卸载时调用。
+   * 宿主端会热加载：卸载后新实例马上重新读文件，异步落盘来不及时新实例会读到旧内容，
+   * 随后的写入再把刚才的改动覆盖掉。所以卸载路径必须在返回前把内存内容写到磁盘。
+   * 已知的极小窗口：异步写入恰好已发出 rename 时，它可能晚于这里落地并盖回较旧的快照。
+   * @returns {boolean} 内存内容是否已全部写到磁盘；失败不抛错，原因见 dev.log
+   */
+  function flushSync () {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    // 正在进行的异步写入拿的是较旧的快照且已清掉 dirty，所以这种情况也要重写
+    if (!dirty && !writing) return true
+    const tmp = `${file}.tmp-${process.pid}-${++seq}`
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const fd = fs.openSync(tmp, 'w')
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ version: STORE_VERSION, cards }, null, 2), 'utf8')
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+      fs.renameSync(tmp, file)
+      syncEpoch++
+      dirty = false
+      writes++
+      lastError = null
+      return true
+    } catch (err) {
+      dirty = true
+      lastError = err?.message || String(err)
+      log('store.write.failed', { file, sync: true, message: lastError })
+      try { fs.rmSync(tmp, { force: true }) } catch {}
+      return false
+    }
+  }
+
+  /**
    * 写入统计，供测试与诊断
    * @returns {{ writes: number, pending: boolean, lastError: string | null }}
    */
@@ -355,6 +406,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
     remove,
     updateLayouts,
     flush,
+    flushSync,
     stats
   }
 }

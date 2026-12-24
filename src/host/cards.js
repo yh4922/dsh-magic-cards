@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片业务层：增删改查、复制、批量布局、导入导出。HTTP 接口与 AI 工具共用这一套操作
+ * @Description: 卡片业务层：增删改查、复制、批量布局、导入导出、手动刷新与变更通知。HTTP 接口与 AI 工具共用这一套操作
  * @Author: Yohann
  * @Date: 2026-12-24 15:45:00
  * @FilePath: /src/host/cards.js
@@ -59,13 +59,46 @@ function validationError (errors) {
 
 /**
  * 创建卡片业务服务
- * @param {{ store: ReturnType<typeof import('./store.js').createCardStore>, devlog?: { write: Function }, now?: () => number }} options
- *   now 仅供测试注入时间
+ * @param {{ store: ReturnType<typeof import('./store.js').createCardStore>, devlog?: { write: Function }, now?: () => number, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler> }} options
+ *   now 仅供测试注入时间；scheduler 给了之后运行态由它提供，并自动把现有卡片与后续变更同步给它
  */
-export function createCardService ({ store, devlog, now = Date.now } = {}) {
+export function createCardService ({ store, devlog, now = Date.now, scheduler } = {}) {
   if (!store) throw new Error('createCardService 需要 store')
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   const stamp = () => new Date(now()).toISOString()
+
+  /** @type {Set<(event: { reason: string, ids: string[], cards: object[] }) => void>} */
+  const listeners = new Set()
+
+  /**
+   * 订阅卡片变更。reason 为 create / update / remove / duplicate / import / layout；
+   * cards 是变更后的卡片（remove 与 layout 时为空数组）。监听方在变更落到内存后、接口返回前被同步调用。
+   * @param {(event: { reason: string, ids: string[], cards: object[] }) => void} listener
+   * @returns {() => void} 取消订阅
+   */
+  function subscribe (listener) {
+    if (typeof listener !== 'function') return () => {}
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+
+  /**
+   * 通知订阅方。必须在计算返回值里的运行态之前调用：调度器要先登记任务，运行态才取得到
+   * @param {string} reason
+   * @param {{ ids?: string[], cards?: any[] }} payload
+   */
+  function notify (reason, { ids, cards = [] }) {
+    const event = { reason, ids: ids ?? cards.map(card => card.id), cards }
+    for (const listener of listeners) {
+      try { listener(event) } catch (err) { log('cards.listener.failed', { reason, message: err?.message || String(err) }) }
+    }
+  }
+
+  if (scheduler) {
+    // 调度器排在第一个订阅：后面的订阅方（如实时通道）收到通知时任务表已经是新的
+    scheduler.sync(store.list())
+    subscribe(scheduler.handleChange)
+  }
 
   /**
    * 占着网格的布局：隐藏的卡片已移出主视图，不占位，否则看板上会留下看不见的「空洞」挡住别的卡片
@@ -87,12 +120,17 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
   }
 
   /**
-   * 计算一张卡片的运行时信息。本里程碑只有 static 数据源有数据；
-   * 授权模块接入前，所有敏感内容都算待授权。
+   * 一张卡片的运行时信息，由调度器提供。
+   * 没接调度器时（降级或单元测试）退回最小形态：只有 static 数据源有数据，敏感内容全部算待授权。
    * @param {any} card
-   * @returns {{ data: Record<string, unknown>, status: Record<string, { ok: boolean, at: string }>, history: object, pendingAuth: object[] }}
+   * @returns {{ data: Record<string, unknown>, status: Record<string, object>, history: object, pendingAuth: object[] }}
+   *   history 的键为「数据源 id.字段」
    */
   function runtimeOf (card) {
+    if (scheduler) {
+      const { data, status, history, pendingAuth } = scheduler.getRuntime(card.id)
+      return { data, status, history, pendingAuth }
+    }
     const at = stamp()
     const data = {}
     const status = {}
@@ -174,7 +212,9 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
         card.layout = { ...card.layout, ...placeNew(others, card.layout, GRID_COLS) }
       }
     }
-    return present(store.insert(card))
+    const saved = store.insert(card)
+    notify('create', { cards: [saved] })
+    return present(saved)
   }
 
   /**
@@ -201,7 +241,9 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
         card.layout = { ...card.layout, ...placeNew(others, card.layout, GRID_COLS) }
       }
     }
-    return present(store.replace(card.id, card))
+    const saved = store.replace(card.id, card)
+    notify('update', { cards: [saved] })
+    return present(saved)
   }
 
   /**
@@ -212,6 +254,7 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
   function remove (id) {
     const card = mustGet(id)
     store.remove(card.id)
+    notify('remove', { ids: [card.id] })
     return { id: card.id }
   }
 
@@ -233,7 +276,9 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
       updatedAt: time
     })
     if (!card.hidden) card.layout = { ...card.layout, ...placeNew(occupied(), card.layout, GRID_COLS) }
-    return present(store.insert(card))
+    const saved = store.insert(card)
+    notify('duplicate', { cards: [saved] })
+    return present(saved)
   }
 
   /**
@@ -267,6 +312,7 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
       if (hit) throw cardError(ERR.LAYOUT_CONFLICT, `布局冲突：卡片 ${moved.id} 与 ${hit.id} 重叠`)
     }
     const ids = store.updateLayouts([...next.values()])
+    if (ids.length > 0) notify('layout', { ids })
     return { updated: ids.length, ids }
   }
 
@@ -294,7 +340,7 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
       throw cardError(ERR.BAD_REQUEST, `不支持的导出版本：${String(payload.version)}`)
     }
     const time = stamp()
-    const done = []
+    const saved = []
     const skipped = []
     raw.forEach((item, index) => {
       if (!isPlainObject(item)) {
@@ -308,15 +354,31 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
         return
       }
       if (!card.hidden) card.layout = { ...card.layout, ...placeNew(occupied(), card.layout, GRID_COLS) }
-      done.push(present(store.insert(card)))
+      saved.push(store.insert(card))
     })
+    if (saved.length > 0) notify('import', { cards: saved })
+    const done = saved.map(present)
     log('cards.import', { imported: done.length, skipped: skipped.length })
     return { imported: done.length, cards: done, skipped }
+  }
+
+  /**
+   * 手动刷新一张卡片的数据源，等执行结束后返回最新运行态
+   * @param {string} id
+   * @param {string} [sourceId] 不传则刷新全部数据源
+   * @returns {Promise<{ runtime: object }>}
+   */
+  async function refresh (id, sourceId) {
+    const card = mustGet(id)
+    if (sourceId !== undefined && sourceId !== null && typeof sourceId !== 'string') throw cardError(ERR.BAD_REQUEST, 'sourceId 必须是字符串')
+    if (!scheduler) return { runtime: runtimeOf(card) }
+    return { runtime: await scheduler.refresh(card.id, sourceId ?? undefined) }
   }
 
   return {
     softLimit: CARD_SOFT_LIMIT,
     count: () => store.count(),
+    subscribe,
     list,
     get,
     create,
@@ -325,6 +387,7 @@ export function createCardService ({ store, devlog, now = Date.now } = {}) {
     duplicate,
     updateLayouts,
     exportCards,
-    importCards
+    importCards,
+    refresh
   }
 }

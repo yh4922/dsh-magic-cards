@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出，响应体统一 { code, msg, data }
+ * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、数据源清单与试跑、调度统计，响应体统一 { code, msg, data }
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/routes.js
@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isPlainObject } from '../shared/util.js'
 import { API_BASE, PKG_NAME } from './meta.js'
 
 export const MAX_HELLO_BYTES = 16384
@@ -14,10 +15,11 @@ export const MAX_HELLO_BYTES = 16384
 export const MAX_BODY_BYTES = 512 * 1024
 
 // 业务码对应的 HTTP 状态码；不在表里的一律按 500 处理
-const STATUS_BY_CODE = { 1001: 400, 1002: 409, 1400: 400, 1404: 404, 1409: 409 }
+const STATUS_BY_CODE = { 1001: 400, 1002: 409, 1400: 400, 1404: 404, 1409: 409, 1503: 503 }
 const CODE_BAD_REQUEST = 1400
 const CODE_NOT_FOUND = 1404
 const CODE_INTERNAL = 1500
+const CODE_UNAVAILABLE = 1503
 
 /**
  * 写出统一结构的 JSON 响应
@@ -123,7 +125,7 @@ function peerInfo (peer) {
 
 /**
  * 创建各接口的处理函数（与注册分离，便于单元测试）
- * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null, cards?: ReturnType<typeof import('./cards.js').createCardService> }} rt
+ * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null, cards?: ReturnType<typeof import('./cards.js').createCardService>, scheduler?: { stats: Function } }} rt
  */
 export function createHandlers (rt) {
   /** GET /health：返回插件与运行环境的基本信息 */
@@ -136,7 +138,9 @@ export function createHandlers (rt) {
       dataDirError: rt.dataDirError || null,
       node: process.version,
       deps: { cheerio: await probeCheerio() },
-      cards: rt.cards ? rt.cards.count() : 0
+      cards: rt.cards ? rt.cards.count() : 0,
+      // 没装配调度器（降级）时为 null，页面据此判断数据是否会自动刷新
+      scheduler: rt.scheduler ? rt.scheduler.stats() : null
     })
   }
 
@@ -209,7 +213,7 @@ function readApiBody (req) {
 /**
  * 创建卡片接口的分发函数：一条前缀路由进来，按「方法 + 路径」分给业务层。
  * 业务层抛出的带 code 的错误在这里统一转成 { code, msg, data } 与对应的 HTTP 状态码。
- * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function } }} rt
+ * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function }, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>, registry?: ReturnType<typeof import('./registry.js').createRegistry> }} rt
  * @returns {(req: any, res: any, peer?: any) => Promise<void>}
  */
 export function createApiDispatcher (rt) {
@@ -217,6 +221,29 @@ export function createApiDispatcher (rt) {
 
   /** 路径对得上但方法不对 */
   const badMethod = allowed => apiError(405, CODE_BAD_REQUEST, `仅支持 ${allowed}`)
+
+  /** 取调度器；入口降级、没装配时这些接口如实报不可用，而不是装作成功 */
+  const mustScheduler = () => {
+    if (!rt.scheduler) throw apiError(503, CODE_UNAVAILABLE, '调度器未启用')
+    return rt.scheduler
+  }
+
+  /**
+   * 读取可以省略的 JSON 请求体：没带 content-type 也没带内容时当作空对象
+   * @param {any} req
+   * @returns {Promise<any>}
+   */
+  async function readOptionalBody (req) {
+    const hasType = String(req.headers?.['content-type'] || '') !== ''
+    const length = Number(req.headers?.['content-length'])
+    if (!hasType && !(length > 0)) {
+      req.resume?.()
+      return {}
+    }
+    const body = await readApiBody(req)
+    if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是对象')
+    return body
+  }
 
   /**
    * @param {any} req
@@ -247,6 +274,28 @@ export function createApiDispatcher (rt) {
     if (head === 'cards' && segments.length === 3 && third === 'duplicate') {
       if (method === 'POST') return cards.duplicate(second)
       throw badMethod('POST')
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'refresh') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readOptionalBody(req)
+      return cards.refresh(second, body.sourceId)
+    }
+    if (head === 'sources' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      if (!rt.registry) throw apiError(503, CODE_UNAVAILABLE, '数据源注册表未启用')
+      return { list: rt.registry.list() }
+    }
+    if (head === 'sources' && segments.length === 2 && second === 'test') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readApiBody(req)
+      if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { type, config } 对象')
+      if (typeof body.type !== 'string' || body.type === '') throw apiError(400, CODE_BAD_REQUEST, 'type 必须是字符串')
+      // 数据源本身的失败（超时、接口报错等）是试跑的正常结果，放在 data.ok 里，不算接口错误
+      return mustScheduler().testRun({ type: body.type, config: body.config, params: body.params })
+    }
+    if (head === 'stats' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      return mustScheduler().stats()
     }
     if (head === 'export' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
