@@ -18,6 +18,8 @@ export const PING_INTERVAL_MS = 30000
 
 const VIEW_IDS_MAX = 500
 const OPEN = 1
+// 升级请求的诊断日志最多记这么多条
+const UPGRADE_LOG_MAX = 5
 // 「上次推送时间」表超过这个大小就清一遍过期项，避免卡片换了一批又一批后只增不减
 const SENT_SWEEP_SIZE = 256
 
@@ -38,10 +40,13 @@ export function createRealtime ({ WebSocketServer, scheduler, cards, devlog, now
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   // 超过上限的帧由 ws 直接以 1009 关闭连接，不会进到 message 回调
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, clientTracking: false })
+  // 握手被 ws 拒绝（方法、版本、密钥不对等）时不会抛错，只有这个事件能看到原因
+  wss.on?.('wsClientError', err => log('realtime.handshake.failed', { message: err?.message || String(err) }))
   /** @type {Map<string, any>} clientId → 连接状态 */
   const conns = new Map()
   const counters = { sent: 0, merged: 0, dropped: 0 }
   let disposed = false
+  let upgradeLogged = 0
 
   /**
    * 发一条消息。连接不在打开状态或发送出错都只是丢弃：页面重连后会重新拉全量
@@ -212,9 +217,25 @@ export function createRealtime ({ WebSocketServer, scheduler, cards, devlog, now
       return
     }
     try {
+      // 只记前几次：真实宿主里升级请求长什么样只能靠日志确认，记多了会刷屏
+      if (upgradeLogged < UPGRADE_LOG_MAX) {
+        upgradeLogged++
+        log('realtime.upgrade', {
+          method: req?.method ?? null,
+          url: String(req?.url ?? '').slice(0, 120),
+          upgrade: req?.headers?.upgrade ?? null,
+          version: req?.headers?.['sec-websocket-version'] ?? null,
+          hasKey: !!req?.headers?.['sec-websocket-key'],
+          host: req?.headers?.host ?? null,
+          origin: req?.headers?.origin ?? null,
+          head: `${head?.constructor?.name ?? typeof head}:${head?.length ?? ''}`,
+          socket: socket?.constructor?.name ?? typeof socket
+        })
+      }
       // 套接字出错时 ws 会自行销毁它；这里兜一层，防止握手前的错误没人接
       socket.on('error', () => {})
-      wss.handleUpgrade(req, socket, head, onConnection)
+      // 宿主给的 head 不保证是 Buffer（同宿主的其他插件也都先转一次），ws 需要 Buffer
+      wss.handleUpgrade(req, socket, Buffer.from(head ?? []), onConnection)
     } catch (err) {
       log('realtime.upgrade.failed', { message: err?.message || String(err) })
       try { socket.destroy() } catch {}
@@ -290,6 +311,7 @@ export function registerRealtime (ctx, options) {
     realtime.dispose()
     throw err
   }
+  try { options?.devlog?.write('realtime.ready', { path: WS_PATH }) } catch {}
   return {
     realtime,
     dispose () {
