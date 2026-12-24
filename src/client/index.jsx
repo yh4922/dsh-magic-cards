@@ -5,13 +5,13 @@
  * @FilePath: /src/client/index.jsx
  */
 import { Board } from './board/Board.jsx'
+import { bindHost, PANEL_ID } from './host.js'
 import { bindLocale, t } from './i18n.js'
 import { WandIcon } from './icons.jsx'
 import { reportClientApply } from './probe.js'
 import css from './styles.css'
 
-/** 侧栏条目 id 与主区页面 key 必须一致：宿主按条目 id 选中同名的主区页面 */
-export const PANEL_ID = 'magic-cards'
+export { PANEL_ID }
 const SIDEBAR_SLOT = 'sidebar.panellist'
 const MAIN_SLOT = 'main'
 
@@ -38,6 +38,9 @@ export function apply (ctx) {
   try {
     disposers.push(ctx.effect(() => bindLocale(ctx.locale), 'magic-cards: locale'))
     disposers.push(ctx.effect(() => mountStyle(), 'magic-cards: styles'))
+    // 会话导航用到的宿主服务（uiWorkspace、layout 等）都是可选的：这里只把上下文交给服务桥，用到时才现取，
+    // 所以不必把它们写进 inject，缺了也只是少一项能力
+    disposers.push(ctx.effect(() => bindHost(ctx), 'magic-cards: host bridge'))
 
     // 先注册主区页面，再注册侧栏入口：避免出现「入口可点但对应页面缺失」的状态
     disposers.push(ctx.slots.inject(MAIN_SLOT, () => ctx.slots.register({

@@ -14,7 +14,7 @@ import { toText } from '../widgets/calc.js'
 import { FieldError, Segmented, Select, Swatches, Switch } from './controls.jsx'
 import { RuleList } from './DetailDrawer.jsx'
 import { ConfirmDialog } from './Dialogs.jsx'
-import { addTag, formToPatch, isDirty, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
+import { addTag, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
 const NO_ERRORS = Object.freeze({ fields: {}, rest: [], message: null })
 const UNITS = ['s', 'm', 'h']
@@ -83,22 +83,23 @@ function ScheduleField ({ source, showName, error, onChange }) {
 
 /**
  * 按参数定义渲染一个表单项
- * @param {{ def: any, value: any, error?: string, onChange: (value: any) => void }} props
+ * @param {{ def: any, value: any, error?: string, secretSet?: boolean, onChange: (value: any) => void }} props
+ * secretSet 只对密钥参数有意义：宿主说这个密钥是否已经设置
  */
-function ParamField ({ def, value, error, onChange }) {
+function ParamField ({ def, value, error, secretSet, onChange }) {
   const label = toText(def.label) || def.key
   const invalid = error ? true : undefined
   if (def.type === 'switch') {
     return <div className='mc-row'><span className='mc-lbl'>{label}</span><span className='mc-sp' /><Switch label={label} checked={value === true} onChange={onChange} /></div>
   }
   if (def.type === 'secret') {
-    // 密钥的填写与「已设置」状态要等凭据服务接入（动作与告警里程碑）；这里只说明它是密钥、值不在规格里
+    // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」；填写与更换随凭据服务接入（动作与告警里程碑）
     return (
       <div className='mc-f'>
         <span>{label}</span>
         <div className='mc-secret'>
           <input className='mc-in' type='password' value='' readOnly placeholder='••••••••' aria-label={label} />
-          <span className='mc-tag'>{t('secretUnset')}</span>
+          <span className={secretSet ? 'mc-tag ok' : 'mc-tag'}>{t(secretSet ? 'secretSet' : 'secretUnset')}</span>
           <button className='mc-btn sm' type='button' disabled title={t('comingSoon', { name: t('secretChange') })}>{t('secretChange')}</button>
         </div>
       </div>
@@ -152,7 +153,8 @@ export function SettingsDrawer ({ store, actions, id }) {
   const [form, setForm] = useState(() => specToForm(entry?.card))
   const [server, setServer] = useState(NO_ERRORS)
   const [saving, setSaving] = useState(false)
-  const [confirming, setConfirming] = useState(false)
+  /** 有未保存的改动时要先确认的去向：'close' 关闭抽屉，'ai' 转去「让 AI 修改」；null 表示没在确认 */
+  const [confirming, setConfirming] = useState(null)
   /** 正在输入的新标签；null 表示没在输入 */
   const [tagDraft, setTagDraft] = useState(null)
   const addTagRef = useRef(null)
@@ -193,10 +195,17 @@ export function SettingsDrawer ({ store, actions, id }) {
 
   const requestClose = () => {
     if (saving) return
-    if (dirty) setConfirming(true)
+    if (dirty) setConfirming('close')
     else store.closeOverlay()
   }
   closeRef.current = requestClose
+
+  /** 「让 AI 修改」会换掉这个抽屉：有没保存的改动时同样先问一句 */
+  const requestAi = () => {
+    if (saving) return
+    if (dirty) setConfirming('ai')
+    else actions.requestAiModify(id)
+  }
 
   async function save () {
     if (saving || blocked || !dirty) return
@@ -354,7 +363,7 @@ export function SettingsDrawer ({ store, actions, id }) {
             <div className='mc-sec'>
               <h3>{t('secParams')}{base.createdBy === 'ai' && <span className='mc-tag acc'>{t('paramsByAi')}</span>}</h3>
               {schema.map(def => (
-                <ParamField key={def.key} def={def} value={form.params[def.key]} error={errors[`param:${def.key}`]} onChange={value => setParam(def.key, value)} />
+                <ParamField key={def.key} def={def} value={form.params[def.key]} error={errors[`param:${def.key}`]} secretSet={isSecretSet(entry.runtime, def.key)} onChange={value => setParam(def.key, value)} />
               ))}
             </div>
           )}
@@ -364,7 +373,7 @@ export function SettingsDrawer ({ store, actions, id }) {
           </div>
         </div>
         <div className='mc-wf'>
-          <button className='mc-btn' type='button' onClick={() => actions.unsupported('menuAi')}><Icon name='spark' />{t('menuAi')}</button>
+          <button className='mc-btn' type='button' disabled={saving} onClick={requestAi}><Icon name='spark' />{t('menuAi')}</button>
           <span className='mc-sp' />
           <button className='mc-btn' type='button' disabled={saving} onClick={requestClose}>{t('cancel')}</button>
           <button className='mc-btn pri' type='button' disabled={saving || blocked || !dirty} onClick={save}>{saving ? t('saving') : t('save')}</button>
@@ -377,8 +386,8 @@ export function SettingsDrawer ({ store, actions, id }) {
           confirmLabel={t('discardConfirm')}
           cancelLabel={t('discardCancel')}
           danger
-          onConfirm={() => store.closeOverlay()}
-          onCancel={() => setConfirming(false)}
+          onConfirm={() => (confirming === 'ai' ? actions.requestAiModify(id) : store.closeOverlay())}
+          onCancel={() => setConfirming(null)}
         />
       )}
     </>

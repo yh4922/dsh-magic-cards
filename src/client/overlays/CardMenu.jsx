@@ -32,7 +32,7 @@ export function CardMenu ({ store, actions, id, anchor, bounds }) {
     close()
     switch (key) {
       case 'refresh': actions.refresh(id); break
-      case 'ai': actions.unsupported('menuAi'); break
+      case 'ai': actions.requestAiModify(id); break
       case 'settings': store.openOverlay({ kind: 'settings', id }); break
       case 'duplicate': actions.duplicate(id); break
       case 'project': actions.unsupported('menuProject'); break

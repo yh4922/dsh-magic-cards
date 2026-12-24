@@ -79,8 +79,13 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
 
   const registrations = []
   const disposers = []
+  const hostCalls = []
   const ctx = {
-    get: name => (name === 'layout' ? {} : undefined),
+    // 只有 layout 与 uiWorkspace.openSession：探测要如实报出缺了哪些，且不能真的去调用它们
+    get: name => ({
+      layout: { selectPanel: id => hostCalls.push(['selectPanel', id]) },
+      uiWorkspace: { openSession: id => hostCalls.push(['openSession', id]) }
+    })[name],
     effect (callback) {
       const dispose = callback()
       disposers.push(dispose)
@@ -122,7 +127,7 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   assert.equal(typeof page.props.children.props.fallback, 'function')
 
   await new Promise(resolve => setTimeout(resolve, 10))
-  // 加载时除了上报 client.apply，还会探测卡片接口与调度统计，并把探测结果再上报回来
+  // 加载时除了上报 client.apply，还会探测宿主服务、卡片接口与调度统计，并把探测结果再上报回来
   const hellos = seen.posts.filter(post => post.url === '/api/dsh-magic-cards/dev/client-hello')
   assert.ok(hellos.length >= 1)
   assert.equal(hellos[0].method, 'POST')
@@ -130,13 +135,21 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   assert.equal(body.event, 'client.apply')
   const probed = seen.posts.filter(post => post.url !== '/api/dsh-magic-cards/dev/client-hello').map(post => post.url).sort()
   assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/stats'])
-  assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.stats'])
+  assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.host', 'probe.stats'])
+  const host = hellos.find(post => post.body.event === 'probe.host').body
+  assert.equal(host.bound, true)
+  assert.deepEqual(host.uiWorkspace, { openSession: 'function', startSession: 'undefined', openWorkspace: 'undefined', connectWorkspace: 'undefined' })
+  assert.deepEqual(host.layout, { selectPanel: 'function', beginNavigation: 'undefined' })
+  assert.equal(host.sessions, null)
+  assert.equal(host.workspaces, null)
+  assert.deepEqual(host.capabilities, { openSession: true, startSession: false, selectPanel: true, workspaces: false, refreshSessions: false, clipboard: false })
+  assert.deepEqual(hostCalls, [], '探测不创建会话、不切换面板')
   assert.deepEqual(body.slots, ['sidebar.panellist', 'main'])
   assert.equal(body.reactVersion, '0.0.0-stub')
   assert.equal(body.clientVersion, pkg.version)
   assert.ok(Array.isArray(body.ctxKeys))
   assert.equal(body.hasLayout, true)
-  assert.equal(body.hasUiWorkspace, false)
+  assert.equal(body.hasUiWorkspace, true)
   assert.equal(body.hasSessions, false)
 
   for (const dispose of disposers) dispose()

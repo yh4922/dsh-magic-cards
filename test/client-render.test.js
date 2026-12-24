@@ -426,6 +426,11 @@ test('组件：照设计稿样张的结构输出', () => {
   assert.ok(feed.includes('<div class="mc-fi new"><p><a class="mc-fa" href="https://example.com/a" target="_blank" rel="noopener noreferrer">发布说明 2.4 已上线</a></p><time>10 分钟前</time></div>'))
   assert.ok(feed.includes('<div class="mc-fi read"><p>周三例会改到 15:00</p></div>'), '不安全的链接不生成 <a>')
   assert.equal(feed.includes('第三条'), false, 'max 限制条数')
+  // 订阅源数据源给的是 ISO 时间串：按时刻显示成「多久之前」；写好的文字（上面的「10 分钟前」）原样显示
+  const isoFeed = renderWidget({ type: 'feed', items: [{ title: '新文章', time: '2020-01-02T03:04:05.000Z' }, { title: '旧写法', time: '2020-01-02' }, { title: '坏时间', time: '2020-13-99T99:99:99Z' }] })
+  assert.match(isoFeed, /<p>新文章<\/p><time>\d{2}-\d{2} \d{2}:\d{2}<\/time>/)
+  assert.ok(isoFeed.includes('<p>旧写法</p><time>2020-01-02</time>'), '只有日期的字符串不当成时刻')
+  assert.ok(isoFeed.includes('<p>坏时间</p><time>2020-13-99T99:99:99Z</time>'), '解析不了的原样显示')
 
   assert.equal(
     renderWidget({ type: 'table', columns: [{ key: 'name', label: '进程' }, { key: 'mem', label: '内存', align: 'right' }], rows: [{ name: '浏览器', mem: '2.3 GB' }, { name: 'DSH' }] }),

@@ -85,9 +85,10 @@ test('request：各种失败都归一成 ApiError', async () => {
 test('normalizeEntry / normalizeListData：补齐运行时信息，丢弃不是卡片的项', () => {
   assert.equal(normalizeEntry(null), null)
   assert.equal(normalizeEntry({ card: { title: '没有 id' } }), null)
-  assert.deepEqual(normalizeEntry({ card: { id: 'c_1' } }).runtime, { data: {}, status: {}, history: {}, pendingAuth: [] })
-  const full = normalizeEntry({ card: { id: 'c_1' }, runtime: { data: { main: 1 }, status: [], history: null, pendingAuth: [{ kind: 'file' }] } })
-  assert.deepEqual(full.runtime, { data: { main: 1 }, status: {}, history: {}, pendingAuth: [{ kind: 'file' }] })
+  assert.deepEqual(normalizeEntry({ card: { id: 'c_1' } }).runtime, { data: {}, status: {}, history: {}, pendingAuth: [], secrets: {} })
+  const full = normalizeEntry({ card: { id: 'c_1' }, runtime: { data: { main: 1 }, status: [], history: null, pendingAuth: [{ kind: 'file' }], secrets: { token: true } } })
+  assert.deepEqual(full.runtime, { data: { main: 1 }, status: {}, history: {}, pendingAuth: [{ kind: 'file' }], secrets: { token: true } })
+  assert.deepEqual(normalizeEntry({ card: { id: 'c_1' }, runtime: { secrets: ['x'] } }).runtime.secrets, {}, '密钥状态不是对象时按都未设置')
   assert.deepEqual(normalizeListData(undefined), { list: [], softLimit: 100 })
   assert.deepEqual(normalizeListData({ list: 'x', softLimit: -1 }), { list: [], softLimit: 100 })
   const data = normalizeListData({ list: [{ card: { id: 'a' } }, 'bad', { card: null }], softLimit: 30 })

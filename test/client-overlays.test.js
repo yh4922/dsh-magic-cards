@@ -1,5 +1,5 @@
 /*
- * @Description: 浮层渲染测试：用 react-dom/server 渲染各浮层打开状态的看板（菜单、详情、设置、新建、删除确认、轻提示），检查关键文字、结构与无障碍属性
+ * @Description: 浮层渲染测试：用 react-dom/server 渲染各浮层打开状态的看板（菜单、详情、设置、新建、让 AI 修改、删除确认、轻提示），检查关键文字、结构与无障碍属性
  * @Author: Yohann
  * @Date: 2026-12-24 17:40:00
  * @FilePath: /test/client-overlays.test.js
@@ -285,6 +285,13 @@ test('设置抽屉：通用、外观与刷新、动态参数表单、只读规�
   assert.match(layer, /<div class="mc-f"><span>超时<\/span><div class="mc-row"><input class="mc-in w48 mc-tn" type="text" inputMode="decimal" aria-label="超时" value="30"\/><select class="mc-in w72" aria-label="间隔单位"><option value="s" selected="">秒/)
   assert.ok(layer.includes('<div class="mc-f"><span>比价接口令牌</span><div class="mc-secret"><input class="mc-in" type="password" readOnly="" placeholder="••••••••" aria-label="比价接口令牌" value=""/><span class="mc-tag">未设置</span><button class="mc-btn sm" type="button" disabled="" title="更换（后续版本提供）">更换</button></div></div>'), '密钥只显示状态，不显示也不能在这里填值')
 
+  // 宿主说密钥已经设置：标签换成「已设置」，「更换」仍然禁用
+  const withSecret = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.ok(withSecret.includes('aria-label="比价接口令牌" value=""/><span class="mc-tag ok">已设置</span><button class="mc-btn sm" type="button" disabled="" title="更换（后续版本提供）">更换</button>'))
+  assert.equal(withSecret.includes('未设置'), false)
+  const unset = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: false, other: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.ok(unset.includes('<span class="mc-tag">未设置</span>') && !unset.includes('已设置'))
+
   // 规则只读、底部按钮；没有改动时「保存」不可点
   assert.ok(layer.includes('告警规则<span class="mc-sp"></span><span class="mc-sub mc-s12 mc-w400">只读，规则编辑后续版本提供</span></h3><div class="mc-rule">'))
   const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
@@ -327,10 +334,12 @@ test('新建卡片对话框：描述输入、关联项目占位、8 个模板、
   assertClean(html)
   const layer = overlayOf(html)
   assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim"><\/div><div class="mc-dialog" role="dialog" aria-modal="true" aria-label="新建卡片" tabindex="-1"><div class="mc-dh"><h2>新建卡片<\/h2><button class="mc-ibtn sm" type="button" aria-label="关闭" title="关闭">/)
-  assert.match(layer, /<label class="mc-f"><span>想在卡片上看到什么<\/span><textarea class="mc-in" data-autofocus="" placeholder="例如：[^"]+"><\/textarea><\/label>/)
+  assert.match(layer, /<div class="mc-f"><span>想在卡片上看到什么<\/span><textarea class="mc-in" data-autofocus="" aria-label="想在卡片上看到什么" placeholder="例如：[^"]+"><\/textarea><\/div>/)
   assert.match(layer, /<span class="mc-lbl">关联项目<\/span><select class="mc-in w160" aria-label="关联项目" title="关联项目（后续版本提供）" disabled="">/)
-  assert.deepEqual([...layer.matchAll(/<button class="mc-tpl" type="button"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['系统监控', '网页监控', '接口数据', '订阅源', '倒计时', 'AI 摘要', '本机命令', '便签'])
+  assert.deepEqual([...layer.matchAll(/<button class="mc-tpl" type="button" aria-pressed="false" title="[^"]+"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['系统监控', '网页监控', '接口数据', '订阅源', '倒计时', 'AI 摘要', '本机命令', '便签'])
   assert.equal(ui.TEMPLATES.length, 8)
+  assert.equal(layer.includes('暂未支持'), false)
+  assert.equal(layer.includes('mc-ferr') || layer.includes('mc-loadbar') || layer.includes('aria-busy'), false, '刚打开时没有错误提示也没有加载态')
   assert.ok(layer.includes('想先看看效果？<button class="mc-a mc-linkbtn" type="button">填充示例卡片</button>'))
   const foot = layer.slice(layer.indexOf('<div class="mc-df">'))
   assert.ok(foot.includes('会新建一个会话，AI 确认细节后创建'))
@@ -343,6 +352,76 @@ test('新建卡片对话框：描述输入、关联项目占位、8 个模板、
   // 空看板上同样能打开
   const empty = renderBoard({ list: [], overlay: { kind: 'create' } })
   assert.ok(empty.includes('还没有卡片') && empty.includes('role="dialog" aria-modal="true" aria-label="新建卡片"'))
+})
+
+test('新建卡片对话框的各个状态：已选模板、描述为空的就地提示、创建中、接口失败、需要手动发送', () => {
+  const open = initial => overlayOf(renderBoard({ overlay: { kind: 'create', initial } }))
+
+  // 选中的模板带选中态；描述框里是填进去的示例
+  const picked = open({ text: '每 5 分钟检查一次官网', template: 'web' })
+  assert.ok(picked.includes('placeholder="例如：每 5 分钟检查一次官网首页能不能打开，打不开就发桌面通知">每 5 分钟检查一次官网</textarea>'))
+  assert.equal(count(picked, '<button class="mc-tpl on" type="button" aria-pressed="true"'), 1)
+  assert.match(picked, /<button class="mc-tpl on" type="button" aria-pressed="true" title="[^"]+"><svg.*?<\/svg>网页监控<\/button>/)
+  assert.equal(count(picked, 'aria-pressed="false"'), 7)
+
+  // 描述为空就点了「开始创建」：就地提示，输入框标成无效
+  const blank = open({ error: '先写一句想在卡片上看到什么，或者点一个模板' })
+  assert.ok(blank.includes('aria-label="想在卡片上看到什么" aria-invalid="true"'))
+  assert.match(blank, /<\/textarea><small class="mc-ferr" role="alert"><svg.*?<\/svg>先写一句想在卡片上看到什么，或者点一个模板<\/small><\/div>/)
+
+  // 创建中：按钮进入加载态并禁用，对话框标记忙碌，底边有进度条，输入框只读
+  const busy = open({ text: '看一下 D 盘', busy: true })
+  assert.ok(busy.includes('aria-label="新建卡片" aria-busy="true"'))
+  assert.ok(busy.includes('<button class="mc-btn" type="button" disabled="">导入 JSON</button><button class="mc-btn pri" type="button" disabled="">正在创建会话…</button>'))
+  assert.ok(busy.includes('<div class="mc-loadbar mc-dlgbar" role="progressbar" aria-label="正在创建会话…"></div>'))
+  assert.ok(busy.includes('readOnly=""'))
+  assert.ok(busy.includes('<button class="mc-ibtn sm" type="button" aria-label="关闭" title="关闭" disabled="">'), '创建中不能关')
+  assert.equal(busy.includes('开始创建'), false)
+
+  // 接口失败：原因显示在输入框下面，描述还在，可以直接再试
+  const failed = open({ text: '看一下 D 盘', error: '没能创建会话：卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。' })
+  assert.ok(failed.includes('>看一下 D 盘</textarea>'))
+  assert.ok(failed.includes('没能创建会话：卡片接口不存在（404）'))
+  assert.ok(failed.includes('<button class="mc-btn pri" type="button">开始创建</button>'))
+
+  // 首条消息没能自动发出：说明、原因、可选中的原文、复制与打开会话
+  const manual = open({ manual: { notice: 'navManual', reason: '会话服务没有响应', draft: '请创建一张卡片：看一下 D 盘', sessionId: 's_1', canOpen: true } })
+  assertClean(manual)
+  assert.ok(manual.includes('<div class="mc-note" role="alert">'))
+  assert.ok(manual.includes('<div>会话已创建，但首条消息没有自动发出。请复制下面的内容，打开会话后粘贴发送。</div><div>原因：会话服务没有响应</div>'))
+  assert.ok(manual.includes('<label class="mc-f"><span>首条消息</span><textarea class="mc-in mc-draft" readOnly="">请创建一张卡片：看一下 D 盘</textarea></label>'))
+  assert.match(manual, /<button class="mc-btn" type="button">关闭<\/button><button class="mc-btn" type="button">打开会话<\/button><button class="mc-btn pri" type="button"><svg.*?<\/svg>复制首条消息<\/button><\/div>/)
+  assert.equal(manual.includes('mc-tpl') || manual.includes('开始创建'), false, '手动发送这一屏不再显示输入表单')
+
+  const orphan = open({ manual: { notice: 'navManualNoSession', reason: '', draft: '看一下 D 盘', sessionId: null, canOpen: false } })
+  assert.ok(orphan.includes('没能自动打开会话。请复制下面的内容，新建一个会话后粘贴发送。'))
+  assert.equal(orphan.includes('原因：') || orphan.includes('打开会话</button>'), false, '没有会话可开时不出「打开会话」')
+})
+
+test('让 AI 修改：小输入框可留空，带卡片标题；创建中、失败与手动发送的状态同新建', () => {
+  const html = renderBoard({ overlay: { kind: 'aiModify', id: 'c_price' } })
+  assertClean(html)
+  const layer = overlayOf(html)
+  assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim"><\/div><div class="mc-dialog md" role="dialog" aria-modal="true" aria-label="让 AI 修改「显示器到手价」" tabindex="-1"><div class="mc-dh"><h2>让 AI 修改「显示器到手价」<\/h2>/)
+  assert.match(layer, /<div class="mc-f"><span>想怎么改<\/span><textarea class="mc-in" data-autofocus="" aria-label="想怎么改" placeholder="可以留空，[^"]+"><\/textarea><\/div>/)
+  assert.ok(layer.includes('会新建一个会话，AI 带着这张卡片开始<span class="mc-sp"></span><button class="mc-btn" type="button">取消</button><button class="mc-btn pri" type="button">开始修改</button></div>'))
+  assert.equal(layer.includes('mc-tpl'), false)
+
+  const busy = overlayOf(renderBoard({ overlay: { kind: 'aiModify', id: 'c_price', initial: { text: '改成 10 分钟刷新', busy: true } } }))
+  assert.ok(busy.includes('aria-busy="true"') && busy.includes('>改成 10 分钟刷新</textarea>'))
+  assert.ok(busy.includes('<button class="mc-btn" type="button" disabled="">取消</button><button class="mc-btn pri" type="button" disabled="">正在创建会话…</button>'))
+  assert.ok(busy.includes('role="progressbar"'))
+
+  const failed = overlayOf(renderBoard({ overlay: { kind: 'aiModify', id: 'c_price', initial: { error: '没能创建会话：卡片 c_price 不存在' } } }))
+  assert.match(failed, /<small class="mc-ferr" role="alert"><svg.*?<\/svg>没能创建会话：卡片 c_price 不存在<\/small>/)
+
+  const manual = overlayOf(renderBoard({ overlay: { kind: 'aiModify', id: 'c_price', initial: { manual: { notice: 'navManualNoSession', reason: '', draft: '请修改卡片 c_price', sessionId: null, canOpen: false } } } }))
+  assert.ok(manual.includes('<h2>让 AI 修改「显示器到手价」</h2>'))
+  assert.ok(manual.includes('<textarea class="mc-in mc-draft" readOnly="">请修改卡片 c_price</textarea>'))
+  assert.ok(manual.includes('复制首条消息</button>') && !manual.includes('开始修改'))
+
+  // 卡片已经不在了：不渲染对话框
+  assert.equal(renderBoard({ overlay: { kind: 'aiModify', id: 'c_gone' } }).includes('mc-dialog'), false)
 })
 
 test('删除确认：看板内的小对话框，焦点默认在「取消」上', () => {

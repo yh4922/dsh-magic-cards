@@ -21,6 +21,18 @@ import { createViewTracker } from './viewport.js'
 
 export { describeError }
 
+/** AI 刚建好的卡片高亮多久（毫秒），与样式表里 mcx-spot 动画的时长一致 */
+export const SPOTLIGHT_MS = 2000
+
+/** 系统是否开了「减少动态效果」；判断不了时按没开 */
+function prefersReducedMotion () {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
+  } catch {
+    return false
+  }
+}
+
 /**
  * 工具栏：标题、卡片数与隐藏数、锁定布局、通知（占位）、导出看板、一键排版、新建卡片
  * @param {{ summary: { visible: number, hidden: number } | null, overLimit: number | null, locked: boolean, canArrange: boolean, ready: boolean, actions: any, onNew: () => void, lang?: unknown }} props
@@ -76,7 +88,7 @@ export function BoardView ({ store }) {
   const lang = useLocaleTick()
   // 订阅的是看板级快照：某张卡片的数据推送只会让那张卡片重渲染，不会走到这里
   const state = useSyncExternalStore(store.subscribeBoard, store.getBoardState, store.getBoardState)
-  const { status, list, filter, seed, error, locked, draft, overlay, toast } = state
+  const { status, list, filter, seed, error, locked, draft, overlay, toast, spotlight } = state
   const actions = useMemo(() => createBoardActions({ store }), [store])
   const tracker = useMemo(() => createViewTracker(), [])
   const pageRef = useRef(null)
@@ -95,6 +107,8 @@ export function BoardView ({ store }) {
   useEffect(() => {
     // 实时连接只在看板挂载期间保持：视口内的卡片交给它上报，卸载时它会告诉宿主页面已不可见再断开
     tracker.setRoot(scrollRef.current)
+    // 记下这次挂载的时刻：之后才由 AI 建出来的卡片会被滚动到可见并高亮；切走期间建好的不打扰，回来照常刷新即可
+    store.setViewing(Date.now())
     const live = createLiveClient({ store })
     tracker.setOnChange(ids => live.setIds(ids))
     live.setIds(tracker.ids())
@@ -103,11 +117,32 @@ export function BoardView ({ store }) {
       tracker.setOnChange(null)
       tracker.disconnect()
       live.stop()
+      store.setViewing(null)
       // 仓库是单例，页面卸载后状态还在：菜单的位置、提示的定时器都只对这一次挂载有意义，一并收掉
       store.closeOverlay()
       store.dismissToast()
     }
   }, [store, tracker])
+
+  useEffect(() => {
+    if (!spotlight) return undefined
+    // 标记直接打在节点上（和拖拽时的 data-dragging 一样）：卡片是按 id 订阅、带 memo 的，不值得为两秒的描边多传一个属性
+    let node = null
+    try {
+      node = [...(scrollRef.current?.querySelectorAll('[data-card-id]') ?? [])].find(el => el.getAttribute('data-card-id') === spotlight.id) ?? null
+      // 当前筛选下看不到这张卡片时什么都不做，不替用户换筛选
+      if (node) {
+        node.setAttribute('data-new', '')
+        // 居中而不是贴边：贴着视口边缘时描边的光晕会被裁掉一半
+        node.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+      }
+    } catch {}
+    const timer = setTimeout(() => store.clearSpotlight(spotlight.seq), SPOTLIGHT_MS)
+    return () => {
+      clearTimeout(timer)
+      try { node?.removeAttribute('data-new') } catch {}
+    }
+  }, [store, spotlight])
 
   useEffect(() => {
     // Ctrl / ⌘ + Z 撤销最近一次操作。监听放在 document 上：隐藏或删除卡片后，原来聚焦的卡片已经不在了，

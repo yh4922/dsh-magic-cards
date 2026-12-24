@@ -154,3 +154,22 @@ export function exportCards (ids) {
 export function importCards (payload) {
   return request('/import', { body: payload })
 }
+
+/**
+ * 读取「新建卡片」里的模板
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ list: Array<{ id: string, label: string, icon: string, hint: string }> }>}
+ */
+export function listTemplates (options = {}) {
+  return request('/templates', { signal: options.signal })
+}
+
+/**
+ * 让宿主为建卡 / 改卡开一个会话并发出首条消息。
+ * sent 为真表示首条消息已发出，页面只需跳到 sessionId；为假时 draft 是没发出去的那条消息，由页面想办法交到用户手里
+ * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string | null }} body
+ * @returns {Promise<{ sessionId: string | null, sent: boolean, draft: string, cwd: string, reason?: string, workspaceId?: string, agentPreset?: string }>}
+ */
+export function createSession (body) {
+  return request('/sessions', { body })
+}

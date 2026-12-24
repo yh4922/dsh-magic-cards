@@ -6,13 +6,13 @@
  */
 import { CardMenu } from './CardMenu.jsx'
 import { DetailDrawer } from './DetailDrawer.jsx'
-import { CreateDialog, DeleteConfirm } from './Dialogs.jsx'
+import { CreateDialog, DeleteConfirm, ModifyDialog } from './Dialogs.jsx'
 import { SettingsDrawer } from './SettingsDrawer.jsx'
 import { Toast } from './Toast.jsx'
 
 /**
  * 当前浮层与轻提示
- * @param {{ store: any, actions: any, overlay: { kind: string, id?: string, anchor?: object, bounds?: object } | null, toast: object | null, seeding: boolean }} props
+ * @param {{ store: any, actions: any, overlay: { kind: string, id?: string, anchor?: object, bounds?: object, initial?: object } | null, toast: object | null, seeding: boolean }} props
  */
 export function Overlays ({ store, actions, overlay, toast, seeding }) {
   let layer = null
@@ -21,7 +21,8 @@ export function Overlays ({ store, actions, overlay, toast, seeding }) {
   else if (overlay?.kind === 'detail') layer = <DetailDrawer key={`detail:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'confirmDelete') layer = <DeleteConfirm key={`delete:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
-  else if (overlay?.kind === 'create') layer = <CreateDialog key='create' store={store} actions={actions} seeding={seeding} />
+  else if (overlay?.kind === 'create') layer = <CreateDialog key='create' store={store} actions={actions} seeding={seeding} initial={overlay.initial} />
+  else if (overlay?.kind === 'aiModify') layer = <ModifyDialog key={`modify:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   return (
     <>
       {layer && <div className='mc-ov'>{layer}</div>}

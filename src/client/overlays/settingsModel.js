@@ -189,6 +189,17 @@ export function formToParam (def, formValue) {
   }
 }
 
+/**
+ * 某个密钥参数是否已经设置。只有宿主明确说「已设置」才算；字段缺失、宿主版本较旧都按未设置
+ * @param {{ secrets?: Record<string, unknown> } | null | undefined} runtime 卡片的运行时信息
+ * @param {string} key 参数键
+ * @returns {boolean}
+ */
+export function isSecretSet (runtime, key) {
+  const secrets = runtime?.secrets
+  return isObject(secrets) && Object.hasOwn(secrets, key) && secrets[key] === true
+}
+
 /** 参数定义列表（只留写对了 key 的） */
 function paramDefs (card) {
   const schema = Array.isArray(card?.params?.schema) ? card.params.schema : []

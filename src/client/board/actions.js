@@ -1,5 +1,5 @@
 /*
- * @Description: 看板上的各种操作：点击卡片、刷新、复制、置顶、隐藏、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置
+ * @Description: 看板上的各种操作：点击卡片、刷新、复制、置顶、隐藏、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/board/actions.js
@@ -7,7 +7,9 @@
 import { autoArrange, resizeItem } from '../../shared/layout.js'
 import * as defaultApi from '../api.js'
 import { downloadJson, exportFileName, importSummary, readJsonFile } from '../download.js'
+import { hostBridge, planNavigation } from '../host.js'
 import { t } from '../i18n.js'
+import { normalizeTemplates, sessionBody } from '../overlays/sessionModel.js'
 import { toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
@@ -38,13 +40,15 @@ export function titleOf (card) {
 
 /**
  * 创建看板操作集。所有操作自己消化错误并用轻提示告知，不向界面抛异常
- * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number } }} options
- * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），测试时替换
+ * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number }, host?: ReturnType<typeof import('../host.js').createHostBridge> }} options
+ * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），host 是宿主服务桥（打开会话、切换主区），测试时替换
  */
-export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {} }) {
+export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {}, host = hostBridge }) {
   const openWindow = env.open ?? (url => window.open(url, '_blank', 'noopener'))
   const download = env.download ?? downloadJson
   const now = env.now ?? Date.now
+  /** 宿主的模板列表，拿到一次就不再拉 */
+  let templates = null
 
   const toast = (text, extra) => store.showToast({ text, ...extra })
   const errorText = err => describeError(toErrorState(err))
@@ -370,6 +374,97 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     return { ok: true }
   }
 
+  /**
+   * 读取「新建卡片」里的模板
+   * @returns {Promise<ReturnType<typeof normalizeTemplates>>} 宿主接口不可用或没有模板时为 null，界面改用内置的
+   */
+  async function loadTemplates () {
+    if (templates !== null) return templates
+    try {
+      const list = normalizeTemplates(await api.listTemplates())
+      // 只缓存拿到的结果：失败多半是宿主还没重载，下次打开对话框再试
+      if (list !== null) templates = list
+      return list
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 发起一个 AI 建卡 / 改卡的会话并跳过去。
+   * 宿主建好会话并发出首条消息时只需跳转；宿主没能发出时，尽量把首条消息填进输入框，
+   * 实在不行就把原文交还给对话框，由用户自己复制
+   * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string }} input
+   * @returns {Promise<{ ok: true } | { ok: false, message?: string, manual?: { notice: string, reason: string, draft: string, sessionId: string | null, canOpen: boolean } }>}
+   * ok 为真时对话框可以关了；message 是没能创建会话的原因；manual 表示需要用户手动发送（notice 是文案键）
+   */
+  async function startAiSession (input) {
+    const body = sessionBody(input)
+    let data
+    try {
+      data = await api.createSession(body)
+    } catch (err) {
+      return { ok: false, message: errorText(err) }
+    }
+    const result = data !== null && typeof data === 'object' ? { ...data } : {}
+    // 宿主没给首条消息的原文时，至少把用户自己写的那句话保住
+    if (typeof result.draft !== 'string' || result.draft.trim() === '') result.draft = body.prompt ?? ''
+    let plan
+    try {
+      plan = await host.navigate(result)
+    } catch {
+      plan = planNavigation(result, {})
+    }
+    if (plan.status === 'failed') return { ok: false, message: t(plan.notice) }
+    if (plan.status === 'manual') {
+      toast(t(plan.notice), { duration: 8000 })
+      return {
+        ok: false,
+        manual: { notice: plan.notice, reason: typeof result.reason === 'string' ? result.reason : '', draft: plan.draft, sessionId: plan.sessionId, canOpen: plan.canOpen }
+      }
+    }
+    // 主区切到会话后看板随即卸载，提示会被一并收掉；只有还停在看板上（比如宿主其实没切过去）才看得到它。
+    // 看板已经卸载时不再写入：仓库是单例，写进去的提示会在下次回到看板时冒出来
+    if (plan.notice && store.isViewing()) toast(t(plan.notice), { duration: 6000 })
+    return { ok: true }
+  }
+
+  /**
+   * 复制没发出去的首条消息
+   * @param {string} text
+   * @returns {Promise<boolean>} 失败时界面要让用户能手动选中那段文字
+   */
+  async function copyFirstMessage (text) {
+    let ok = false
+    try { ok = await host.copyText(text) } catch {}
+    toast(t(ok ? 'copiedToast' : 'copyFailed'))
+    return ok
+  }
+
+  /**
+   * 用户在对话框里点「打开会话」
+   * @param {string | null} sessionId
+   * @returns {boolean}
+   */
+  function openSession (sessionId) {
+    let ok = false
+    try {
+      ok = host.openSession(sessionId)
+      // 打开会话本身通常就会把主区切过去；多切一次是为了宿主不这样做时也不会停在看板上
+      if (ok) host.showConversation()
+    } catch {}
+    if (!ok) toast(t('navOpenFailed'))
+    return ok
+  }
+
+  /**
+   * 请求「让 AI 修改」：弹出小输入框
+   * @param {string} id
+   */
+  function requestAiModify (id) {
+    if (store.getEntry(id)) store.openOverlay({ kind: 'aiModify', id })
+  }
+
   return {
     activate,
     openLink,
@@ -384,6 +479,11 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     exportCards,
     importFile,
     saveSettings,
+    loadTemplates,
+    startAiSession,
+    copyFirstMessage,
+    openSession,
+    requestAiModify,
     /** 撤销最近的一次操作（Ctrl+Z） */
     undoLast: () => runUndo(null),
     /** 还没做的功能：提示「暂未支持」 */

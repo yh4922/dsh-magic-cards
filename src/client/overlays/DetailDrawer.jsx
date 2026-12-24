@@ -203,7 +203,7 @@ export function DetailDrawer ({ store, actions, id, initialTab = 'runs' }) {
         <div className='mc-wf'>
           {link && <button className='mc-btn' type='button' onClick={() => actions.openLink(link)}><Icon name='link' />{t('openLink')}</button>}
           <span className='mc-sp' />
-          <button className='mc-btn' type='button' onClick={() => actions.unsupported('menuAi')}><Icon name='spark' />{t('menuAi')}</button>
+          <button className='mc-btn' type='button' onClick={() => actions.requestAiModify(id)}><Icon name='spark' />{t('menuAi')}</button>
           <button className='mc-btn' type='button' onClick={() => store.openOverlay({ kind: 'settings', id })}><Icon name='gear' />{t('menuSettings')}</button>
         </div>
       </aside>

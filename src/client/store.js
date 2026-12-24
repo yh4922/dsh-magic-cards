@@ -23,7 +23,8 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 /**
  * 把宿主返回的运行时信息整理成固定形状
  * @param {unknown} runtime
- * @returns {{ data: object, status: object, history: object, pendingAuth: any[] }}
+ * @returns {{ data: object, status: object, history: object, pendingAuth: any[], secrets: Record<string, boolean> }}
+ * secrets 记录各个密钥参数是否已经设置（只有是否，没有值）；宿主没给时是空对象，即都按未设置
  */
 export function normalizeRuntime (runtime) {
   const source = isObject(runtime) ? runtime : {}
@@ -31,14 +32,15 @@ export function normalizeRuntime (runtime) {
     data: isObject(source.data) ? source.data : {},
     status: isObject(source.status) ? source.status : {},
     history: isObject(source.history) ? source.history : {},
-    pendingAuth: Array.isArray(source.pendingAuth) ? source.pendingAuth : []
+    pendingAuth: Array.isArray(source.pendingAuth) ? source.pendingAuth : [],
+    secrets: isObject(source.secrets) ? source.secrets : {}
   }
 }
 
 /**
  * 把宿主返回的一项整理成固定形状，后面的渲染代码就不用到处判空
  * @param {unknown} entry
- * @returns {{ card: any, runtime: { data: object, status: object, history: object, pendingAuth: any[] } } | null} 不是合法卡片时返回 null
+ * @returns {{ card: any, runtime: ReturnType<typeof normalizeRuntime> } | null} 不是合法卡片时返回 null
  */
 export function normalizeEntry (entry) {
   if (!isObject(entry) || !isObject(entry.card) || typeof entry.card.id !== 'string') return null
@@ -148,6 +150,27 @@ export function mergeLoaded (incoming, local, protectedIds = new Set()) {
 }
 
 /**
+ * 看板显示期间新出现的、由 AI 创建的卡片：界面把它滚动到可见并短暂高亮，用户不用自己去找「刚才让 AI 建的那张在哪」
+ * @param {Array<{ card: any }>} before 这次刷新之前本地的列表
+ * @param {Array<{ card: any }>} after 刷新之后的列表
+ * @param {number} since 只认这个时刻（宿主时钟，毫秒）之后创建的：切走期间建好的、导入进来的旧卡片都不算
+ * @returns {string | null} 卡片 id；同时冒出来好几张时取最新创建的那张
+ */
+export function pickSpotlight (before, after, since) {
+  const known = new Set(before.map(entry => entry.card.id))
+  let best = null
+  let bestAt = -Infinity
+  for (const { card } of after) {
+    if (known.has(card.id) || card.createdBy !== 'ai' || card.hidden === true) continue
+    const at = Date.parse(card.createdAt)
+    if (!Number.isFinite(at) || at <= since || at <= bestAt) continue
+    best = card.id
+    bestAt = at
+  }
+  return best
+}
+
+/**
  * 把抛出的错误整理成可以放进状态里的普通对象
  * @param {unknown} err
  * @returns {{ message: string, kind: string, status: number, code: number | null }}
@@ -209,10 +232,12 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     locked: readLocked(storage),
     /** 拖拽或缩放中的让位预览：{ id, kind, items: { [卡片id]: { x, y, w, h } } }，不在拖拽时为 null */
     draft: null,
-    /** 当前打开的浮层：{ kind: 'menu' | 'detail' | 'settings' | 'create' | 'confirmDelete', id?, anchor? }，同一时间只有一个 */
+    /** 当前打开的浮层：{ kind: 'menu' | 'detail' | 'settings' | 'create' | 'aiModify' | 'confirmDelete', id?, anchor? }，同一时间只有一个 */
     overlay: null,
     /** 底部的轻提示：{ id, text, actionLabel?, onAction?, duration }，同一时间只有一条 */
     toast: null,
+    /** 要滚动到可见并高亮的卡片（AI 刚建好的）：{ id, seq }，高亮结束后清空 */
+    spotlight: null,
     ...initial
   }
   /*
@@ -233,6 +258,9 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
   // 只认最后一次发起的加载：连点「重试」时，慢的旧响应不能覆盖新的结果
   let loadSeq = 0
   let toastSeq = 0
+  let spotSeq = 0
+  /** 看板这一次是什么时候挂载的（本机时钟，毫秒）；没在显示时为 null */
+  let viewingSince = null
 
   const notify = set => { for (const listener of [...set]) listener() }
 
@@ -285,7 +313,14 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
       if (seq !== loadSeq) return false
       const protectedIds = new Set([...pendingLayout.keys(), ...Object.keys(state.draft?.items ?? {})])
       const list = mergeLoaded(data.list, state.list, protectedIds)
-      setState({ status: 'ready', error: null, list, softLimit: data.softLimit, filter: resolveFilter(state.filter, list) })
+      const patch = { status: 'ready', error: null, list, softLimit: data.softLimit, filter: resolveFilter(state.filter, list) }
+      // 只在看板显示着、且不是首次加载时找：首次加载时所有卡片都是「新出现」的
+      if (hadData && viewingSince !== null) {
+        // 卡片的创建时间是宿主的时钟，挂载时间是本机的，用握手时算出的时钟差对齐
+        const id = pickSpotlight(state.list, list, viewingSince + state.live.clockOffset)
+        if (id !== null) patch.spotlight = { id, seq: ++spotSeq }
+      }
+      setState(patch)
       return true
     } catch (err) {
       if (seq !== loadSeq || err?.kind === 'aborted') return false
@@ -383,7 +418,10 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
   function setRuntime (id, runtime) {
     const current = index.get(id)
     if (!current) return false
-    return swapRuntime(id, { ...current, runtime: normalizeRuntime(runtime) })
+    const next = normalizeRuntime(runtime)
+    // 刷新接口返回的运行时信息不一定带「密钥是否已设置」，没带就沿用已知的，不能因为点了一次刷新就显示成未设置
+    if (!isObject(runtime?.secrets)) next.secrets = current.runtime.secrets
+    return swapRuntime(id, { ...current, runtime: next })
   }
 
   /**
@@ -495,6 +533,25 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     setState({ toast: null })
   }
 
+  /**
+   * 看板挂载 / 卸载时登记。挂载期间新出现的 AI 卡片才会被高亮；卸载时把还没播完的高亮一并收掉
+   * @param {number | null} since 挂载时刻（本机时钟，毫秒）；null 表示看板不再显示
+   */
+  function setViewing (since) {
+    viewingSince = typeof since === 'number' && Number.isFinite(since) ? since : null
+    if (viewingSince === null && state.spotlight !== null) setState({ spotlight: null })
+  }
+
+  /**
+   * 高亮播完后清掉
+   * @param {number} [seq] 给了就只清这一次：前一张的定时器到点时，不会把后来的高亮清掉
+   */
+  function clearSpotlight (seq) {
+    if (state.spotlight === null) return
+    if (seq !== undefined && state.spotlight.seq !== seq) return
+    setState({ spotlight: null })
+  }
+
   return {
     getState: () => state,
     subscribe (listener) {
@@ -544,7 +601,11 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     openOverlay,
     closeOverlay,
     showToast,
-    dismissToast
+    dismissToast,
+    setViewing,
+    clearSpotlight,
+    /** 看板此刻是否正显示着 */
+    isViewing: () => viewingSince !== null
   }
 }
 

@@ -522,3 +522,26 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 @media (prefers-reduced-motion: reduce) {
   .mcx .mc-sw::after { transition: none; }
 }
+
+/* ---------- AI 建卡 / 改卡 ---------- */
+/* 选中的模板 */
+.mcx .mc-tpl.on { border-color: var(--dsh-accent); background: color-mix(in srgb, var(--dsh-accent) 8%, var(--dsh-card)); }
+.mcx .mc-tpl.on .mc-i { color: color-mix(in srgb, var(--dsh-accent) 72%, var(--dsh-fg)); }
+.mcx .mc-tpl { overflow: hidden; }
+/* 「让 AI 修改」的输入框：比确认框宽，比新建对话框窄 */
+.mcx .mc-dialog.md { width: 440px; }
+/* 没能自动发出的首条消息：可以选中、可以滚动 */
+.mcx textarea.mc-draft { height: 132px; user-select: text; -webkit-user-select: text; }
+/* 正在创建会话：贴在对话框底边的进度条 */
+.mcx .mc-dlgbar { position: absolute; left: 14px; right: 14px; bottom: 0; width: auto; }
+/* AI 刚建好的卡片：滚动到可见后描边约 2 秒，告诉用户「它在这儿」 */
+.mcx .mc-card[data-new] { animation: mcx-spot 2s var(--mc-ease) both; }
+@keyframes mcx-spot {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsh-accent) 30%, transparent); }
+  15%, 70% { border-color: var(--dsh-accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsh-accent) 22%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsh-accent) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 不做动画：这两秒里静态描边 */
+  .mcx .mc-card[data-new] { animation: none; border-color: var(--dsh-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsh-accent) 16%, transparent); }
+}

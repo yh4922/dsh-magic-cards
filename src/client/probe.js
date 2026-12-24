@@ -6,20 +6,10 @@
  */
 import { version as reactVersion } from 'react'
 import { request } from './api.js'
+import { hostBridge, safeGet } from './host.js'
 import { hostStreamBaseUrl, liveUrl } from './live.js'
 
-/**
- * 安全读取服务：优先 ctx.get（可选依赖的正规读法），任何异常都视为不存在
- * @param {any} ctx
- * @param {string} name
- * @returns {any}
- */
-export function safeGet (ctx, name) {
-  try {
-    if (typeof ctx?.get === 'function') return ctx.get(name) ?? undefined
-  } catch {}
-  return undefined
-}
+export { safeGet }
 
 /**
  * 尽力枚举 ctx 上能看到的服务名（最多 80 个）
@@ -66,6 +56,8 @@ export function reportClientApply (ctx, slots) {
       hasSidebarRightTabs: !!safeGet(ctx, 'sidebarRightTabs'),
       hasSessions: !!safeGet(ctx, 'sessions')
     })
+    // 会话导航依赖的宿主服务与方法是否齐全：只读属性做判断，不创建会话、不切换面板
+    hello({ event: 'probe.host', ...hostBridge.describe() })
     // 页面端每次（热）加载都探测一次卡片接口：不必等用户打开看板，就能从 dev.log 确认真实宿主里路由是否可用
     request('/cards').then(
       data => hello({ event: 'probe.cards', ok: true, count: Array.isArray(data?.list) ? data.list.length : null }),
