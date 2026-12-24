@@ -318,9 +318,10 @@ export function registerRoutes (ctx, rt) {
   try {
     add('/health', handlers.health)
     add('/dev/client-hello', handlers.clientHello)
-    // 卡片接口带动态路径段，统一走一条前缀路由再自行分发；宿主先匹配精确路由，上面两条不受影响
+    // 卡片接口带动态路径段，统一走一条前缀路由再自行分发；宿主先匹配精确路由，上面两条不受影响。
+    // 前缀不能带结尾斜杠：实测带斜杠时宿主匹配不到任何请求（同宿主里其他插件的前缀也都不带）
     if (rt.cards) {
-      disposers.push(ctx.webServer.register({ kind: 'prefix', path: `${API_BASE}/`, auth: 'required', handler: createApiDispatcher(rt) }))
+      disposers.push(ctx.webServer.register({ kind: 'prefix', path: API_BASE, auth: 'required', handler: createApiDispatcher(rt) }))
     }
   } catch (err) {
     dispose()
