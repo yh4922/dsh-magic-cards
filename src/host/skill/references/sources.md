@@ -44,12 +44,13 @@
 | 成功 | `{ ok: true, at, ms }`（`static` 没有 `ms`） |
 | 失败 | `{ ok: false, at, error, failures, okAt? }`，`failures` 为连续失败次数；数据保留上一次成功的结果 |
 | 待授权 | `{ ok: false, pending: true, error: '待授权' }`，不执行 |
+| 缺密钥 | `{ ok: false, error: '密钥「参数key」未设置' }`，不执行；用户填好后立即重跑 |
 
 连续失败时下一次间隔按 2 倍、4 倍、8 倍放大，最多 10 倍且不超过 1 小时（自身间隔更长的按自身间隔）。
 
 ### 需要授权的类型
 
-`command` 与 `file` 属于敏感能力：用户确认前不执行，卡片显示「待授权」。试跑工具对这两类一律拒绝，写进规格后要告诉用户去看板上确认。
+`command` 与 `file` 属于敏感能力：用户确认前不执行，卡片显示「待授权」；用户在看板上授权后立即执行一次，之后按定时执行。试跑工具对这两类一律拒绝，写进规格后要告诉用户去看板上确认。
 
 ## 2. static 固定内容
 
@@ -225,7 +226,7 @@
 | `lines` | `{ lines: [字符串], code, ms, truncated }` |
 | `json` | 解析后的 JSON 值本身 |
 
-退出码非 0 算失败，错误信息带标准错误的末尾 300 个字符。标准输出上限 256KB，超出即截断并结束进程（`json` 模式下算失败）。授权按「命令 + 工作目录」的原文记录，任何一处改动都要重新授权。
+退出码非 0 算失败，错误信息带标准错误的末尾 300 个字符。标准输出上限 256KB，超出即截断并结束进程（`json` 模式下算失败）。授权按展开参数后的整份配置（命令、工作目录、超时等）记录，任何一处改动、或改了它引用的参数，都要重新授权。
 
 ```json
 { "id": "git", "type": "command", "config": { "command": "git rev-list --count HEAD", "cwd": "D:/Project/demo" }, "schedule": { "mode": "interval", "every": 10, "unit": "m" } }
@@ -265,4 +266,4 @@
 { "type": "http", "config": { "url": "{{params.url}}", "extract": { "price": "json.data.price" } }, "params": { "url": "https://api.example.com/item/1" } }
 ```
 
-返回 `{ ok, data?, error?, ms }`：`ok` 为 `false` 时 `error` 是失败原因；数据较大时只返回前几项并标注 `truncated`，字段路径不受影响。试跑超时 30 秒，不记历史、不进调度，也不会展开 `{{secret.x}}`（需要密钥的接口只能建卡后由用户填好密钥再看结果）。
+返回 `{ ok, data?, error?, ms }`：`ok` 为 `false` 时 `error` 是失败原因；数据较大时只返回前几项并标注 `truncated`，字段路径不受影响。试跑超时 30 秒，不记历史、不进调度，也不会展开 `{{secret.x}}`（需要密钥的接口只能建卡后由用户填好密钥再看结果）。试跑 `system` 的 `cpu`、`net` 时会隔约 0.6 秒采两次样，返回的是真实读数而不是首次采样的 `null`。

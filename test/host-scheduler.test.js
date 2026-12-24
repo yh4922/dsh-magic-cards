@@ -515,7 +515,7 @@ test('scheduler：授权闸门拦截 command 与 file，状态为待授权且绝
   assert.deepEqual(runtime.status.main, { ok: false, pending: true, error: '待授权' })
   assert.deepEqual(runtime.status.s1, { ok: false, pending: true, error: '待授权' })
   assert.equal(runtime.status.s2.ok, true)
-  assert.deepEqual(runtime.pendingAuth, [
+  assert.deepEqual(runtime.pendingAuth.map(({ fingerprint, ...rest }) => rest), [
     { kind: 'command', where: 'sources.main', value: 'git status\nD:/repo' },
     { kind: 'file', where: 'sources.s1', value: 'C:/logs/app.log' }
   ])
@@ -537,7 +537,7 @@ test('scheduler：授权闸门拦截 command 与 file，状态为待授权且绝
     assert.equal(typeof result.ms, 'number')
   }
   assert.deepEqual([count('command'), count('file')], [0, 0])
-  assert.equal(createAuthz().isAllowed(item, runtime.pendingAuth[0]), false, '本里程碑的闸门一律不放行')
+  assert.equal(createAuthz().isAllowed(item, runtime.pendingAuth[0]), false, '没有授权记录时闸门不放行')
   scheduler.dispose()
 })
 
@@ -814,7 +814,7 @@ test('cards + scheduler：运行态由调度器提供，static 建卡即有数�
   assert.deepEqual(made.runtime.data, { main: { text: '记得喝水' } }, '创建接口的返回里就带着数据')
   assert.equal(made.runtime.status.main.ok, true)
   assert.deepEqual(made.runtime.status.cmd, { ok: false, pending: true, error: '待授权' })
-  assert.deepEqual(made.runtime.pendingAuth, [{ kind: 'command', where: 'sources.cmd', value: 'whoami' }])
+  assert.deepEqual(made.runtime.pendingAuth.map(({ fingerprint, ...rest }) => rest), [{ kind: 'command', where: 'sources.cmd', value: 'whoami' }])
   assert.deepEqual(made.runtime.history, {})
 
   const updated = cards.update(made.card.id, { params: { ...made.card.params, values: { t: '改过了' } } })
@@ -828,7 +828,7 @@ test('cards + scheduler：运行态由调度器提供，static 建卡即有数�
   assert.deepEqual(cards.list().map(item => Object.keys(item.runtime.data)), [['main'], ['main'], ['main'], ['main']])
 
   const refreshed = await cards.refresh('c_existing')
-  assert.deepEqual(refreshed, { runtime: { ...scheduler.getRuntime('c_existing'), secrets: {} } })
+  assert.deepEqual(refreshed, { runtime: { ...scheduler.getRuntime('c_existing'), authorized: [], secrets: {}, rules: {} } })
   assert.equal(count('http'), 2)
   await assert.rejects(cards.refresh('c_missing'), err => err.code === 1404)
   await assert.rejects(cards.refresh('c_existing', 5), err => err.code === 1400)

@@ -1,5 +1,5 @@
 /*
- * @Description: 开发期自检：由数据目录里的 dev-selftest.json 触发，在真实宿主里直接跑数据源、调用 AI 工具或发起建卡会话，并把结果的形状记入 dev.log
+ * @Description: 开发期自检：由数据目录里的 dev-selftest.json 触发，在真实宿主里直接跑数据源、调用 AI 工具、发起建卡会话或执行一次动作，并把结果的形状记入 dev.log
  * @Author: Yohann
  * @Date: 2026-12-24 18:30:00
  * @FilePath: /src/host/selftest.js
@@ -33,10 +33,12 @@ export function shapeOf (value, depth = 0) {
 }
 
 /**
- * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有三种：
+ * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有四种：
  *   数据源 { "type": "system", "config": {...}, "repeat": 2, "gapMs": 1500 }
  *   AI 工具 { "op": "tool", "name": "magic_cards_list", "args": {} }
  *   建卡会话 { "op": "session", "input": { "kind": "create", "prompt": "…" } }
+ *   动作 { "op": "action", "action": { "type": "notify", "title": "…" }, "data": { "main": {...} } }
+ *     绕过授权直接执行一次，只用来在真实宿主里验证系统通知、Webhook 等。触发文件在用户自己的数据目录里，写得了它的人本来就能执行任意命令
  * 同一个 nonce 只跑一次：跑完把 nonce 记到同目录的 dev-selftest.done，热加载不会反复执行
  * @param {string} dataDir
  * @returns {{ nonce: string, cases: any[] } | null}
@@ -56,11 +58,11 @@ function readPlan (dataDir) {
 
 /**
  * 有新的触发文件就跑一遍自检，没有就什么都不做
- * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null }} deps
- *   tools 与 sessions 是取值函数：这两样装配得比自检晚，用到时才取
+ * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null, actions?: () => { run: Function } | null }} deps
+ *   tools、sessions、actions 是取值函数：这几样装配得比自检晚，用到时才取
  * @returns {() => void} 清理函数：中止还没跑完的用例
  */
-export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions }) {
+export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, actions }) {
   const plan = readPlan(paths.dataDir)
   if (!plan) return () => {}
   const controller = new AbortController()
@@ -105,6 +107,30 @@ export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions }
     }
   }
 
+  /**
+   * 绕过授权执行一次动作。结果只记形状；ok、是否待授权不含用户内容，原样记下。
+   * notify 动作另外原样记下系统通知的发送结果：它只有成败与系统给的报错，正是自检要看的东西
+   */
+  async function runAction (item) {
+    const startedAt = Date.now()
+    const type = item.action?.type ?? null
+    const base = { op: 'action', type, label: item.label ?? null }
+    try {
+      const runner = actions?.()
+      if (!runner) throw new Error('动作功能未启用')
+      const card = { id: 'selftest', title: '开发期自检', params: { schema: [], values: {} } }
+      const result = await runner.run(card, item.action, { trigger: 'test', where: 'selftest', data: item.data ?? {}, bypassAuth: true })
+      // 页面端动作（detail、link）没有 ok，拿到指令就算成功
+      const entry = { ...base, ok: result?.ok === true || Boolean(result?.client), ms: Date.now() - startedAt, shape: shapeOf(result) }
+      if (type === 'notify' && result?.desktop !== undefined) entry.desktop = result.desktop
+      // 失败原因与数据源用例一样原样记下（截短）：没有它就看不出是哪里没通
+      if (result?.ok !== true && !result?.client) entry.error = errorText(result?.message)
+      devlog.write('selftest.case', entry)
+    } catch (err) {
+      devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
+    }
+  }
+
   ;(async () => {
     try { fs.writeFileSync(path.join(paths.dataDir, 'dev-selftest.done'), plan.nonce, 'utf8') } catch {}
     // 让出一轮：入口里靠可选服务挂载的部分（工具注册等）可能比自检晚一拍就绪
@@ -119,6 +145,10 @@ export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions }
       }
       if (item?.op === 'session') {
         await runSession(item)
+        continue
+      }
+      if (item?.op === 'action') {
+        await runAction(item)
         continue
       }
       const repeat = Math.min(Math.max(Number(item?.repeat) || 1, 1), 5)

@@ -69,11 +69,11 @@ export function killAllChildren () {
 /**
  * 运行一个子进程并收集输出。正常结束、超时、被取消、输出超限都会 resolve，由调用方按标记决定怎么报错；
  * 只有进程起不来（命令不存在等）才 reject。
- * @param {{ file: string, args?: string[], shell?: boolean, cwd?: string, timeoutMs: number, maxBytes?: number, signal?: AbortSignal }} options
- *   shell 为 true 时 file 是整条命令行，交给系统 shell 解释
+ * @param {{ file: string, args?: string[], shell?: boolean, cwd?: string, env?: Record<string, string>, timeoutMs: number, maxBytes?: number, signal?: AbortSignal }} options
+ *   shell 为 true 时 file 是整条命令行，交给系统 shell 解释；env 是在当前进程环境之上追加的变量
  * @returns {Promise<{ code: number | null, stdout: Buffer, stderr: Buffer, truncated: boolean, timedOut: boolean, aborted: boolean, ms: number }>}
  */
-export function execCapture ({ file, args = [], shell = false, cwd, timeoutMs, maxBytes = MAX_OUTPUT_BYTES, signal }) {
+export function execCapture ({ file, args = [], shell = false, cwd, env, timeoutMs, maxBytes = MAX_OUTPUT_BYTES, signal }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('已取消'))
     const started = Date.now()
@@ -82,6 +82,7 @@ export function execCapture ({ file, args = [], shell = false, cwd, timeoutMs, m
       child = spawn(file, shell ? [] : args, {
         shell,
         cwd: cwd || undefined,
+        env: env ? { ...process.env, ...env } : undefined,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32'

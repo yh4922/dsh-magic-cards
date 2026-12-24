@@ -1,13 +1,14 @@
 /*
- * @Description: 卡片业务层：增删改查、复制、批量布局、导入导出、手动刷新与变更通知。HTTP 接口与 AI 工具共用这一套操作
+ * @Description: 卡片业务层：增删改查、复制、批量布局、导入导出、手动刷新、授权与密钥操作、变更通知。HTTP 接口与 AI 工具共用这一套操作
  * @Author: Yohann
  * @Date: 2026-12-24 15:45:00
  * @FilePath: /src/host/cards.js
  */
 import { clampItem, collides, placeNew } from '../shared/layout.js'
 import { CARD_SOFT_LIMIT, GRID_COLS, TITLE_MAX } from '../shared/limits.js'
-import { createId, normalizeCard, publicCard, sensitiveItems, validateCard } from '../shared/spec.js'
+import { createId, normalizeCard, publicCard, validateCard } from '../shared/spec.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
+import { describeItems, locate } from './authz.js'
 
 /** 业务错误码 */
 export const ERR = Object.freeze({
@@ -59,21 +60,30 @@ function validationError (errors) {
 
 /**
  * 创建卡片业务服务
- * @param {{ store: ReturnType<typeof import('./store.js').createCardStore>, devlog?: { write: Function }, now?: () => number, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler> }} options
- *   now 仅供测试注入时间；scheduler 给了之后运行态由它提供，并自动把现有卡片与后续变更同步给它
+ * @param {{
+ *   store: ReturnType<typeof import('./store.js').createCardStore>,
+ *   devlog?: { write: Function },
+ *   now?: () => number,
+ *   scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>,
+ *   authz?: ReturnType<typeof import('./authz.js').createAuthz>,
+ *   secrets?: ReturnType<typeof import('./secrets.js').createSecrets>,
+ *   engine?: { statesOf: (card: any) => object }
+ * }} options now 仅供测试注入时间；scheduler 给了之后运行态由它提供，并自动把现有卡片与后续变更同步给它；
+ *   authz、secrets、engine 缺省时对应的运行态退回「全部待授权、密钥都未设置、规则都没触发过」
  */
-export function createCardService ({ store, devlog, now = Date.now, scheduler } = {}) {
+export function createCardService ({ store, devlog, now = Date.now, scheduler, authz, secrets, engine } = {}) {
   if (!store) throw new Error('createCardService 需要 store')
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   const stamp = () => new Date(now()).toISOString()
 
-  /** @type {Set<(event: { reason: string, ids: string[], cards: object[] }) => void>} */
+  /** @type {Set<(event: { reason: string, ids: string[], cards: object[], by: string }) => void>} */
   const listeners = new Set()
 
   /**
-   * 订阅卡片变更。reason 为 create / update / remove / duplicate / import / layout；
-   * cards 是变更后的卡片（remove 与 layout 时为空数组）。监听方在变更落到内存后、接口返回前被同步调用。
-   * @param {(event: { reason: string, ids: string[], cards: object[] }) => void} listener
+   * 订阅卡片变更。reason 为 create / update / remove / duplicate / import / layout，以及只影响运行态的 auth / secret；
+   * cards 是变更后的卡片（remove、layout、auth、secret 时为空数组）；by 为 'ai' 或 'user'，表示是谁动的手。
+   * 监听方在变更落到内存后、接口返回前被同步调用。
+   * @param {(event: { reason: string, ids: string[], cards: object[], by: string }) => void} listener
    * @returns {() => void} 取消订阅
    */
   function subscribe (listener) {
@@ -85,10 +95,10 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
   /**
    * 通知订阅方。必须在计算返回值里的运行态之前调用：调度器要先登记任务，运行态才取得到
    * @param {string} reason
-   * @param {{ ids?: string[], cards?: any[] }} payload
+   * @param {{ ids?: string[], cards?: any[], by?: string }} payload
    */
-  function notify (reason, { ids, cards = [] }) {
-    const event = { reason, ids: ids ?? cards.map(card => card.id), cards }
+  function notify (reason, { ids, cards = [], by }) {
+    const event = { reason, ids: ids ?? cards.map(card => card.id), cards, by: by === 'ai' ? 'ai' : 'user' }
     for (const listener of listeners) {
       try { listener(event) } catch (err) { log('cards.listener.failed', { reason, message: err?.message || String(err) }) }
     }
@@ -121,15 +131,15 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
 
   /**
    * 一张卡片的运行时信息，由调度器提供。
-   * 没接调度器时（降级或单元测试）退回最小形态：只有 static 数据源有数据，敏感内容全部算待授权。
+   * 没接调度器时（降级或单元测试）退回最小形态：只有 static 数据源有数据。
    * @param {any} card
-   * @returns {{ data: Record<string, unknown>, status: Record<string, object>, history: object, pendingAuth: object[] }}
+   * @returns {{ data: Record<string, unknown>, status: Record<string, object>, history: object }}
    *   history 的键为「数据源 id.字段」
    */
-  function runtimeOf (card) {
+  function baseRuntime (card) {
     if (scheduler) {
-      const { data, status, history, pendingAuth } = scheduler.getRuntime(card.id)
-      return { data, status, history, pendingAuth }
+      const { data, status, history } = scheduler.getRuntime(card.id)
+      return { data, status, history }
     }
     const at = stamp()
     const data = {}
@@ -139,12 +149,12 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
       data[source.id] = cloneJson(source.config?.value) ?? null
       status[source.id] = { ok: true, at }
     }
-    return { data, status, history: {}, pendingAuth: sensitiveItems(card) }
+    return { data, status, history: {} }
   }
 
   /**
    * 各密钥参数是否已经填写，页面据此显示「未设置 / 已设置」。
-   * 密钥存储在后续里程碑接入，在那之前一律是 false；真实值永远不出现在这里。
+   * 只给布尔值：真实值永远不出现在运行态里。
    * @param {any} card
    * @returns {Record<string, boolean>}
    */
@@ -152,12 +162,44 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
     const out = {}
     const schema = Array.isArray(card?.params?.schema) ? card.params.schema : []
     for (const item of schema) {
-      if (isPlainObject(item) && item.type === 'secret' && typeof item.key === 'string') out[item.key] = false
+      if (isPlainObject(item) && item.type === 'secret' && typeof item.key === 'string') out[item.key] = secrets?.has(card.id, item.key) === true
     }
     return out
   }
 
-  const present = card => ({ card: publicCard(card), runtime: { ...runtimeOf(card), secrets: secretsOf(card) } })
+  /**
+   * 各条规则的状态。没接规则引擎时每条规则都是「没触发过、不成立」
+   * @param {any} card
+   * @returns {Record<string, { lastFiredAt: string | null, matched: boolean }>}
+   */
+  function rulesOf (card) {
+    if (engine) return engine.statesOf(card)
+    const out = {}
+    for (const rule of Array.isArray(card?.rules) ? card.rules : []) {
+      if (isPlainObject(rule) && typeof rule.id === 'string') out[rule.id] = { lastFiredAt: null, matched: false }
+    }
+    return out
+  }
+
+  /**
+   * 完整的运行态。键的顺序固定：data、status、history、pendingAuth、authorized、secrets、rules
+   * @param {any} card
+   * @param {{ data: object, status: object, history: object }} [base] 已经取好的数据部分（手动刷新后直接用调度器返回的）
+   */
+  function runtimeOf (card, base = baseRuntime(card)) {
+    return {
+      data: base.data,
+      status: base.status,
+      history: base.history,
+      // 没接授权模块时一律算待授权：宁可多显示一个标记，也不能让人以为已经放行
+      pendingAuth: authz ? authz.pending(card) : describeItems(card),
+      authorized: authz ? authz.authorized(card) : [],
+      secrets: secretsOf(card),
+      rules: rulesOf(card)
+    }
+  }
+
+  const present = card => ({ card: publicCard(card), runtime: runtimeOf(card) })
 
   /**
    * 归一化并校验，失败抛 1001
@@ -228,7 +270,8 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
       }
     }
     const saved = store.insert(card)
-    notify('create', { cards: [saved] })
+    // by 是「这一次是谁动的手」，不是卡片的创建者：撤销删除时用户带着 createdBy: 'ai' 的原卡片重建，动手的仍是用户
+    notify('create', { cards: [saved], by: createdBy })
     return present(saved)
   }
 
@@ -237,9 +280,10 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
    * layout 例外地多合并一层，只改尺寸时不必把位置也带上。
    * @param {string} id
    * @param {object} patch
+   * @param {{ by?: 'user' | 'ai' }} [options] 是谁改的（AI 引入新的待授权项时要提醒用户）
    * @returns {{ card: object, runtime: object }}
    */
-  function update (id, patch) {
+  function update (id, patch, { by } = {}) {
     const current = mustGet(id)
     if (!isPlainObject(patch)) throw cardError(ERR.BAD_REQUEST, '修改内容必须是对象')
     const merged = { ...current, ...patch, id: current.id, createdAt: current.createdAt, updatedAt: stamp() }
@@ -257,7 +301,7 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
       }
     }
     const saved = store.replace(card.id, card)
-    notify('update', { cards: [saved] })
+    notify('update', { cards: [saved], by })
     return present(saved)
   }
 
@@ -386,9 +430,133 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
   async function refresh (id, sourceId) {
     const card = mustGet(id)
     if (sourceId !== undefined && sourceId !== null && typeof sourceId !== 'string') throw cardError(ERR.BAD_REQUEST, 'sourceId 必须是字符串')
-    const secrets = secretsOf(card)
-    if (!scheduler) return { runtime: { ...runtimeOf(card), secrets } }
-    return { runtime: { ...await scheduler.refresh(card.id, sourceId ?? undefined), secrets } }
+    if (!scheduler) return { runtime: runtimeOf(card) }
+    return { runtime: runtimeOf(card, await scheduler.refresh(card.id, sourceId ?? undefined)) }
+  }
+
+  /**
+   * 取已存在的卡片的规格（内部副本，不经 publicCard）。给动作执行、授权这些要读原始规格的地方用
+   * @param {string} id
+   * @returns {any}
+   */
+  function spec (id) {
+    return mustGet(id)
+  }
+
+  /**
+   * 授权：用户确认这张卡片上待授权的内容。获得授权的数据源立即执行一次
+   * @param {string} id
+   * @param {string[] | 'all'} fingerprints 页面上展示的待授权项的指纹；'all' 表示当前全部
+   * @returns {Promise<{ runtime: object, granted: number }>}
+   */
+  async function authorize (id, fingerprints) {
+    const card = mustGet(id)
+    if (!authz) throw cardError(ERR.BAD_REQUEST, '授权功能未启用')
+    if (fingerprints !== 'all' && !(Array.isArray(fingerprints) && fingerprints.every(item => typeof item === 'string'))) {
+      throw cardError(ERR.BAD_REQUEST, "fingerprints 必须是字符串数组或 'all'")
+    }
+    const { granted } = authz.grant(card, fingerprints)
+    if (granted > 0) {
+      log('authz.grant', { cardId: card.id, granted })
+      scheduler?.recheckAuth?.(card.id)
+      notify('auth', { ids: [card.id] })
+      await scheduler?.wait?.(card.id)
+    }
+    return { runtime: runtimeOf(card), granted }
+  }
+
+  /**
+   * 撤销授权。可以按指纹，也可以按定位（页面只知道某项内容在卡片里的位置时）；都不给则撤销这张卡片的全部授权
+   * @param {string} id
+   * @param {{ fingerprint?: unknown, where?: unknown }} [target]
+   * @returns {Promise<{ runtime: object, revoked: number }>}
+   */
+  async function revoke (id, { fingerprint, where } = {}) {
+    const card = mustGet(id)
+    if (!authz) throw cardError(ERR.BAD_REQUEST, '授权功能未启用')
+    for (const [name, value] of [['fingerprint', fingerprint], ['where', where]]) {
+      if (value !== undefined && value !== null && typeof value !== 'string') throw cardError(ERR.BAD_REQUEST, `${name} 必须是字符串`)
+    }
+    let target = fingerprint ?? undefined
+    if (target === undefined && typeof where === 'string') {
+      target = describeItems(card).find(item => item.where === where)?.fingerprint
+      if (target === undefined) throw cardError(ERR.BAD_REQUEST, `卡片上没有这项内容：${where}`)
+    }
+    const { revoked } = authz.revoke(card.id, target)
+    if (revoked > 0) {
+      log('authz.revoke', { cardId: card.id, revoked })
+      scheduler?.recheckAuth?.(card.id)
+      notify('auth', { ids: [card.id] })
+    }
+    return { runtime: runtimeOf(card), revoked }
+  }
+
+  /**
+   * 核对键是不是这张卡片声明过的密钥参数
+   * @param {any} card
+   * @param {unknown} key
+   */
+  function mustSecretKey (card, key) {
+    const declared = card.params.schema.some(item => isPlainObject(item) && item.type === 'secret' && item.key === key)
+    if (typeof key !== 'string' || !declared) throw cardError(ERR.BAD_REQUEST, `卡片没有名为 ${String(key)} 的密钥参数`)
+  }
+
+  /**
+   * 填写密钥参数。引用了它的数据源立即重跑
+   * @param {string} id
+   * @param {string} key params.schema 里类型为 secret 的参数
+   * @param {unknown} value 非空字符串
+   * @returns {Promise<{ runtime: object }>}
+   */
+  async function setSecret (id, key, value) {
+    const card = mustGet(id)
+    if (!secrets) throw cardError(ERR.BAD_REQUEST, '密钥功能未启用')
+    mustSecretKey(card, key)
+    if (typeof value !== 'string' || value === '') throw cardError(ERR.BAD_REQUEST, 'value 必须是非空字符串；清除密钥请用 DELETE')
+    try {
+      await secrets.set(card.id, key, value)
+    } catch (err) {
+      // 原因都是说得清的（超长、后端写入失败），按入参错误报给页面，不带值
+      throw cardError(ERR.BAD_REQUEST, err?.message || '密钥保存失败')
+    }
+    scheduler?.recheckSecrets?.(card.id, key)
+    notify('secret', { ids: [card.id] })
+    await scheduler?.wait?.(card.id)
+    return { runtime: runtimeOf(card) }
+  }
+
+  /**
+   * 清除密钥参数
+   * @param {string} id
+   * @param {string} key
+   * @returns {Promise<{ runtime: object }>}
+   */
+  async function removeSecret (id, key) {
+    const card = mustGet(id)
+    if (!secrets) throw cardError(ERR.BAD_REQUEST, '密钥功能未启用')
+    mustSecretKey(card, key)
+    try {
+      await secrets.remove(card.id, key)
+    } catch (err) {
+      throw cardError(ERR.BAD_REQUEST, err?.message || '密钥清除失败')
+    }
+    scheduler?.recheckSecrets?.(card.id, key)
+    notify('secret', { ids: [card.id] })
+    return { runtime: runtimeOf(card) }
+  }
+
+  /**
+   * 取出卡片里某一处的动作，连同各数据源的当前数据（执行动作时展开模板用）
+   * @param {string} id
+   * @param {unknown} where 'onClick'、'rules.<规则 id>.actions.<序号>' 或 'view.children.<序号>.action'
+   * @returns {{ card: any, action: any, ruleId?: string, where: string, data: Record<string, unknown> }}
+   */
+  function actionAt (id, where) {
+    const card = mustGet(id)
+    if (typeof where !== 'string' || where === '') throw cardError(ERR.BAD_REQUEST, 'where 必须是字符串')
+    const hit = locate(card, where)
+    if (!hit || hit.scope !== 'action') throw cardError(ERR.BAD_REQUEST, `卡片上没有这个动作：${where}`)
+    return { card, action: hit.action, ruleId: hit.ruleId, where, data: baseRuntime(card).data }
   }
 
   return {
@@ -404,6 +572,12 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler } 
     updateLayouts,
     exportCards,
     importCards,
-    refresh
+    refresh,
+    spec,
+    authorize,
+    revoke,
+    setSecret,
+    removeSecret,
+    actionAt
   }
 }

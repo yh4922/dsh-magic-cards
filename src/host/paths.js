@@ -23,8 +23,8 @@ export function resolveDshHome (env = process.env) {
 /**
  * 计算插件用到的全部路径（只计算，不创建）
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string }}
- *   workspaceDir 是建卡 / 改卡会话的专用工作目录，发起会话时才创建
+ * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string, settingsFile: string, secretsFile: string, authzFile: string, rulesStateFile: string, notificationsFile: string, runsFile: string }}
+ *   workspaceDir 是建卡 / 改卡会话的专用工作目录，发起会话时才创建；secretsFile 只在宿主没有凭据服务时才会用到
  */
 export function resolvePaths (env = process.env) {
   const home = resolveDshHome(env)
@@ -37,7 +37,13 @@ export function resolvePaths (env = process.env) {
     devLogFile: path.join(logsDir, 'dev.log'),
     cardsFile: path.join(dataDir, 'cards.json'),
     historyFile: path.join(dataDir, 'history.json'),
-    workspaceDir: path.join(dataDir, 'workspace')
+    workspaceDir: path.join(dataDir, 'workspace'),
+    settingsFile: path.join(dataDir, 'settings.json'),
+    secretsFile: path.join(dataDir, 'secrets.json'),
+    authzFile: path.join(dataDir, 'authz.json'),
+    rulesStateFile: path.join(dataDir, 'rules-state.json'),
+    notificationsFile: path.join(dataDir, 'notifications.json'),
+    runsFile: path.join(dataDir, 'runs.json')
   }
 }
 

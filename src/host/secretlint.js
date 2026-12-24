@@ -195,16 +195,27 @@ export function findSecretIssues (card) {
     if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
     rule.actions.forEach((action, i) => checkTarget(action, `rules.${index}.actions.${i}`, add))
   })
+  // 按钮组件上的动作同样在宿主端执行，按动作检查；它是视图里唯一允许出现密钥引用的地方
+  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
+  const buttonActions = []
+  children.forEach((child, index) => {
+    if (!isPlainObject(child) || child.type !== 'button' || !isPlainObject(child.action)) return
+    buttonActions.push(child.action)
+    checkTarget(child.action, `view.children.${index}.action`, add)
+  })
 
   // 引用了没声明的密钥：用户在设置里找不到地方填，卡片永远取不到数据
-  const refs = collectRefs({ sources: card.sources, onClick: card.onClick, rules: card.rules })
+  const refs = collectRefs({ sources: card.sources, onClick: card.onClick, rules: card.rules, buttons: buttonActions })
   for (const ref of refs) {
     if (!ref.startsWith('secret.')) continue
     const key = ref.slice('secret.'.length)
     if (!secretKeys.has(key)) add('params.schema', `引用了 {{secret.${key}}}，但 params.schema 里没有 key 为 ${key}、type 为 secret 的参数`)
   }
   // 密钥只在宿主端展开，写进视图只会原样显示成一串花括号
-  if (collectRefs(card.view).some(ref => ref === 'secret' || ref.startsWith('secret.'))) {
+  const shown = isPlainObject(card.view)
+    ? { ...card.view, children: children.map(child => (isPlainObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+    : card.view
+  if (collectRefs(shown).some(ref => ref === 'secret' || ref.startsWith('secret.'))) {
     add('view', '视图里不能引用 {{secret.…}}：密钥只在宿主端取数时使用，不会也不应该显示在卡片上')
   }
   return errors

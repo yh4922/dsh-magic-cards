@@ -1,5 +1,5 @@
 /*
- * @Description: 开发期自检测试：形状压缩不泄露内容，触发文件同一 nonce 只跑一次
+ * @Description: 开发期自检测试：形状压缩不泄露内容，触发文件同一 nonce 只跑一次，action 用例绕过授权执行一次动作
  * @Author: Yohann
  * @Date: 2026-12-24 18:30:00
  * @FilePath: /test/host-selftest.test.js
@@ -10,6 +10,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, test } from 'node:test'
+import { createActionRunner } from '../src/host/actions/index.js'
+import { createAuthz } from '../src/host/authz.js'
+import { createNotifyCenter } from '../src/host/notify.js'
 import { shapeOf, startSelfTest } from '../src/host/selftest.js'
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcx-selftest-'))
@@ -49,4 +52,44 @@ test('startSelfTest：没有触发文件时什么都不做；有则逐个执行�
   startSelfTest({ registry, devlog, ctx: {}, paths })
   await delay(30)
   assert.equal(calls.length, 3, '同一 nonce 不会再跑')
+})
+
+test('startSelfTest：action 用例绕过授权直接执行一次动作，只记形状；notify 另记桌面通知的发送结果', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, 'action-'))
+  const events = []
+  const devlog = { write: (event, data) => { events.push({ event, data }); return true } }
+  const desktopCalls = []
+  const execs = []
+  const notify = createNotifyCenter({ desktop: async input => { desktopCalls.push(input); return { ok: false, error: '退出码 1：没有通知权限' } } })
+  const runner = createActionRunner({
+    authz: createAuthz(),
+    notify,
+    exec: async options => { execs.push(options.file); return { code: 0, stdout: Buffer.from('私密输出'), stderr: Buffer.alloc(0), ms: 2 } }
+  })
+  fs.writeFileSync(path.join(dir, 'dev-selftest.json'), JSON.stringify({
+    nonce: 'm6',
+    cases: [
+      { op: 'action', label: '通知', action: { type: 'notify', title: '自检 {{main.n}}', body: '正文' }, data: { main: { n: 7 } } },
+      { op: 'action', label: '命令', action: { type: 'command', command: 'whoami' } },
+      { op: 'action', label: '坏地址', action: { type: 'webhook', url: 'ftp://example.com/x' } },
+      { op: 'action', label: '页面端', action: { type: 'detail' } }
+    ]
+  }))
+  startSelfTest({ registry: { run: async () => ({}) }, devlog, ctx: {}, paths: { dataDir: dir }, actions: () => runner })
+  await delay(120)
+  const cases = events.filter(item => item.event === 'selftest.case').map(item => item.data)
+  assert.deepEqual(cases.map(item => [item.op, item.type, item.label, item.ok]), [['action', 'notify', '通知', true], ['action', 'command', '命令', true], ['action', 'webhook', '坏地址', false], ['action', 'detail', '页面端', true]])
+  assert.deepEqual(cases[0].desktop, { ok: false, error: '退出码 1：没有通知权限' }, '桌面通知的发送结果原样记下')
+  assert.deepEqual(desktopCalls, [{ title: '开发期自检：自检 7', body: '正文', appId: null }])
+  assert.deepEqual(execs, ['whoami'], '没有授权记录也执行了：自检绕过授权')
+  assert.deepEqual(cases[1].shape, { ok: 'boolean', message: 'string(11)', output: 'string(4)' })
+  assert.equal(JSON.stringify(cases[1]).includes('私密输出'), false, '命令输出只记形状')
+  assert.match(cases[2].error, /只支持 http/)
+  assert.deepEqual(cases[3].shape, { client: { type: 'string(6)' } })
+
+  // 没装配动作执行器时如实记录
+  fs.writeFileSync(path.join(dir, 'dev-selftest.json'), JSON.stringify({ nonce: 'm6-bare', cases: [{ op: 'action', action: { type: 'notify', title: 'x' } }] }))
+  startSelfTest({ registry: { run: async () => ({}) }, devlog, ctx: {}, paths: { dataDir: dir } })
+  await delay(60)
+  assert.deepEqual({ ok: events.at(-2).data.ok, error: events.at(-2).data.error }, { ok: false, error: '动作功能未启用' })
 })

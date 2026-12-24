@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、数据源清单与试跑、调度统计、建卡会话与模板，响应体统一 { code, msg, data }
+ * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、点击与动作试跑、授权、密钥、运行记录、通知中心、插件设置、数据源清单与试跑、调度统计、建卡会话与模板，响应体统一 { code, msg, data }
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/routes.js
@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isPlainObject } from '../shared/util.js'
 import { API_BASE, PKG_NAME } from './meta.js'
+import { SMTP_PASSWORD } from './secrets.js'
 import { listTemplates } from './sessions.js'
 
 export const MAX_HELLO_BYTES = 16384
@@ -214,7 +215,20 @@ function readApiBody (req) {
 /**
  * 创建卡片接口的分发函数：一条前缀路由进来，按「方法 + 路径」分给业务层。
  * 业务层抛出的带 code 的错误在这里统一转成 { code, msg, data } 与对应的 HTTP 状态码。
- * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function }, scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>, registry?: ReturnType<typeof import('./registry.js').createRegistry>, sessions?: ReturnType<typeof import('./sessions.js').createSessionLauncher> }} rt
+ * @param {{
+ *   cards: ReturnType<typeof import('./cards.js').createCardService>,
+ *   devlog?: { write: Function },
+ *   scheduler?: ReturnType<typeof import('./scheduler.js').createScheduler>,
+ *   registry?: ReturnType<typeof import('./registry.js').createRegistry>,
+ *   sessions?: ReturnType<typeof import('./sessions.js').createSessionLauncher>,
+ *   actions?: ReturnType<typeof import('./actions/index.js').createActionRunner>,
+ *   authz?: ReturnType<typeof import('./authz.js').createAuthz>,
+ *   secrets?: ReturnType<typeof import('./secrets.js').createSecrets>,
+ *   notify?: ReturnType<typeof import('./notify.js').createNotifyCenter>,
+ *   settings?: ReturnType<typeof import('./settings.js').createSettings>,
+ *   mailer?: ReturnType<typeof import('./mailer.js').createMailer>,
+ *   runs?: ReturnType<typeof import('./runs.js').createRuns>
+ * }} rt 除 cards 外都可缺省：缺哪个模块，对应的接口就如实报 503
  * @returns {(req: any, res: any, peer?: any) => Promise<void>}
  */
 export function createApiDispatcher (rt) {
@@ -227,6 +241,47 @@ export function createApiDispatcher (rt) {
   const mustScheduler = () => {
     if (!rt.scheduler) throw apiError(503, CODE_UNAVAILABLE, '调度器未启用')
     return rt.scheduler
+  }
+
+  /** 取一个可选模块，没装配时报 503 */
+  const must = (name, label) => {
+    if (!rt[name]) throw apiError(503, CODE_UNAVAILABLE, `${label}未启用`)
+    return rt[name]
+  }
+
+  /** 读取必须是对象的 JSON 请求体 */
+  async function readObjectBody (req, hint) {
+    const body = await readApiBody(req)
+    if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, `请求体必须是 ${hint} 对象`)
+    return body
+  }
+
+  /**
+   * 执行卡片上某一处的动作并整理成给页面的结果：
+   * 页面端动作（detail、link）只回 { client }；宿主端动作回 { ok, message, … }，待授权时带 pending: true。
+   * 动作自身的失败是正常结果（HTTP 200、code 0），页面按 ok 提示。
+   * @param {string} id
+   * @param {unknown} where
+   * @param {'click' | 'test'} trigger
+   */
+  async function runActionAt (id, where, trigger) {
+    const runner = must('actions', '动作功能')
+    const target = cards.actionAt(id, where)
+    const result = await runner.run(target.card, target.action, { trigger, ruleId: target.ruleId, where: target.where, data: target.data })
+    return isPlainObject(result?.client) ? { client: result.client } : result
+  }
+
+  /** 给页面的设置：设置本身 + SMTP 密码是否已填 + 今天用掉的 AI 次数 + 宿主平台（页面据此决定显示哪些通知选项） */
+  function settingsView () {
+    const settings = must('settings', '设置功能')
+    const current = settings.get()
+    return {
+      notify: current.notify,
+      ai: { dailyLimit: current.ai.dailyLimit, usedToday: settings.aiUsedToday() },
+      smtp: current.smtp,
+      smtpPasswordSet: rt.secrets?.has(null, SMTP_PASSWORD) === true,
+      platform: process.platform
+    }
   }
 
   /**
@@ -254,7 +309,7 @@ export function createApiDispatcher (rt) {
    */
   async function route (req, segments, query) {
     const method = req.method
-    const [head, second, third] = segments
+    const [head, second, third, fourth] = segments
 
     if (head === 'cards' && segments.length === 1) {
       if (method === 'GET') return { list: cards.list(), softLimit: cards.softLimit }
@@ -280,6 +335,110 @@ export function createApiDispatcher (rt) {
       if (method !== 'POST') throw badMethod('POST')
       const body = await readOptionalBody(req)
       return cards.refresh(second, body.sourceId)
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'click') {
+      if (method !== 'POST') throw badMethod('POST')
+      await readOptionalBody(req)
+      return runActionAt(second, 'onClick', 'click')
+    }
+    if (head === 'cards' && segments.length === 4 && third === 'actions' && fourth === 'run') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readObjectBody(req, '{ where }')
+      return runActionAt(second, body.where, 'test')
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'authorize') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readObjectBody(req, '{ fingerprints }')
+      const { runtime } = await cards.authorize(second, body.fingerprints)
+      return { runtime }
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'revoke') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readOptionalBody(req)
+      const { runtime } = await cards.revoke(second, { fingerprint: body.fingerprint, where: body.where })
+      return { runtime }
+    }
+    if (head === 'cards' && segments.length === 4 && third === 'secrets') {
+      if (method === 'PUT') {
+        const body = await readObjectBody(req, '{ value }')
+        return cards.setSecret(second, fourth, body.value)
+      }
+      if (method === 'DELETE') return cards.removeSecret(second, fourth)
+      throw badMethod('PUT、DELETE')
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'runs') {
+      if (method !== 'GET') throw badMethod('GET')
+      // 先确认卡片存在：不存在的 id 应该是 404，而不是一个空列表
+      const { id } = cards.spec(second)
+      return { list: must('runs', '运行记录').list(id) }
+    }
+    if (head === 'authz' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      const titles = new Map(cards.list().map(item => [item.card.id, item.card.title]))
+      const list = must('authz', '授权功能').listGrants().map(grant => ({
+        cardId: grant.cardId,
+        cardTitle: titles.get(grant.cardId) ?? '',
+        kind: grant.kind,
+        where: grant.where,
+        value: grant.value,
+        grantedAt: grant.grantedAt,
+        fingerprint: grant.fingerprint
+      }))
+      return { list }
+    }
+    if (head === 'notifications' && segments.length === 1) {
+      const center = must('notify', '通知中心')
+      if (method === 'GET') return center.list()
+      if (method === 'DELETE') return center.clear()
+      throw badMethod('GET、DELETE')
+    }
+    if (head === 'notifications' && segments.length === 2 && second === 'read') {
+      if (method !== 'POST') throw badMethod('POST')
+      const body = await readObjectBody(req, '{ ids?, all? }')
+      if (body.ids !== undefined && !(Array.isArray(body.ids) && body.ids.every(id => typeof id === 'string'))) throw apiError(400, CODE_BAD_REQUEST, 'ids 必须是字符串数组')
+      if (body.all !== undefined && typeof body.all !== 'boolean') throw apiError(400, CODE_BAD_REQUEST, 'all 必须是布尔值')
+      return must('notify', '通知中心').markRead({ ids: body.ids, all: body.all })
+    }
+    if (head === 'settings' && segments.length === 1) {
+      if (method === 'GET') return settingsView()
+      if (method === 'PUT') {
+        must('settings', '设置功能').update(await readApiBody(req))
+        return settingsView()
+      }
+      throw badMethod('GET、PUT')
+    }
+    if (head === 'settings' && segments.length === 2 && second === 'smtp-password') {
+      if (method !== 'PUT') throw badMethod('PUT')
+      const secrets = must('secrets', '密钥功能')
+      const body = await readObjectBody(req, '{ value }')
+      if (typeof body.value !== 'string') throw apiError(400, CODE_BAD_REQUEST, 'value 必须是字符串（空串表示清除）')
+      try {
+        if (body.value === '') await secrets.remove(null, SMTP_PASSWORD)
+        else await secrets.set(null, SMTP_PASSWORD, body.value)
+      } catch (err) {
+        throw apiError(400, CODE_BAD_REQUEST, err?.message || '密码保存失败')
+      }
+      return { smtpPasswordSet: secrets.has(null, SMTP_PASSWORD) }
+    }
+    if (head === 'settings' && segments.length === 2 && second === 'smtp-test') {
+      if (method !== 'POST') throw badMethod('POST')
+      const mailer = must('mailer', '邮件功能')
+      const body = await readObjectBody(req, '{ to }')
+      // 发不出去是测试的正常结果，放在 data.ok 里，页面直接把原因显示给用户
+      try {
+        const sent = await mailer.send({ to: body.to, subject: '魔法卡片测试邮件', text: '这是一封来自 DSH 魔法卡片的测试邮件。收到它说明 SMTP 设置可用。' })
+        return { ok: true, message: `已发送给 ${sent.to.join('、')}` }
+      } catch (err) {
+        return { ok: false, message: err?.message || '发送失败' }
+      }
+    }
+    if (head === 'settings' && segments.length === 2 && second === 'notify-test') {
+      if (method !== 'POST') throw badMethod('POST')
+      await readOptionalBody(req)
+      const { sent } = must('notify', '通知中心').push({ title: '测试通知', body: '这是一条来自魔法卡片的测试通知。', level: 'info' })
+      const desktop = await sent
+      const tail = desktop.ok ? '系统通知已发出' : `系统通知没有发出：${desktop.skipped ?? desktop.error ?? '未知原因'}`
+      return { ok: true, message: `已写入通知中心，${tail}`, desktop }
     }
     if (head === 'sources' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')

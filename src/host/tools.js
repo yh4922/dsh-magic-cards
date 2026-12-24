@@ -107,8 +107,9 @@ function savedResult (entry, verb) {
   const pendingAuth = Array.isArray(runtime?.pendingAuth) ? runtime.pendingAuth : []
   const secrets = Object.keys(isPlainObject(runtime?.secrets) ? runtime.secrets : {}).filter(key => runtime.secrets[key] !== true)
   const notes = [`卡片已${verb}，可在左侧「魔法卡片」看板查看。数据源在后台取数，用 ${TOOL_PREFIX}get 可以看到运行状态。`]
-  if (pendingAuth.length > 0) notes.push(`有 ${pendingAuth.length} 项内容要用户在看板上授权后才会执行，请把 pendingAuth 原文告诉用户。`)
-  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填。`)
+  // 授权与填密钥只能由用户本人在看板上完成，这里没有、也不会有对应的工具：如实告诉模型，免得它去找别的办法
+  if (pendingAuth.length > 0) notes.push(`有 ${pendingAuth.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里的 value 原文告诉用户。`)
+  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）。`)
   return { ok: true, id: card.id, title: card.title, layout: card.layout, pendingAuth, secrets, note: notes.join('') }
 }
 
@@ -128,7 +129,8 @@ function runtimeSummary (runtime) {
     ...(truncated ? { dataTruncated: true } : {}),
     historyPoints: history,
     pendingAuth: runtime?.pendingAuth ?? [],
-    secrets: runtime?.secrets ?? {}
+    secrets: runtime?.secrets ?? {},
+    rules: runtime?.rules ?? {}
   }
 }
 
@@ -181,7 +183,7 @@ export function createTools (rt) {
       return { ok: true, topic: args.topic, text: readReference(args.topic) }
     }),
 
-    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。', {
+    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。system 的 cpu、net 会采两次样（约多等 0.6 秒）以给出真实读数。', {
       required: ['type', 'config'],
       properties: {
         type: { type: 'string', enum: [...SOURCE_TYPES], description: `数据源类型。${GATED_SOURCE_TYPES.join('、')} 要用户授权后才会执行，不能试跑` },
@@ -221,13 +223,13 @@ export function createTools (rt) {
       const patch = stripHostFields(args.patch)
       // 密钥检查要看改完之后的整张卡片：只改 sources 时，密钥参数的声明在原规格的 params 里
       const current = cards.get(args.id).card
-      return secretGate({ ...current, ...patch }) ?? savedResult(cards.update(args.id, patch), '修改')
+      return secretGate({ ...current, ...patch }) ?? savedResult(cards.update(args.id, patch, { by: 'ai' }), '修改')
     }),
 
-    tool('get', '返回一张卡片的完整规格与运行状态：各数据源最近一次是否成功及失败原因、当前数据（较大时压缩）、历史采样点数、待授权内容、密钥参数是否已填写。', {
+    tool('get', '返回一张卡片的完整规格与运行状态：各数据源最近一次是否成功及失败原因、当前数据（较大时压缩）、历史采样点数、待授权内容、密钥参数是否已填写（只有是 / 否，取不到真实值）、各条规则上次触发的时间与当前是否成立。', {
       required: ['id'],
       properties: { id: { type: 'string', description: '卡片 id' } }
-    }, jsonOutput('{ ok, card, runtime: { status, data, historyPoints, pendingAuth, secrets } }'), async args => {
+    }, jsonOutput('{ ok, card, runtime: { status, data, historyPoints, pendingAuth, secrets, rules } }'), async args => {
       const entry = cards.get(args.id)
       return { ok: true, card: entry.card, runtime: runtimeSummary(entry.runtime) }
     }),

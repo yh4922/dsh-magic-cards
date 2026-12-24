@@ -21,6 +21,9 @@ import { PROMPT_MAX, SPEC_INLINE_MAX, TEMPLATES, WORKSPACE_TITLE, buildDraft, cr
 import { createCardStore } from '../src/host/store.js'
 import { createTools } from '../src/host/tools.js'
 
+// 这个文件会真的装配宿主入口：明确关掉系统通知，测试进程里绝不能弹出来
+process.env.MCX_DISABLE_DESKTOP = '1'
+
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcx-sessions-'))
 const stores = []
 after(async () => {
@@ -358,7 +361,7 @@ test('routes：GET /templates 返回模板清单，POST /sessions 返回发起�
   assert.equal((await bare('GET', '/templates')).status, 200)
 })
 
-test('routes：GET /cards 的 runtime 带 secrets，每个密钥参数一项，本里程碑恒为 false', async () => {
+test('routes：GET /cards 的 runtime 带 secrets，每个密钥参数一项，没接密钥模块时恒为 false', async () => {
   const { cards, devlog } = setupCards()
   const call = httpCall(createApiDispatcher({ cards, devlog }))
   const made = cards.create(sample({ params: { schema: [{ key: 'url', type: 'url' }, { key: 'token', type: 'secret' }, { key: 'pass', type: 'secret' }], values: { url: 'https://x' } } }))
@@ -487,12 +490,12 @@ test('host 入口：可选服务齐全时注册 skill 与工具，并在 host.ap
   }
   const ctx = fakeHostCtx(services)
   const { applied, paths } = applyWith(ctx, { toolScope: 'global' })
-  assert.deepEqual(ctx.injected, [['skills'], ['tools']])
+  assert.deepEqual(ctx.injected, [['credentials'], ['skills'], ['tools']])
   assert.deepEqual(skills, ['magic-cards'])
   assert.equal(toolNames.size, 7)
   assert.deepEqual(applied.data.skill, { ok: true })
   assert.deepEqual(applied.data.tools, { count: 7, scope: 'global' })
-  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, workingDirectory: false, systemPrompt: false })
+  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, workingDirectory: false, systemPrompt: false, credentials: false })
   assert.equal(paths.workspaceDir, path.join(paths.dataDir, 'workspace'))
   assert.equal(fs.existsSync(paths.workspaceDir), false, '专用工作目录到发起会话时才创建')
 

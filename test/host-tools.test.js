@@ -178,12 +178,13 @@ test('tools：create 成功返回 id、标题、待授权与待填密钥，创�
     })
   })
   assert.equal(gated.ok, true, JSON.stringify(gated))
-  assert.deepEqual(gated.pendingAuth, [
+  assert.deepEqual(gated.pendingAuth.map(({ fingerprint, ...rest }) => rest), [
     { kind: 'command', where: 'sources.cmd', value: 'git status\nD:/repo' },
     { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://example.com/hook' }
   ])
   assert.deepEqual(gated.secrets, ['token'])
-  assert.match(gated.note, /2 项内容要用户在看板上授权/)
+  assert.match(gated.note, /2 项内容要用户本人在看板上授权/)
+  assert.match(gated.note, /无法代为授权/)
   assert.match(gated.note, /密钥参数 token/)
 })
 
@@ -339,7 +340,7 @@ test('tools：get 返回规格与运行态摘要，list 返回精简列表，del
   assert.equal(got.ok, true)
   assert.equal(got.card.id, a.id)
   assert.equal(got.card.title, '甲')
-  assert.deepEqual(Object.keys(got.runtime), ['status', 'data', 'historyPoints', 'pendingAuth', 'secrets'])
+  assert.deepEqual(Object.keys(got.runtime), ['status', 'data', 'historyPoints', 'pendingAuth', 'secrets', 'rules'])
   assert.deepEqual(got.runtime.data.main, { price: 12 })
   assert.equal(got.runtime.status.api.ok, true)
   assert.deepEqual(got.runtime.status.cmd, { ok: false, pending: true, error: '待授权' })

@@ -1,5 +1,5 @@
 /*
- * @Description: 实时通道：经 WebSocket 把数据源结果与卡片变更推给页面，按页面上报的可见性过滤，并对同一数据源的推送做合并
+ * @Description: 实时通道：经 WebSocket 把数据源结果、卡片变更与通知推给页面，数据按页面上报的可见性过滤并对同一数据源的推送做合并，通知发给所有连接
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/host/realtime.js
@@ -29,13 +29,14 @@ const SENT_SWEEP_SIZE = 256
  *   WebSocketServer: any,
  *   scheduler?: { on: Function, setVisible: Function, dropClient: Function },
  *   cards?: { subscribe: Function },
+ *   notify?: { on: Function },
  *   devlog?: { write: Function },
  *   now?: () => number,
  *   coalesceMs?: number,
  *   pingMs?: number
  * }} options WebSocketServer 来自 ws 包，由调用方动态加载后传入
  */
-export function createRealtime ({ WebSocketServer, scheduler, cards, devlog, now = Date.now, coalesceMs = COALESCE_MS, pingMs = PING_INTERVAL_MS } = {}) {
+export function createRealtime ({ WebSocketServer, scheduler, cards, notify, devlog, now = Date.now, coalesceMs = COALESCE_MS, pingMs = PING_INTERVAL_MS } = {}) {
   if (typeof WebSocketServer !== 'function') throw new Error('createRealtime 需要 WebSocketServer')
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   // 超过上限的帧由 ws 直接以 1009 关闭连接，不会进到 message 回调
@@ -248,6 +249,9 @@ export function createRealtime ({ WebSocketServer, scheduler, cards, devlog, now
   const offCards = cards?.subscribe?.(event => {
     broadcast({ type: 'cards.changed', reason: event.reason, ids: event.ids })
   })
+  // 通知帧（notify.new / notify.state）发给所有连接，包括上报了 visible: false 的：
+  // 看板没打开时，页面要靠它更新侧栏入口上的未读角标
+  const offNotify = notify?.on?.(frame => { broadcast(frame) })
 
   // 一个定时器照看所有连接：上一轮没回 pong 的直接断开，其余再发一轮 ping
   const heartbeat = setInterval(() => {
@@ -280,6 +284,7 @@ export function createRealtime ({ WebSocketServer, scheduler, cards, devlog, now
     clearInterval(heartbeat)
     try { offData?.() } catch {}
     try { offCards?.() } catch {}
+    try { offNotify?.() } catch {}
     for (const conn of [...conns.values()]) {
       clearPending(conn)
       try { scheduler?.dropClient(conn.id) } catch {}

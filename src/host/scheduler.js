@@ -1,5 +1,5 @@
 /*
- * @Description: 统一调度器：以「卡片 id + 数据源 id」为任务，单一时钟、并发上限、同配置去重、最小间隔、可见性降频、失败退避、授权闸门
+ * @Description: 统一调度器：以「卡片 id + 数据源 id」为任务，单一时钟、并发上限、同配置去重、最小间隔、可见性降频、失败退避、授权闸门、密钥展开
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/host/scheduler.js
@@ -10,7 +10,11 @@ import { sensitiveItems } from '../shared/spec.js'
 import { getPath, renderDeep } from '../shared/template.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { GATED_SOURCE_TYPES } from './authz.js'
+import { scrubDeep, scrubText, secretRefs } from './secrets.js'
 import { staticValue } from './sources/static.js'
+import { stableStringify } from './stable.js'
+
+export { stableStringify }
 
 /** 时钟两次唤醒之间的最小间隔（毫秒） */
 export const MIN_WAKE_MS = 250
@@ -32,6 +36,10 @@ export const DATA_MAX_CHARS = 200000
 
 const PENDING_TEXT = '待授权'
 const GATED_TEST_TEXT = '该类型需要授权后才能运行'
+/** system 的 CPU 使用率与网络速率要两次采样求差：试跑时首次采样为空就隔这么久再采一次（毫秒） */
+export const SYSTEM_RESAMPLE_MS = 600
+/** 授权、填密钥后等相关数据源出结果的最长时间（毫秒） */
+export const SETTLE_WAIT_MS = 3000
 // 固定时刻的任务失败后的重试起步间隔：不能等到明天同一时刻才再试
 const TIMES_RETRY_MS = 60000
 const HISTORY_FIELDS_MAX = 8
@@ -39,19 +47,6 @@ const ERROR_MAX_CHARS = 500
 const VISIBLE_IDS_MAX = 500
 // 不占抓取并发名额的类型：system 只是本机采样，被几个慢接口堵住的话「秒级跳动」就没了
 const UNLIMITED_TYPES = new Set(['system'])
-
-/**
- * 键顺序无关的序列化，用来判断两份配置是否「完全相同」
- * @param {unknown} value
- * @returns {string}
- */
-export function stableStringify (value) {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-  if (isPlainObject(value)) {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value) ?? 'null'
-}
 
 /**
  * 间隔任务的下一次到期时间，对齐到「间隔的整数倍」时刻。
@@ -102,7 +97,8 @@ function historySpec (source) {
  * @param {{
  *   registry: { has: (type: string) => boolean, run: (type: string, config: unknown, env: object) => Promise<unknown> },
  *   history?: { record: Function, get: Function, prune: Function, dropCard: Function },
- *   authz?: { isAllowed: (card: unknown, item: unknown) => boolean },
+ *   authz?: { isAllowed: (card: unknown, item: unknown) => boolean, pending?: (card: unknown) => object[] },
+ *   secrets?: { has: (cardId: string, key: string) => boolean, get: (cardId: string, key: string) => string | undefined },
  *   devlog?: { write: Function },
  *   ctx?: any,
  *   paths?: object,
@@ -116,6 +112,7 @@ export function createScheduler ({
   registry,
   history,
   authz,
+  secrets,
   devlog,
   ctx,
   paths,
@@ -145,6 +142,8 @@ export function createScheduler ({
   let visibleCards = new Set()
   /** @type {Set<(event: object) => void>} */
   const listeners = new Set()
+  /** @type {Set<(result: object) => void>} 每次执行（或被跳过）的结果，给规则引擎与运行记录 */
+  const resultListeners = new Set()
   /** @type {Set<AbortController>} 试跑中的执行，卸载时一并取消 */
   const testRuns = new Set()
   const counters = { executed: 0, deduped: 0, failed: 0 }
@@ -162,8 +161,15 @@ export function createScheduler ({
   /** 传给数据源的运行环境 */
   const envOf = signal => ({ signal, secrets: {}, devlog, ctx, paths })
 
-  /** 模板作用域：本里程碑只展开卡片参数；密钥引用原样保留，等凭据模块接入 */
+  /** 模板作用域：卡片参数。不带密钥，所以 {{secret.x}} 原样保留（算签名、判断配置是否变化时用） */
   const scopeOf = card => ({ params: isPlainObject(card?.params?.values) ? card.params.values : {} })
+
+  /** 把一次执行（或跳过）的结果交给规则引擎与运行记录。监听方出错不影响调度 */
+  function report (result) {
+    for (const listener of resultListeners) {
+      try { listener(result) } catch (err) { log('scheduler.result.failed', { message: messageOf(err) }) }
+    }
+  }
 
   /**
    * 敏感数据源是否被授权闸门拦下。找不到对应的敏感条目、或闸门自己出错，都按未授权处理
@@ -186,6 +192,20 @@ export function createScheduler ({
     task.blocked = true
     task.dueAt = null
     task.status = { ok: false, pending: true, error: PENDING_TEXT }
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: PENDING_TEXT })
+  }
+
+  /**
+   * 引用的密钥还没填：不执行、不再排期，保留之前的数据。用户填好后由 recheckSecrets 重新执行
+   * @param {any} task
+   * @param {string} key 缺的那个密钥参数
+   */
+  function markMissingSecret (task, key) {
+    const error = `密钥「${key}」未设置`
+    task.dueAt = null
+    task.status = { ok: false, error }
+    emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: error })
   }
 
   /**
@@ -303,6 +323,7 @@ export function createScheduler ({
     const event = { type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } }
     if (points) event.history = points
     emit(event)
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: error === null, error: error ?? undefined, ms: at - startedAt, failures: task.failures, data: task.data ?? null })
   }
 
   /** 结果太大时给出的失败原因；大小合适返回 null */
@@ -326,6 +347,11 @@ export function createScheduler ({
       if (error === null) {
         payload = cloneJson(data) ?? null
         error = oversize(payload)
+      }
+      if (job.secretValues.size > 0) {
+        // 接口把请求原样回显、命令把参数打印出来、报错里带着完整地址……密钥都可能混进结果，推给页面之前抹掉
+        if (error !== null) error = scrubText(error, job.secretValues)
+        else payload = scrubDeep(payload, job.secretValues)
       }
       for (const task of job.tasks) {
         task.job = null
@@ -387,13 +413,27 @@ export function createScheduler ({
     }
     task.blocked = false
     const card = cardsById.get(task.cardId)?.card
-    const config = renderDeep(task.source.config, scopeOf(card))
+    const scope = scopeOf(card)
     if (task.type === 'static') {
-      // 不需要抓取，当场出结果，不占并发名额
+      // 不需要抓取，当场出结果，不占并发名额。静态内容会原样显示在卡片上，所以不给它展开密钥
       const t = now()
-      settle(task, null, staticValue(config), t, t)
+      settle(task, null, staticValue(renderDeep(task.source.config, scope)), t, t)
       return null
     }
+    const used = []
+    if (task.secretKeys.length > 0) {
+      const missing = task.secretKeys.find(name => secrets?.has(task.cardId, name) !== true)
+      if (missing !== undefined) {
+        markMissingSecret(task, missing)
+        return null
+      }
+      scope.secret = {}
+      for (const name of task.secretKeys) {
+        scope.secret[name] = secrets.get(task.cardId, name)
+        used.push(scope.secret[name])
+      }
+    }
+    const config = renderDeep(task.source.config, scope)
     const key = `${task.type}\n${stableStringify(config)}`
     let job = inflight.get(key) || queuedByKey.get(key)
     if (job) {
@@ -401,10 +441,11 @@ export function createScheduler ({
     } else {
       let resolve
       const promise = new Promise(done => { resolve = done })
-      job = { key, type: task.type, config, tasks: new Set(), startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
+      job = { key, type: task.type, config, tasks: new Set(), secretValues: new Set(), startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
       queue.push(job)
       queuedByKey.set(key, job)
     }
+    for (const value of used) job.secretValues.add(value)
     job.tasks.add(task)
     task.job = job
     return job
@@ -496,6 +537,8 @@ export function createScheduler ({
       task.status = { ok: true, at: iso(t) }
       task.okAt = t
       task.lastRunAt = t
+      // 这也是一次结果：规则引擎要据此求值（静态内容只在建卡与改卡时变，不报的话它上面的规则永远不会触发）
+      report({ cardId: task.cardId, sourceId: task.sourceId, ok: true, error: undefined, ms: 0, failures: 0, data: task.data ?? null })
     }
     task.dueAt = plan(task)
   }
@@ -546,6 +589,8 @@ export function createScheduler ({
           stepMs: seconds !== null ? Math.max(1, Math.round(seconds * 1000)) : null,
           historyFields: spec.fields,
           historyMax: spec.max,
+          // 签名里含整份配置，配置不变任务就沿用，所以引用了哪些密钥只需在建任务时算一次
+          secretKeys: source.type === 'static' ? [] : secretRefs(source.config),
           dueAt: null,
           lastRunAt: null,
           lastManualAt: null,
@@ -669,6 +714,7 @@ export function createScheduler ({
   /** 一张卡片当前仍待授权的敏感内容 */
   function pendingAuthOf (card) {
     try {
+      if (typeof authz?.pending === 'function') return authz.pending(card)
       return sensitiveItems(card).filter(item => authz?.isAllowed(card, item) !== true)
     } catch {
       return []
@@ -734,7 +780,26 @@ export function createScheduler ({
   }
 
   /**
-   * 授权状态变化后重新检查一张卡片的敏感数据源（授权模块接入后使用）
+   * 让一个任务立即执行一次（授权通过、密钥填好之后）。隐藏的卡片不执行，只按常规排期
+   * @param {any} task
+   */
+  function kick (task) {
+    const entry = cardsById.get(task.cardId)
+    if (!entry || task.job) return
+    if (entry.hidden) {
+      task.dueAt = plan(task)
+      return
+    }
+    const t = now()
+    try {
+      enqueue(task)
+    } catch (err) {
+      settle(task, messageOf(err), undefined, t, t)
+    }
+  }
+
+  /**
+   * 授权状态变化后重新检查一张卡片的敏感数据源：被撤销的回到待授权，刚获授权的立即执行一次
    * @param {string} cardId
    */
   function recheckAuth (cardId) {
@@ -744,14 +809,53 @@ export function createScheduler ({
       const task = tasks.get(key)
       if (!task || !GATED_SOURCE_TYPES.includes(task.type) || task.job) continue
       if (isBlocked(task)) {
-        markPending(task)
+        if (!task.blocked) markPending(task)
       } else if (task.blocked) {
         task.blocked = false
         task.status = undefined
-        task.dueAt = plan(task)
+        kick(task)
       }
     }
-    pump()
+    drain()
+    arm()
+  }
+
+  /**
+   * 密钥被设置或清除后，重新执行引用了它的数据源（清除后会变成「密钥未设置」）
+   * @param {string} [cardId] 不给则检查全部卡片（密钥整体重新读入后）
+   * @param {string} [secretKey] 不给则检查这张卡片上所有引用了密钥的数据源
+   */
+  function recheckSecrets (cardId, secretKey) {
+    if (disposed) return
+    const entries = cardId === undefined || cardId === null ? [...cardsById.values()] : [cardsById.get(cardId)].filter(Boolean)
+    for (const entry of entries) {
+      for (const key of entry.keys) {
+        const task = tasks.get(key)
+        if (!task || task.blocked || task.secretKeys.length === 0) continue
+        if (secretKey !== undefined && secretKey !== null && !task.secretKeys.includes(secretKey)) continue
+        kick(task)
+      }
+    }
+    drain()
+    arm()
+  }
+
+  /**
+   * 等一张卡片上正在排队或执行的数据源结束，最多等 timeoutMs。
+   * 授权、填密钥之后用：接口返回的运行态里最好已经是新结果，但不能让一个慢接口把响应拖住
+   * @param {string} cardId
+   * @param {number} [timeoutMs]
+   * @returns {Promise<void>}
+   */
+  async function wait (cardId, timeoutMs = SETTLE_WAIT_MS) {
+    const entry = cardsById.get(cardId)
+    if (disposed || !entry) return
+    const jobs = entry.keys.map(key => tasks.get(key)?.job).filter(Boolean)
+    if (jobs.length === 0) return
+    let handle = null
+    const timeout = new Promise(resolve => { handle = setTimer(resolve, timeoutMs); handle?.unref?.() })
+    await Promise.race([Promise.all(jobs.map(job => job.promise)), timeout])
+    if (handle !== null) clearTimer(handle)
   }
 
   /**
@@ -769,6 +873,7 @@ export function createScheduler ({
     const controller = new AbortController()
     testRuns.add(controller)
     let handle = null
+    let pause = null
     const timeout = new Promise((resolve, reject) => {
       handle = setTimer(() => {
         controller.abort()
@@ -777,13 +882,19 @@ export function createScheduler ({
       handle?.unref?.()
     })
     try {
-      const data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal)), timeout])) ?? null
+      let data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal)), timeout])) ?? null
+      // CPU 使用率与网络速率靠「和上一次的差值」算：没有卡片在采样时第一次必然是空的，试跑看到空值会以为取不到
+      if (type === 'system' && isPlainObject(data) && (data.cpu === null || (isPlainObject(data.net) && data.net.rx === null)) && !controller.signal.aborted) {
+        await Promise.race([new Promise(resolve => { pause = setTimer(resolve, SYSTEM_RESAMPLE_MS); pause?.unref?.() }), timeout])
+        data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal)), timeout])) ?? null
+      }
       const tooBig = oversize(data)
       return tooBig ? result(false, { error: tooBig }) : result(true, { data })
     } catch (err) {
       return result(false, { error: messageOf(err) })
     } finally {
       if (handle !== null) clearTimer(handle)
+      if (pause !== null) clearTimer(pause)
       testRuns.delete(controller)
     }
   }
@@ -835,6 +946,18 @@ export function createScheduler ({
     return () => { listeners.delete(listener) }
   }
 
+  /**
+   * 订阅每次执行的结果：{ cardId, sourceId, ok, error?, ms?, failures?, data? }；
+   * 没执行而被跳过时为 { cardId, sourceId, ok: false, skipped: 原因 }。给规则引擎与运行记录用
+   * @param {(result: object) => void} listener
+   * @returns {() => void} 取消订阅
+   */
+  function onResult (listener) {
+    if (typeof listener !== 'function') return () => {}
+    resultListeners.add(listener)
+    return () => { resultListeners.delete(listener) }
+  }
+
   /** 停止调度：清定时器、取消进行中的执行、放行所有在等结果的调用 */
   function dispose () {
     if (disposed) return
@@ -860,6 +983,7 @@ export function createScheduler ({
     clients.clear()
     visibleCards = new Set()
     listeners.clear()
+    resultListeners.clear()
     testRuns.clear()
   }
 
@@ -870,12 +994,16 @@ export function createScheduler ({
     removeCard: cardId => { removeCard(cardId); arm() },
     refresh,
     recheckAuth,
+    recheckSecrets,
+    wait,
     testRun,
     getRuntime,
+    cardOf: cardId => cardsById.get(cardId)?.card ?? null,
     setVisible,
     dropClient,
     stats,
     on,
+    onResult,
     dispose
   }
 }

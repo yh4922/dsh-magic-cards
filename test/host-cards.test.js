@@ -63,7 +63,9 @@ test('cards：create 补全默认值并返回运行时信息', () => {
     status: { main: { ok: true, at: '2026-12-24T08:00:00.000Z' } },
     history: {},
     pendingAuth: [],
-    secrets: {}
+    authorized: [],
+    secrets: {},
+    rules: {}
   })
   assert.equal(cards.count(), 1)
   assert.deepEqual(cards.get(card.id).card, card)
@@ -87,11 +89,14 @@ test('cards：runtime 只填 static 数据源，敏感内容全部列为待授�
   }))
   assert.deepEqual(runtime.data, { main: 'hello', empty: null })
   assert.deepEqual(Object.keys(runtime.status), ['main', 'empty'])
-  assert.deepEqual(runtime.pendingAuth, [
+  assert.deepEqual(runtime.pendingAuth.map(({ fingerprint, ...rest }) => rest), [
     { kind: 'command', where: 'sources.cmd', value: 'git status\nD:/repo' },
     { kind: 'file', where: 'sources.log', value: 'C:/logs/app.log' },
     { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://example.com/hook' }
   ])
+  assert.ok(runtime.pendingAuth.every(item => /^[0-9a-f]{32}$/.test(item.fingerprint)), '每项待授权内容都带指纹')
+  assert.deepEqual(runtime.authorized, [])
+  assert.deepEqual(runtime.rules, { r1: { lastFiredAt: null, matched: false } }, '没接规则引擎时每条规则都是没触发过')
 })
 
 test('cards：create 未给位置或位置被占时自动找空位，空着的位置原样保留', () => {
