@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Magic Cards",
+    "description": "Opens a card board from the Magic cards entry in the left sidebar; cards are created by the AI in a session and support scheduled refresh, conditional alerts, and click actions. This is a skeleton under development: only a placeholder page and a health endpoint are available.",
+    "detail": "docs/DETAIL.md"
+  }
+}

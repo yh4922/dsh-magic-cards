@@ -1,0 +1,185 @@
+/* DSH 魔法卡片占位页样式：类名统一 mcx- 前缀，颜色只用宿主主题 token（--dsw-alias-*） */
+.mcx {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 主区入口页需要让出窗口顶部条带（宿主在根节点发布该变量，普通浏览器页面没有） */
+  padding: calc(var(--dsh-frame-top-clearance, 0px) + 12px) clamp(24px, 4vw, 48px) 48px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.mcx *,
+.mcx *::before,
+.mcx *::after {
+  box-sizing: border-box;
+}
+
+.mcx-inner {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.mcx-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mcx-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 28px;
+}
+
+.mcx-intro {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mcx-panel {
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  padding: 16px;
+}
+
+.mcx-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcx-hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mcx-progress {
+  position: relative;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.mcx-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 35%;
+  border-radius: inherit;
+  background: var(--dsw-alias-brand-primary);
+  animation: mcx-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes mcx-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(290%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcx-progress::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
+.mcx-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcx-error-text {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.mcx-btn {
+  flex: none;
+  padding: 4px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mcx-btn:hover {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.mcx-btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.mcx-facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcx-fact {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+
+.mcx-fact-label {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mcx-fact-value {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mcx-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+}
+
+.mcx-dep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcx-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.mcx-dep[data-ok='true'] .mcx-dot {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+@media (max-width: 520px) {
+  .mcx-fact {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}

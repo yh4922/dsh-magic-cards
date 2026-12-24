@@ -1,0 +1,6 @@
+# DSH 魔法卡片（@yh4922/dsh-magic-cards）bundle patch
+# name 必须与 package.json 的 name 完全一致；id 是插件条目标识。
+- insert:
+    - id: magic-cards
+      name: '@yh4922/dsh-magic-cards'
+      config: {}
