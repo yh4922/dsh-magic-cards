@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片接口测试：路由注册、各接口的成功与错误码、两种请求地址形态、刷新与数据源接口、点击与动作试跑、授权、密钥、运行记录、通知中心、设置、入口装配（含调度器与实时通道）与卸载落盘
+ * @Description: 卡片接口测试：路由注册、各接口的成功与错误码、两种请求地址形态、刷新与数据源接口、点击与动作试跑、授权、密钥、运行记录、通知中心、设置（含浏览器抓取后端与开发期诊断）、入口装配（含调度器与实时通道）与卸载落盘
  * @Author: Yohann
  * @Date: 2026-12-24 15:45:00
  * @FilePath: /test/host-routes.test.js
@@ -23,7 +23,7 @@ import { createMailer } from '../src/host/mailer.js'
 import { createNotifyCenter } from '../src/host/notify.js'
 import { createRuns } from '../src/host/runs.js'
 import { createSecrets, REDACTED } from '../src/host/secrets.js'
-import { createSettings } from '../src/host/settings.js'
+import { createSettings, diagnosticsState } from '../src/host/settings.js'
 import * as host from '../src/host/index.js'
 import { API_BASE } from '../src/host/meta.js'
 import { resolvePaths } from '../src/host/paths.js'
@@ -511,8 +511,13 @@ test('routes：POST /sources/test 试跑数据源，command 与 file 一律拒�
   assert.equal(r.status, 200)
   assert.equal(r.json.data.ok, false)
   assert.match(r.json.data.error, /只支持 http/)
+  // browser 可以试跑：这套环境没装配抓取后端，结果是「不可用」而不是失败
   r = await call('POST', '/sources/test', { type: 'browser', config: {} })
-  assert.match(r.json.data.error, /后续版本提供/)
+  assert.deepEqual({ ok: r.json.data.ok, error: r.json.data.error, skipped: r.json.data.skipped, unavailable: r.json.data.unavailable }, { ok: false, error: '浏览器抓取未启用', skipped: true, unavailable: true })
+  // ai 会消耗额度，一律拒绝试跑
+  r = await call('POST', '/sources/test', { type: 'ai', config: { prompt: '总结' } })
+  assert.equal(r.json.data.ok, false)
+  assert.match(r.json.data.error, /不能试跑/)
   r = await call('POST', '/sources/test', { type: 'teleport', config: {} })
   assert.match(r.json.data.error, /未知的数据源类型/)
   r = await call('POST', '/sources/test', { type: 'system', config: { metrics: ['mem', 'uptime'] } })
@@ -654,6 +659,126 @@ test('host 入口：装配调度器与实时通道，页面经 WebSocket 收到�
     try { ws?.terminate() } catch {}
     server.closeAllConnections?.()
     await new Promise(resolve => server.close(resolve))
+    if (saved === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = saved
+  }
+})
+
+test('routes：设置里的浏览器抓取后端现状与命令行位置、开发期诊断开关', async () => {
+  const { call, rt, settings, dir } = setupFull()
+  rt.ego = {
+    status: async () => {
+      const egoPath = settings.get().browser.egoPath
+      return { egoPath, path: egoPath || 'C:\\default\\ego-browser.exe', found: egoPath !== '', running: egoPath !== '' ? true : null, ...(egoPath ? { version: '0.6.5' } : {}) }
+    }
+  }
+  const flag = path.join(dir, 'dev-diagnostics.on')
+  rt.diagnostics = () => diagnosticsState(settings, flag)
+
+  let r = await call('GET', '/settings')
+  assert.deepEqual(r.json.data.browser, { egoPath: '', path: 'C:\\default\\ego-browser.exe', found: false, running: null })
+  assert.deepEqual(r.json.data.dev, { diagnostics: false, forced: false })
+
+  r = await call('PUT', '/settings', { browser: { egoPath: 'D:\\Tools\\ego-browser.exe' }, dev: { diagnostics: true } })
+  assert.equal(r.status, 200, r.text)
+  assert.deepEqual(r.json.data.browser, { egoPath: 'D:\\Tools\\ego-browser.exe', path: 'D:\\Tools\\ego-browser.exe', found: true, running: true, version: '0.6.5' }, '改完立刻按新位置重新检测')
+  assert.deepEqual(r.json.data.dev, { diagnostics: true, forced: false })
+  assert.equal(settings.get().browser.egoPath, 'D:\\Tools\\ego-browser.exe')
+  assertFail(await call('PUT', '/settings', { browser: { egoPath: 'ego-browser.exe' } }), 400, 1400, /绝对路径/)
+  assertFail(await call('PUT', '/settings', { dev: { diagnostics: 1 } }), 400, 1400, /dev\.diagnostics/)
+
+  // 标记文件：强制开启，设置里存的值不变
+  await call('PUT', '/settings', { dev: { diagnostics: false } })
+  fs.writeFileSync(flag, '')
+  r = await call('GET', '/settings')
+  assert.deepEqual(r.json.data.dev, { diagnostics: false, forced: true })
+
+  // 检测本身出错不影响设置页
+  rt.ego = { status: async () => { throw new Error('boom') } }
+  r = await call('GET', '/settings')
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.json.data.browser, { egoPath: 'D:\\Tools\\ego-browser.exe', found: false, running: null })
+})
+
+test('routes：POST /dev/selftest 只在诊断开启时执行', async () => {
+  const { call, rt } = setup()
+  let ran = 0
+  rt.runSelfTest = () => { ran++; return true }
+  assert.deepEqual((await call('POST', '/dev/selftest', {})).json.data, { started: false }, '没有诊断开关等于关闭')
+  const diag = { on: false }
+  rt.diagnostics = () => ({ on: diag.on, forced: false })
+  assert.deepEqual((await call('POST', '/dev/selftest', {})).json.data, { started: false })
+  assert.equal(ran, 0)
+  diag.on = true
+  assert.deepEqual((await call('POST', '/dev/selftest', {})).json.data, { started: true })
+  assert.equal(ran, 1)
+  rt.diagnostics = () => { throw new Error('boom') }
+  assert.deepEqual((await call('POST', '/dev/selftest', {})).json.data, { started: false })
+  assertFail(await call('GET', '/dev/selftest'), 405, 1400)
+})
+
+test('host 入口：诊断缺省关闭——不读自检文件、client-hello 不写日志；放了 dev-diagnostics.on 之后才执行；没有抓取后端与模型时 browser / ai 报「不可用」', async () => {
+  const home = tmpDir()
+  const saved = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const paths = resolvePaths()
+    fs.mkdirSync(paths.dataDir, { recursive: true })
+    fs.writeFileSync(path.join(paths.dataDir, 'dev-selftest.json'), JSON.stringify({ nonce: 'diag-1', cases: [{ type: 'static', config: { value: 1 } }] }))
+    const readLog = () => fs.readFileSync(paths.devLogFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const request = async (ctx, key, method, url, body) => {
+      const res = fakeRes()
+      await ctx.routes.get(key).handler(fakeReq(method, url, body), res)
+      return res.json()
+    }
+
+    let ctx = fakeCtx()
+    host.apply(ctx, {})
+    await delay(60)
+    assert.equal(fs.existsSync(path.join(paths.dataDir, 'dev-selftest.done')), false, '诊断关闭时加载不读自检文件')
+    assert.equal((await request(ctx, `exact ${API_BASE}/health`, 'GET', `${API_BASE}/health`)).data.diagnostics, false)
+    assert.deepEqual((await request(ctx, `exact ${API_BASE}/dev/client-hello`, 'POST', `${API_BASE}/dev/client-hello`, { event: 'client.apply' })).data, { ok: true, diagnostics: false })
+    assert.deepEqual((await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/dev/selftest`, {})).data, { started: false })
+    let events = readLog()
+    assert.deepEqual(events.filter(item => item.event === 'host.apply').pop().data.diagnostics, { on: false, forced: false })
+    assert.equal(events.some(item => item.event === 'client.hello' || item.event.startsWith('selftest.')), false)
+
+    // 设置页：浏览器抓取后端在测试进程里是停用的，不查进程表
+    const view = await request(ctx, `prefix ${API_BASE}`, 'GET', `${API_BASE}/settings`)
+    assert.deepEqual({ found: typeof view.data.browser.found, running: view.data.browser.running, egoPath: view.data.browser.egoPath }, { found: 'boolean', running: null, egoPath: '' })
+    assert.deepEqual(view.data.dev, { diagnostics: false, forced: false })
+    const made = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards`, sample({
+      title: '后台刷新',
+      sources: [
+        { id: 'web', type: 'browser', config: { url: 'https://example.com', extract: { title: 'h1' } }, schedule: { mode: 'manual' } },
+        { id: 'sum', type: 'ai', config: { prompt: '总结' }, schedule: { mode: 'manual' } }
+      ],
+      view: { type: 'stack', children: [] }
+    }))
+    assert.equal(made.code, 0, JSON.stringify(made))
+    const refreshed = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards/${made.data.card.id}/refresh`, {})
+    const status = refreshed.data.runtime.status
+    assert.deepEqual({ ok: status.web.ok, skipped: status.web.skipped, unavailable: status.web.unavailable }, { ok: false, skipped: true, unavailable: true })
+    assert.deepEqual({ ok: status.sum.ok, skipped: status.sum.skipped, unavailable: status.sum.unavailable, error: status.sum.error }, { ok: false, skipped: true, unavailable: true, error: '当前 DSH 未提供后台 Agent 服务' })
+    const runs = await request(ctx, `prefix ${API_BASE}`, 'GET', `${API_BASE}/cards/${made.data.card.id}/runs`)
+    assert.ok(runs.data.list.length >= 2 && runs.data.list.every(item => typeof item.skipped === 'string' && item.unavailable === true), JSON.stringify(runs.data.list))
+    for (const dispose of ctx.effects) dispose()
+
+    // 放上标记文件：加载时执行自检，client-hello 写日志
+    fs.writeFileSync(paths.diagnosticsFlagFile, '')
+    ctx = fakeCtx()
+    host.apply(ctx, {})
+    const deadline = Date.now() + 3000
+    while (!readLog().some(item => item.event === 'selftest.done') && Date.now() < deadline) await delay(10)
+    events = readLog()
+    assert.deepEqual(events.filter(item => item.event === 'host.apply').pop().data.diagnostics, { on: true, forced: true })
+    assert.deepEqual(events.filter(item => item.event === 'selftest.case').map(item => [item.data.type, item.data.ok]), [['static', true]])
+    assert.equal((await request(ctx, `exact ${API_BASE}/health`, 'GET', `${API_BASE}/health`)).data.diagnostics, true)
+    assert.deepEqual((await request(ctx, `exact ${API_BASE}/dev/client-hello`, 'POST', `${API_BASE}/dev/client-hello`, { event: 'client.apply' })).data, { ok: true })
+    assert.ok(readLog().some(item => item.event === 'client.hello'))
+    assert.deepEqual((await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/dev/selftest`, {})).data, { started: true })
+    for (const dispose of ctx.effects) dispose()
+  } finally {
     if (saved === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = saved
   }
@@ -1031,7 +1156,9 @@ test('routes：设置——读取、部分更新、SMTP 密码、测试邮件与
     ai: { dailyLimit: 50, usedToday: 0 },
     smtp: { host: '', port: 465, secure: true, user: '', from: '' },
     smtpPasswordSet: false,
-    platform: process.platform
+    platform: process.platform,
+    browser: { egoPath: '', found: false, running: null },
+    dev: { diagnostics: false, forced: false }
   })
 
   r = await call('PUT', '/settings', { notify: { toast: false }, ai: { dailyLimit: 3 }, smtp: { host: 'smtp.example.com', user: 'bot@example.com' } })

@@ -151,6 +151,44 @@ test('tools：test_source 对 command 与 file 一律拒绝并说明原因，数
   assert.equal(result.error, 'unavailable')
 })
 
+test('tools：test_source 拒绝 ai（会消耗额度）；browser 被跳过或不可用时如实标出', async () => {
+  const { call } = setup()
+  const ai = await call('test_source', { type: 'ai', config: { prompt: '总结' } })
+  assert.deepEqual({ ok: ai.ok, error: ai.error }, { ok: false, error: 'not-testable' })
+  assert.match(ai.message, /消耗模型额度/)
+  assert.match(ai.message, /手动刷新/)
+
+  const outcomes = [
+    { ok: false, error: '浏览器未运行，已跳过', skipped: true, ms: 3 },
+    { ok: false, error: '需要安装 EGO lite', skipped: true, unavailable: true, ms: 1 },
+    { ok: false, error: '浏览器抓取失败：Timeout', ms: 9 }
+  ]
+  const stub = createTools({ cards: {}, scheduler: { testRun: async () => outcomes.shift() } }).find(tool => tool.name === `${TOOL_PREFIX}test_source`)
+  const args = { type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } } }
+  assert.deepEqual(await stub.execute(args), { ok: false, error: '浏览器未运行，已跳过', ms: 3, skipped: true })
+  assert.deepEqual(await stub.execute(args), { ok: false, error: '需要安装 EGO lite', ms: 1, skipped: true, unavailable: true })
+  assert.deepEqual(await stub.execute(args), { ok: false, error: '浏览器抓取失败：Timeout', ms: 9 }, '真正的失败不带这两个标记')
+  assert.match(stub.description, /skipped: true/)
+})
+
+test('tools：自定义 HTML 视图创建后如实说明要用户在看板上确认一次才会显示', async () => {
+  const { call } = setup()
+  const page = '<p>{{main.price}}</p>'
+  const made = await call('create', { card: sample({ title: '自定义', view: { type: 'html', html: page } }) })
+  assert.equal(made.ok, true, JSON.stringify(made))
+  assert.deepEqual(made.pendingAuth.map(({ fingerprint, ...rest }) => rest), [{ kind: 'html', where: 'view', value: page }])
+  assert.match(made.note, /自定义 HTML 视图/)
+  assert.match(made.note, /确认一次之后才会显示/)
+  assert.match(made.note, /无法代为确认/)
+  assert.equal(/项内容要用户本人在看板上授权/.test(made.note), false, '只有自定义页面时不说「有 N 项内容要授权后才会执行」')
+
+  const both = await call('update', { id: made.id, patch: { sources: [{ id: 'main', type: 'command', config: { command: 'whoami' } }] } })
+  assert.equal(both.ok, true, JSON.stringify(both))
+  assert.deepEqual(both.pendingAuth.map(item => item.kind), ['command', 'html'])
+  assert.match(both.note, /有 1 项内容要用户本人在看板上授权/)
+  assert.match(both.note, /自定义 HTML 视图/)
+})
+
 test('tools：create 成功返回 id、标题、待授权与待填密钥，创建者强制为 ai', async () => {
   const { call, cards } = setup()
   const plain = await call('create', { card: sample({ id: 'c_fake', createdBy: 'user', createdAt: '2020-01-01T00:00:00.000Z', version: 9 }) })

@@ -9,7 +9,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import { normalizeAiConfig } from '../src/host/airun.js'
 import { createCardService } from '../src/host/cards.js'
+import { normalizeScrapeConfig } from '../src/host/ego.js'
 import { findSecretIssues } from '../src/host/secretlint.js'
 import { REFERENCE_TOPICS, SKILL_NAME, loadSkill, parseSkillFile, readReference, registerSkill, skillDir } from '../src/host/skill.js'
 import { createCardStore } from '../src/host/store.js'
@@ -17,7 +19,7 @@ import { createTools } from '../src/host/tools.js'
 import { CARD_MAX_H, GRID_COLS, HISTORY_DEFAULT, HISTORY_MAX, MIN_INTERVAL_SEC, RULE_DEPTH_MAX, TITLE_MAX, VIEW_CHILDREN_MAX } from '../src/shared/limits.js'
 import { CONDITION_OPS } from '../src/shared/rules.js'
 import { ACTION_TYPES, COLORS, PARAM_TYPES, SKINS, SOURCE_TYPES, WIDGET_TYPES, normalizeCard, validateCard } from '../src/shared/spec.js'
-import { collectRefs } from '../src/shared/template.js'
+import { collectRefs, renderDeep } from '../src/shared/template.js'
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcx-skill-'))
 const stores = []
@@ -124,7 +126,8 @@ test('skill：参考资料里的每个 JSON 代码块都能解析', () => {
 
 test('skill：完整示例逐个通过规格校验与明文密钥检查，引用都指向存在的数据源与参数', () => {
   const list = examples()
-  assert.equal(list.length, 7, 'SKILL.md 里写的是七张完整卡片，增减示例时两边一起改')
+  assert.equal(list.length, 10, 'SKILL.md 里写的是十张完整卡片，增减示例时两边一起改')
+  assert.ok(loadSkill().content.includes('十张完整卡片'))
   for (const spec of list) {
     const label = `示例「${spec.title}」`
     const card = normalizeCard(spec)
@@ -153,9 +156,14 @@ test('skill：完整示例逐个通过规格校验与明文密钥检查，引用
         assert.ok(fields.includes(rest.join('.')), `${label} 的序列 ${series.from} 没有对应的 history 声明`)
       }
     }
+    // 数据源配置本身也要过各自的校验：示例是给模型照抄的，写错一个字段名就会批量出错
     for (const source of card.sources) {
-      assert.notEqual(source.type, 'browser', `${label} 不该用尚未提供的数据源`)
-      assert.notEqual(source.type, 'ai', `${label} 不该用尚未提供的数据源`)
+      const config = renderDeep(source.config, { params: card.params.values })
+      if (source.type === 'browser') assert.doesNotThrow(() => normalizeScrapeConfig(config), `${label} 的 browser 配置不合法`)
+      if (source.type === 'ai') {
+        assert.doesNotThrow(() => normalizeAiConfig(config), `${label} 的 ai 配置不合法`)
+        assert.notEqual(source.schedule.mode, 'interval', `${label}：AI 刷新示例应按固定时刻每天一次`)
+      }
     }
   }
 
@@ -167,6 +175,9 @@ test('skill：完整示例逐个通过规格校验与明文密钥检查，引用
   assert.ok(has(spec => spec.view.children.some(child => child.type === 'clock' && child.mode === 'countdown')), '缺少倒计时示例')
   assert.ok(has(spec => spec.sources?.some(source => source.type === 'static') && spec.view.children.some(child => child.type === 'text')), '缺少便签示例')
   assert.ok(has(spec => spec.params?.schema?.some(item => item.type === 'secret')), '缺少演示密钥参数的示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'file' && source.config.mode === 'images') && spec.skin === 'image' && spec.view.children.some(child => child.type === 'image')), '缺少相册示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'browser' && source.config.waitFor)), '缺少浏览器抓取示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'ai' && Array.isArray(source.config.fields))), '缺少 AI 摘要示例')
 })
 
 test('skill：组件参考末尾的完整示例也是合法卡片', () => {
@@ -189,10 +200,12 @@ test('skill：示例经创建工具都能真的建出卡片，互不重叠', asy
     assert.equal(result.title, spec.title)
   }
   const all = cards.list()
-  assert.equal(all.length, 7)
+  assert.equal(all.length, 10)
   assert.ok(all.every(item => item.card.createdBy === 'ai'))
   const command = all.find(item => item.card.sources.some(source => source.type === 'command'))
   assert.equal(command.runtime.pendingAuth[0].kind, 'command', '本机命令示例建好后处于待授权')
+  const album = all.find(item => item.card.sources.some(source => source.config.mode === 'images'))
+  assert.deepEqual(album.runtime.pendingAuth.map(item => [item.kind, item.where, item.value]), [['file', 'sources.pics', 'D:/Pictures/family']], '相册示例建好后目录待授权')
 })
 
 test('skill：registerSkill 把名称、描述、正文与资源目录交给宿主，卸载时注销', () => {

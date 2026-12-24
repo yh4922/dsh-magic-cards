@@ -379,6 +379,25 @@ test('sensitiveItems：没有敏感内容或输入异常时返回空数组', () 
   }), [{ kind: 'command', where: 'sources.1', value: '["rm","-rf"]' }])
 })
 
+test('sensitiveItems：自定义 HTML 视图也要授权，排在最后，value 是页面原文', () => {
+  const page = '<div id="app">{{main.text}}</div><script>document.title = 1</script>'
+  const card = normalizeCard({
+    sources: [{ id: 'log', type: 'file', config: { path: 'C:/logs/app.log' } }, { id: 'main', type: 'static', config: { value: { text: 'x' } } }],
+    onClick: { type: 'webhook', url: 'https://hooks.example/a' },
+    view: { type: 'html', html: page }
+  }, { now: NOW })
+  assert.equal(validateCard(card).ok, true, JSON.stringify(validateCard(card).errors))
+  assert.deepEqual(sensitiveItems(card), [
+    { kind: 'file', where: 'sources.log', value: 'C:/logs/app.log' },
+    { kind: 'webhook', where: 'onClick', value: 'https://hooks.example/a' },
+    { kind: 'html', where: 'view', value: page }
+  ])
+  // 空页面、不是字符串、stack 视图都没有这一项
+  for (const view of [{ type: 'html', html: '' }, { type: 'html', html: ' \n ' }, { type: 'html' }, { type: 'html', html: 5 }, { type: 'stack', children: [], html: page }, 'html', null]) {
+    assert.deepEqual(sensitiveItems({ view }), [], JSON.stringify(view))
+  }
+})
+
 test('publicCard：返回深拷贝', () => {
   const card = normalizeCard(example(), { now: NOW })
   const copy = publicCard(card)

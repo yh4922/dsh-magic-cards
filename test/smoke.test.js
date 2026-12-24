@@ -99,12 +99,13 @@ test('devlog：追加 JSON 行，超过上限时截断重写', () => {
   assert.equal(log.write('bad', cyclic), false, '无法序列化时返回 false 而不是抛错')
 })
 
-test('routes：health 返回统一结构且 cheerio 可解析；client-hello 写入 dev.log', async () => {
+test('routes：health 返回统一结构且 cheerio 可解析；诊断开启时 client-hello 写入 dev.log，关闭时照常成功但不写', async () => {
   const home = tmpDir()
   const paths = ensureDataDirs({ DSH_HOME: home })
   const devlog = createDevLog(paths.devLogFile)
   const ctx = fakeCtx()
-  const dispose = registerRoutes(ctx, { version: '9.9.9', paths, devlog })
+  const diag = { on: false }
+  const dispose = registerRoutes(ctx, { version: '9.9.9', paths, devlog, diagnostics: () => ({ on: diag.on, forced: false }) })
   assert.deepEqual([...ctx.routes.keys()].sort(), [`${API_BASE}/dev/client-hello`, `${API_BASE}/health`])
   for (const route of ctx.routes.values()) {
     assert.equal(route.kind, 'exact')
@@ -124,6 +125,7 @@ test('routes：health 返回统一结构且 cheerio 可解析；client-hello 写
   assert.equal(json.data.node, process.version)
   assert.equal(json.data.deps.cheerio.ok, true, JSON.stringify(json.data.deps.cheerio))
   assert.match(json.data.deps.cheerio.version, /^\d+\.\d+\.\d+/)
+  assert.equal(json.data.diagnostics, false, '诊断缺省关闭，页面据此不做加载探测')
 
   res = fakeRes()
   await health(fakeReq('POST'), res)
@@ -132,6 +134,20 @@ test('routes：health 返回统一结构且 cheerio 可解析；client-hello 写
 
   const hello = ctx.routes.get(`${API_BASE}/dev/client-hello`).handler
   const jsonHeaders = { 'content-type': 'application/json' }
+  // 诊断关闭：照常回成功，但一个字都不写
+  res = fakeRes()
+  await hello(fakeReq('POST', jsonHeaders, JSON.stringify({ event: 'client.apply' })), res)
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.json(), { code: 0, msg: 'success', data: { ok: true, diagnostics: false } })
+  assert.equal(fs.existsSync(paths.devLogFile), false, '诊断关闭时不写 dev.log')
+  res = fakeRes()
+  await hello(fakeReq('POST', { 'content-type': 'text/plain' }, 'x'), res)
+  assert.equal(res.status, 200, '关闭时连请求体都不看')
+
+  diag.on = true
+  res = fakeRes()
+  await health(fakeReq('GET'), res)
+  assert.equal(res.json().data.diagnostics, true)
   res = fakeRes()
   await hello(fakeReq('POST', jsonHeaders, JSON.stringify({ event: 'client.apply', slots: ['main'] })), res, { id: 'peer-1', principal: { kind: 'owner' }, interactions: 'answer' })
   assert.equal(res.status, 200)

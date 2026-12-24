@@ -86,14 +86,21 @@ export function createRuns ({ file, devlog, now = Date.now, keep = RUNS_KEEP } =
 
   /**
    * 记一次数据源执行
-   * @param {{ cardId: string, sourceId: string, ok: boolean, ms?: number, error?: string, skipped?: string }} result skipped 为没执行的原因（待授权、密钥未设置）
+   * @param {{ cardId: string, sourceId: string, ok: boolean, ms?: number, error?: string, skipped?: string, pending?: boolean, unavailable?: boolean }} result
+   *   skipped 为没执行的原因（待授权、密钥未设置、浏览器未运行、AI 次数用完等）；pending 标出其中的「待授权」，unavailable 标出「当前环境做不了」
    */
   function recordSource (result) {
     if (!isPlainObject(result)) return
     const entry = { kind: 'source', sourceId: String(result.sourceId ?? ''), ok: result.ok === true }
-    if (Number.isFinite(result.ms)) entry.ms = Math.max(0, Math.round(result.ms))
-    if (typeof result.skipped === 'string' && result.skipped !== '') entry.skipped = cut(result.skipped)
-    else if (!entry.ok && result.error !== undefined) entry.error = cut(result.error)
+    if (typeof result.skipped === 'string' && result.skipped !== '') {
+      // 被跳过的不记耗时：它不是一次执行，而且耗时每次不同会让连续的「已跳过」合并不到一条里
+      entry.skipped = cut(result.skipped)
+      if (result.pending === true) entry.pending = true
+      if (result.unavailable === true) entry.unavailable = true
+    } else {
+      if (Number.isFinite(result.ms)) entry.ms = Math.max(0, Math.round(result.ms))
+      if (!entry.ok && result.error !== undefined) entry.error = cut(result.error)
+    }
     append(result.cardId, entry, item => item.kind === 'source' && item.sourceId === entry.sourceId)
   }
 

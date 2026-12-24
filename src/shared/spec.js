@@ -509,10 +509,10 @@ function collectAction (action, where, out) {
 }
 
 /**
- * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）。
- * value 取规格里的原文，不展开模板。
+ * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、自定义 HTML 视图。
+ * value 取规格里的原文，不展开模板。自定义页面排在最后，定位固定为 view，value 是页面全文。
  * @param {unknown} card
- * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email', where: string, value: string }>}
+ * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'html', where: string, value: string }>}
  */
 export function sensitiveItems (card) {
   const out = []
@@ -536,6 +536,10 @@ export function sensitiveItems (card) {
     const base = `rules.${isNonEmptyString(rule.id) ? rule.id : index}`
     rule.actions.forEach((action, i) => collectAction(action, `${base}.actions.${i}`, out))
   })
+  // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示
+  if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
+    out.push({ kind: 'html', where: 'view', value: card.view.html })
+  }
   return out
 }
 

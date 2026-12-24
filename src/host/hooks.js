@@ -73,7 +73,7 @@ export function createCardHooks ({ exists, authz, secrets, engine, runs, notify,
       try {
         const count = authz?.takeNotice(card) ?? 0
         if (count > 0) {
-          notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址或邮件收件人要你确认后才会执行，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })
+          notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址、邮件收件人要你确认后才会执行，自定义页面要你确认后才会显示，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })
         }
       } catch (err) {
         log('hooks.notice.failed', { message: err?.message || String(err) })

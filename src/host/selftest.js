@@ -8,6 +8,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const TIMEOUT_MS = 20000
+// 自带队列与超时的数据源要等得久一些：浏览器抓取连同前后两轮清理、AI 刷新的一个完整回合
+const TIMEOUT_BY_TYPE = { browser: 120000, ai: 320000 }
 
 /**
  * 把任意数据压成「形状」：只留键名、类型与数组长度，不把用户的真实内容写进日志
@@ -35,6 +37,7 @@ export function shapeOf (value, depth = 0) {
 /**
  * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有四种：
  *   数据源 { "type": "system", "config": {...}, "repeat": 2, "gapMs": 1500 }
+ *     browser 与 ai 也走这里：经注册表直接执行，不过授权闸门、不计 AI 每日次数（任务空间名用固定的 test:probe）
  *   AI 工具 { "op": "tool", "name": "magic_cards_list", "args": {} }
  *   建卡会话 { "op": "session", "input": { "kind": "create", "prompt": "…" } }
  *   动作 { "op": "action", "action": { "type": "notify", "title": "…" }, "data": { "main": {...} } }
@@ -58,11 +61,11 @@ function readPlan (dataDir) {
 
 /**
  * 有新的触发文件就跑一遍自检，没有就什么都不做
- * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null, actions?: () => { run: Function } | null }} deps
- *   tools、sessions、actions 是取值函数：这几样装配得比自检晚，用到时才取
+ * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, services?: Record<string, unknown>, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null, actions?: () => { run: Function } | null }} deps
+ *   tools、sessions、actions 是取值函数：这几样装配得比自检晚，用到时才取；services 原样并入数据源的运行环境（浏览器抓取后端、AI 刷新执行器）
  * @returns {() => void} 清理函数：中止还没跑完的用例
  */
-export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, actions, secrets }) {
+export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, sessions, actions, secrets }) {
   const plan = readPlan(paths.dataDir)
   if (!plan) return () => {}
   const controller = new AbortController()
@@ -180,13 +183,17 @@ export function startSelfTest ({ registry, devlog, ctx, paths, tools, sessions, 
       for (let round = 1; round <= repeat; round++) {
         if (controller.signal.aborted) return
         const startedAt = Date.now()
-        const timeout = AbortSignal.timeout(TIMEOUT_MS)
+        const timeout = AbortSignal.timeout(TIMEOUT_BY_TYPE[item?.type] ?? TIMEOUT_MS)
         const signal = AbortSignal.any([controller.signal, timeout])
         try {
-          const data = await registry.run(item.type, item.config ?? {}, { signal, devlog, ctx, paths })
+          const data = await registry.run(item.type, item.config ?? {}, { ...services, signal, devlog, ctx, paths })
           devlog.write('selftest.case', { type: item.type, label: item.label ?? null, round, ok: true, ms: Date.now() - startedAt, shape: shapeOf(data) })
         } catch (err) {
-          devlog.write('selftest.case', { type: item.type, label: item.label ?? null, round, ok: false, ms: Date.now() - startedAt, error: String(err?.message ?? err).slice(0, 300) })
+          const entry = { type: item.type, label: item.label ?? null, round, ok: false, ms: Date.now() - startedAt, error: String(err?.message ?? err).slice(0, 300) }
+          // 被跳过（浏览器没开、排队已满）与不可用（没装浏览器、没有模型）单独标出，和真正的失败区分开
+          if (err?.skipped === true) entry.skipped = true
+          if (err?.unavailable === true) entry.unavailable = true
+          devlog.write('selftest.case', entry)
         }
         if (round < repeat) await sleep(Math.min(Number(item?.gapMs) || 1000, 5000))
       }

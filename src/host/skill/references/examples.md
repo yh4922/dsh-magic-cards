@@ -269,3 +269,121 @@
   }
 }
 ```
+
+## 相册：轮播一个本机目录里的图片，需要用户授权
+
+`file` 数据源的 `images` 模式列出目录里的图片，`items` 原样交给 `image` 组件轮播。目录要用户在看板上授权后才会读取，创建后要告诉用户去确认。图片外观配合关掉标题栏，图片铺满整张卡片。
+
+```json
+{
+  "title": "家庭相册",
+  "showTitle": false,
+  "skin": "image",
+  "tags": ["生活"],
+  "layout": { "w": 4, "h": 4 },
+  "params": {
+    "schema": [{ "key": "dir", "label": "图片目录", "type": "text" }],
+    "values": { "dir": "D:/Pictures/family" }
+  },
+  "sources": [
+    {
+      "id": "pics",
+      "type": "file",
+      "config": { "path": "{{params.dir}}", "mode": "images", "limit": 30, "order": "random" },
+      "schedule": { "mode": "interval", "every": 1, "unit": "h" }
+    }
+  ],
+  "view": {
+    "type": "stack",
+    "children": [
+      { "type": "image", "items": "{{pics.items}}", "interval": 10, "caption": "家庭相册" }
+    ]
+  }
+}
+```
+
+## 浏览器抓取：登录后才看得到的页面
+
+页面要登录或执行脚本才有内容、`html` 数据源取不到时，用 `browser`：它在用户本机的 EGO lite 浏览器里打开页面，带着用户的登录态。`waitFor` 等内容渲染出来再提取。浏览器没开时这一次会跳过，卡片继续显示上次的数据，这一点要告诉用户。
+
+```json
+{
+  "title": "待处理工单",
+  "icon": "globe",
+  "tags": ["工作"],
+  "color": "c3",
+  "layout": { "w": 3, "h": 2 },
+  "params": {
+    "schema": [{ "key": "url", "label": "工单页面地址", "type": "url" }],
+    "values": { "url": "https://tickets.example.com/mine" }
+  },
+  "sources": [
+    {
+      "id": "page",
+      "type": "browser",
+      "config": {
+        "url": "{{params.url}}",
+        "waitFor": ".ticket-summary",
+        "extract": {
+          "open": { "selector": ".ticket-summary .open-count" },
+          "latest": { "selector": ".ticket-list .ticket:first-child .title" }
+        }
+      },
+      "schedule": { "mode": "interval", "every": 15, "unit": "m" }
+    }
+  ],
+  "view": {
+    "type": "stack",
+    "children": [
+      { "type": "metric", "value": "{{page.open}}", "unit": "个待处理" },
+      { "type": "spacer" },
+      { "type": "caption", "text": "最新：{{page.latest}}" }
+    ]
+  },
+  "onClick": { "type": "link", "url": "{{params.url}}" }
+}
+```
+
+## AI 摘要：每天让模型总结一次
+
+内容需要模型阅读、归纳时才用 `ai` 数据源。它每次执行都消耗模型额度并计入每日次数上限，所以用 `times` 模式每天一次；不能试跑，创建后请用户在卡片上手动刷新一次来验证。`fields` 声明要哪些值，组件里就能分别引用。
+
+```json
+{
+  "title": "发布动态摘要",
+  "icon": "spark",
+  "tags": ["资讯"],
+  "skin": "tint",
+  "color": "c5",
+  "layout": { "w": 4, "h": 3 },
+  "params": {
+    "schema": [{ "key": "url", "label": "要总结的页面", "type": "url" }],
+    "values": { "url": "https://example.com/releases" }
+  },
+  "sources": [
+    {
+      "id": "digest",
+      "type": "ai",
+      "config": {
+        "prompt": "阅读这个项目的发布页，告诉我最新版本号，并用不超过三句话概括最近一次发布里最值得关注的变化。",
+        "urls": ["{{params.url}}"],
+        "fields": [
+          { "key": "version", "type": "string", "description": "最新版本号" },
+          { "key": "summary", "type": "string", "description": "不超过三句话的概括" }
+        ]
+      },
+      "schedule": { "mode": "times", "times": [{ "days": "daily", "at": "09:00" }] }
+    }
+  ],
+  "view": {
+    "type": "stack",
+    "children": [
+      { "type": "metric", "value": "{{digest.version}}", "size": "md" },
+      { "type": "text", "text": "{{digest.summary}}" },
+      { "type": "spacer" },
+      { "type": "caption", "text": "AI 每天 09:00 总结一次" }
+    ]
+  },
+  "onClick": { "type": "link", "url": "{{params.url}}" }
+}
+```

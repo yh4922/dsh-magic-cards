@@ -23,8 +23,10 @@ export function resolveDshHome (env = process.env) {
 /**
  * 计算插件用到的全部路径（只计算，不创建）
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string, settingsFile: string, secretsFile: string, authzFile: string, rulesStateFile: string, notificationsFile: string, runsFile: string }}
- *   workspaceDir 是建卡 / 改卡会话的专用工作目录，发起会话时才创建；secretsFile 只在宿主没有凭据服务时才会用到
+ * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string, settingsFile: string, secretsFile: string, authzFile: string, rulesStateFile: string, notificationsFile: string, runsFile: string, aiCacheFile: string, aiRunDir: string, diagnosticsFlagFile: string }}
+ *   workspaceDir 是建卡 / 改卡会话的专用工作目录，发起会话时才创建；secretsFile 只在宿主没有凭据服务时才会用到；
+ *   aiRunDir 是后台 AI 刷新会话的工作目录，特意放在 workspaceDir 之外（那里面的会话会被挂上卡片工具）；
+ *   diagnosticsFlagFile 存在时强制开启开发期诊断，不必改设置文件
  */
 export function resolvePaths (env = process.env) {
   const home = resolveDshHome(env)
@@ -43,7 +45,10 @@ export function resolvePaths (env = process.env) {
     authzFile: path.join(dataDir, 'authz.json'),
     rulesStateFile: path.join(dataDir, 'rules-state.json'),
     notificationsFile: path.join(dataDir, 'notifications.json'),
-    runsFile: path.join(dataDir, 'runs.json')
+    runsFile: path.join(dataDir, 'runs.json'),
+    aiCacheFile: path.join(dataDir, 'ai-cache.json'),
+    aiRunDir: path.join(dataDir, 'ai-run'),
+    diagnosticsFlagFile: path.join(dataDir, 'dev-diagnostics.on')
   }
 }
 

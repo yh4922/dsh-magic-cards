@@ -1,5 +1,5 @@
 /*
- * @Description: 人工授权：本机命令、本地文件、Webhook 地址、邮件收件人按「展开参数后的实际内容」计算指纹，用户确认过的指纹记在 authz.json，内容一变即回到待授权
+ * @Description: 人工授权：本机命令、本地文件、Webhook 地址、邮件收件人按「展开参数后的实际内容」计算指纹，自定义 HTML 视图按全文计算指纹，用户确认过的指纹记在 authz.json，内容一变即回到待授权
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/authz.js
@@ -15,6 +15,13 @@ export const AUTHZ_VERSION = 1
 export const GATED_SOURCE_TYPES = Object.freeze(['command', 'file'])
 /** 需要授权后才能执行的动作类型（类型名同时就是授权的种类） */
 export const GATED_ACTION_TYPES = Object.freeze(['command', 'webhook', 'email'])
+/**
+ * 自定义 HTML 视图的授权种类与定位。
+ * 页面的沙箱挡不住所有的数据外传途径（WebRTC、preconnect 这类底层旁路），所以自定义页面本身要用户看过、确认一次才显示；
+ * 宿主不因此拦截任何执行——渲染在页面端，页面只在已授权时才创建 iframe
+ */
+export const HTML_KIND = 'html'
+export const HTML_WHERE = 'view'
 
 // 与 shared/template.js 的引用写法一致，但只认 params：数据源的数据、密钥、卡片信息都保持字面
 const PARAM_REF_SOURCE = '\\{\\{\\s*(params\\.[^{}\\s]+)\\s*\\}\\}'
@@ -121,12 +128,16 @@ export function fingerprintOf (kind, content) {
 
 /**
  * 一处敏感内容的展示文本与指纹。
- * 命令：整个配置（命令、工作目录、超时等一切字段）都进指纹；文件只认路径；Webhook 只认地址；邮件只认收件人。
- * @param {'command' | 'file' | 'webhook' | 'email'} kind
+ * 命令：整个配置（命令、工作目录、超时等一切字段）都进指纹；文件只认路径；Webhook 只认地址；邮件只认收件人；自定义页面认全文。
+ * @param {'command' | 'file' | 'webhook' | 'email' | 'html'} kind
  * @param {any} expanded 已展开参数的数据源配置或动作
  * @returns {{ value: string, fingerprint: string }}
  */
 function describe (kind, expanded) {
+  if (kind === HTML_KIND) {
+    const value = rawText(expanded.html)
+    return { value, fingerprint: fingerprintOf(kind, { html: value }) }
+  }
   if (kind === 'command') {
     const { type, ...rest } = expanded
     const command = rawText(rest.command)
@@ -147,9 +158,9 @@ function describe (kind, expanded) {
 
 /**
  * 列出一张卡片里需要人工授权的内容。value 是展开参数后的实际内容（密钥引用与数据引用保持字面）。
- * 定位与顺序和 shared/spec.js 的 sensitiveItems 一致，另外多出按钮组件上的动作。
+ * 定位与顺序和 shared/spec.js 的 sensitiveItems 一致，另外多出按钮组件上的动作（排在自定义页面之前）。
  * @param {unknown} card
- * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email', where: string, value: string, fingerprint: string }>}
+ * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'html', where: string, value: string, fingerprint: string }>}
  */
 export function describeItems (card) {
   const out = []
@@ -180,6 +191,10 @@ export function describeItems (card) {
   children.forEach((child, index) => {
     if (isPlainObject(child) && child.type === 'button') addAction(child.action, `view.children.${index}.action`)
   })
+  // 自定义页面不做模板展开：页面里的 {{…}} 由页面端在渲染时处理，授权的对象就是规格里的原文
+  if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
+    out.push({ kind: HTML_KIND, where: HTML_WHERE, ...describe(HTML_KIND, { html: card.view.html }) })
+  }
   return out
 }
 

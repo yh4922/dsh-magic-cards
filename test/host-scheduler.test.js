@@ -1,5 +1,5 @@
 /*
- * @Description: 调度器测试（假时钟）：到期执行、并发上限、去重、最小间隔、可见性降频与暂停、失败退避、隐藏卡片、手动刷新、授权闸门、历史与运行态接入
+ * @Description: 调度器测试（假时钟）：到期执行、并发上限、去重、最小间隔、可见性降频与暂停、失败退避、隐藏卡片、手动刷新、授权闸门、历史与运行态接入、跳过与不可用、自己排队的类型
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /test/host-scheduler.test.js
@@ -21,8 +21,10 @@ import {
   MIN_WAKE_MS,
   RUN_TIMEOUT_MS,
   stableStringify,
+  TEST_TIMEOUT_BROWSER_MS,
   TEST_TIMEOUT_MS
 } from '../src/host/scheduler.js'
+import { skipError, unavailableError } from '../src/host/skip.js'
 import { createCardStore } from '../src/host/store.js'
 import { MAX_CONCURRENCY } from '../src/shared/limits.js'
 import { normalizeCard } from '../src/shared/spec.js'
@@ -76,23 +78,23 @@ function fakeClock (start = T0) {
 
 /**
  * 一套调度器 + 桩数据源。桩的行为由 impl[type] 决定，缺省立即返回 { n: 第几次调用 }
- * @param {{ authz?: object, history?: object, impl?: Record<string, Function> }} [options]
+ * @param {{ authz?: object, history?: object, impl?: Record<string, Function>, services?: object }} [options]
  */
-function setup ({ authz = createAuthz(), history, impl = {} } = {}) {
+function setup ({ authz = createAuthz(), history, impl = {}, services } = {}) {
   const clock = fakeClock()
-  /** @type {Array<{ type: string, config: any, at: number, signal: AbortSignal }>} */
+  /** @type {Array<{ type: string, config: any, at: number, signal: AbortSignal, env: any }>} */
   const calls = []
-  const types = ['static', 'system', 'http', 'html', 'rss', 'file', 'command', 'dsh']
+  const types = ['static', 'system', 'http', 'html', 'rss', 'file', 'command', 'dsh', 'browser', 'ai']
   const registry = createRegistry(types.map(type => ({
     type,
     describe: { summary: type, config: [], output: '' },
     run (config, env) {
-      calls.push({ type, config, at: clock.now(), signal: env.signal })
+      calls.push({ type, config, at: clock.now(), signal: env.signal, env })
       return impl[type] ? impl[type](config, env, calls.length) : Promise.resolve({ n: calls.length })
     }
   })))
   const events = []
-  const scheduler = createScheduler({ registry, history, authz, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
+  const scheduler = createScheduler({ registry, history, authz, services, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
   scheduler.on(event => events.push(event))
   const count = type => calls.filter(call => call.type === type).length
   return { clock, calls, events, scheduler, registry, count, impl }
@@ -783,6 +785,152 @@ test('scheduler：testRun 试跑数据源并展开参数，受 30 秒超时约�
   assert.equal(result.ms, TEST_TIMEOUT_MS)
   assert.equal(calls.at(-1).signal.aborted, true)
   assert.equal(clock.timers(), 0, '试跑结束后清掉超时定时器')
+  scheduler.dispose()
+})
+
+test('scheduler：数据源主动跳过时保留上次数据，不计连续失败、不退避、不送规则引擎，下个周期照常再试', async () => {
+  let mode = 'ok'
+  const { clock, scheduler, calls, events } = setup({
+    impl: {
+      browser: async (config, env, n) => {
+        if (mode === 'skip') throw skipError('浏览器未运行，已跳过')
+        if (mode === 'missing') throw unavailableError('需要安装 EGO lite')
+        if (mode === 'fail') throw new Error('浏览器抓取失败：Timeout')
+        return { n }
+      }
+    }
+  })
+  const results = []
+  scheduler.onResult(result => results.push(result))
+  const step = 300000
+  const item = card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'interval', every: 5, unit: 'm' } }])
+  scheduler.applyCard(item)
+  await clock.advance(0)
+  assert.deepEqual(scheduler.getRuntime(item.id).data, { main: { n: 1 } })
+
+  mode = 'skip'
+  await clock.advance(step)
+  let { data, status } = scheduler.getRuntime(item.id)
+  assert.deepEqual(data, { main: { n: 1 } }, '跳过后仍显示上次成功的数据')
+  assert.deepEqual(status.main, { ok: false, skipped: true, at: new Date(T0 + step).toISOString(), error: '浏览器未运行，已跳过', okAt: new Date(T0).toISOString() })
+  assert.deepEqual({ data: events.at(-1).data, skipped: events.at(-1).status.skipped }, { data: { n: 1 }, skipped: true }, '页面收到的事件里带着原因')
+  assert.deepEqual(results.at(-1), { cardId: item.id, sourceId: 'main', ok: false, skipped: '浏览器未运行，已跳过', ms: 0 }, '带 skipped 的结果只进运行记录，不送规则引擎')
+
+  // 连续跳过：间隔始终是一个周期，没有退避
+  await clock.advance(step * 4)
+  assert.deepEqual(calls.map(call => call.at - T0), [0, step, step * 2, step * 3, step * 4, step * 5])
+  assert.equal(scheduler.stats().failed, 0)
+  assert.equal(Object.hasOwn(scheduler.getRuntime(item.id).status.main, 'failures'), false)
+
+  // 不可用：同样不算失败，另带 unavailable
+  mode = 'missing'
+  await clock.advance(step)
+  ;({ status } = scheduler.getRuntime(item.id))
+  assert.deepEqual({ ok: status.main.ok, skipped: status.main.skipped, unavailable: status.main.unavailable, error: status.main.error }, { ok: false, skipped: true, unavailable: true, error: '需要安装 EGO lite' })
+  assert.deepEqual({ skipped: results.at(-1).skipped, unavailable: results.at(-1).unavailable }, { skipped: '需要安装 EGO lite', unavailable: true })
+  assert.equal(scheduler.stats().failed, 0)
+
+  // 真失败一次（开始退避）后又被跳过：跳过不延续退避，也不把连续失败数清零
+  mode = 'fail'
+  await clock.advance(step)
+  assert.equal(scheduler.getRuntime(item.id).status.main.failures, 1)
+  const failedAt = calls.at(-1).at
+  mode = 'skip'
+  await clock.advance(step * 2)
+  assert.equal(calls.at(-1).at - failedAt, step * 2, '失败后按 2 倍间隔重试')
+  await clock.advance(step)
+  assert.equal(calls.at(-1).at - failedAt, step * 3, '这次被跳过之后回到一个周期')
+  mode = 'fail'
+  await clock.advance(step)
+  assert.equal(scheduler.getRuntime(item.id).status.main.failures, 2, '中间的跳过不算恢复')
+  mode = 'ok'
+  await clock.advance(step * 4)
+  assert.equal(scheduler.getRuntime(item.id).status.main.ok, true)
+  scheduler.dispose()
+})
+
+test('scheduler：browser 与 ai 自己排队——不占普通抓取的并发名额也不被它占，兜底超时放宽', async () => {
+  const { clock, scheduler, count, calls } = setup({ impl: { http: () => new Promise(() => {}), browser: () => new Promise(() => {}), ai: () => new Promise(() => {}) } })
+  const slow = { mode: 'interval', every: 1, unit: 'h' }
+  for (let i = 0; i < MAX_CONCURRENCY + 2; i++) scheduler.applyCard(card([{ type: 'http', config: { url: `https://slow.test/${i}` }, schedule: slow }]))
+  for (let i = 0; i < 6; i++) scheduler.applyCard(card([{ type: 'browser', config: { url: `https://b.test/${i}`, extract: { t: 'h1' } }, schedule: slow }]))
+  for (let i = 0; i < 3; i++) scheduler.applyCard(card([{ type: 'ai', config: { prompt: `p${i}` }, schedule: slow }]))
+  await clock.advance(0)
+  assert.equal(count('http'), MAX_CONCURRENCY, '普通抓取照常受并发上限约束')
+  assert.equal(count('browser'), 6, '全部交给抓取后端，由它自己的串行队列排')
+  assert.equal(count('ai'), 3)
+  assert.deepEqual({ running: scheduler.stats().running, queued: scheduler.stats().queued }, { running: MAX_CONCURRENCY + 9, queued: 2 })
+
+  // 普通抓取 90 秒收回名额；自己排队的类型不受这个时限约束
+  await clock.advance(RUN_TIMEOUT_MS + 1000)
+  assert.equal(calls.filter(call => call.type === 'http' && call.signal.aborted).length, MAX_CONCURRENCY)
+  assert.equal(calls.filter(call => call.type !== 'http' && call.signal.aborted).length, 0)
+  assert.equal(count('http'), MAX_CONCURRENCY + 2, '收回的名额给了排队的')
+  scheduler.dispose()
+})
+
+test('scheduler：运行环境里带着注入的服务与归属的任务（卡片、数据源、起因、可复用结果的最长年龄）', async () => {
+  const ego = { name: 'ego' }
+  const airun = { name: 'airun' }
+  const { clock, scheduler, calls } = setup({ services: { ego, airun } })
+  const a = card([{ type: 'ai', config: { prompt: '总结' }, schedule: { mode: 'interval', every: 30, unit: 'm' } }])
+  const b = card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'times', times: [{ days: 'daily', at: '09:00' }] } }])
+  const c = card([{ type: 'ai', config: { prompt: '手动的' }, schedule: { mode: 'manual' } }])
+  for (const item of [a, b, c]) scheduler.applyCard(item)
+  await clock.advance(0)
+  const envOf = id => calls.filter(call => call.env.task?.cardId === id).map(call => call.env)
+  assert.equal(envOf(a.id)[0].ego, ego)
+  assert.equal(envOf(a.id)[0].airun, airun)
+  assert.ok(envOf(a.id)[0].signal instanceof AbortSignal, '注入的服务不能盖掉取消信号')
+  assert.deepEqual(envOf(a.id)[0].task, { cardId: a.id, sourceId: 'main', reason: 'initial', maxAgeMs: 1800000 }, '还没执行过：起因是装载')
+  assert.deepEqual(envOf(b.id)[0].task, { cardId: b.id, sourceId: 'main', reason: 'initial', maxAgeMs: 86400000 })
+  assert.deepEqual(envOf(c.id)[0].task, { cardId: c.id, sourceId: 'main', reason: 'initial', maxAgeMs: null })
+
+  await clock.advance(1800000)
+  assert.equal(envOf(a.id).at(-1).task.reason, 'schedule')
+  await clock.advance(MANUAL_THROTTLE_MS)
+  await scheduler.refresh(c.id)
+  assert.equal(envOf(c.id).at(-1).task.reason, 'manual')
+  assert.equal(envOf(c.id).length, 2)
+  scheduler.dispose()
+})
+
+test('scheduler：testRun 拒绝 ai（会消耗额度）；browser 可以试跑，被跳过与不可用如实标出，超时放宽', async () => {
+  let mode = 'skip'
+  const { clock, scheduler, count, calls } = setup({
+    impl: {
+      browser: async (config, env) => {
+        if (mode === 'skip') throw skipError('浏览器未运行，已跳过')
+        if (mode === 'missing') throw unavailableError('需要安装 EGO lite')
+        if (mode === 'hang') return new Promise(() => {})
+        return { title: config.url, task: env.task ?? null }
+      }
+    }
+  })
+  let result = await scheduler.testRun({ type: 'ai', config: { prompt: '总结' } })
+  assert.deepEqual({ ok: result.ok, skipped: result.skipped }, { ok: false, skipped: undefined })
+  assert.match(result.error, /不能试跑/)
+  assert.equal(count('ai'), 0, '根本没有执行')
+
+  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' } })
+  assert.deepEqual({ ok: result.ok, error: result.error, skipped: result.skipped, unavailable: result.unavailable }, { ok: false, error: '浏览器未运行，已跳过', skipped: true, unavailable: undefined })
+  mode = 'missing'
+  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' } })
+  assert.deepEqual({ skipped: result.skipped, unavailable: result.unavailable }, { skipped: true, unavailable: true })
+  mode = 'ok'
+  result = await scheduler.testRun({ type: 'browser', config: { url: '{{params.u}}' }, params: { u: 'https://b.test/' } })
+  assert.deepEqual(result.data, { title: 'https://b.test/', task: null }, '试跑没有归属的任务')
+
+  mode = 'hang'
+  const pending = scheduler.testRun({ type: 'browser', config: { url: 'https://hang.test/' } })
+  let finished = false
+  pending.then(() => { finished = true })
+  await clock.advance(TEST_TIMEOUT_MS + 1)
+  assert.equal(finished, false, '浏览器抓取要排队，不按 30 秒算')
+  await clock.advance(TEST_TIMEOUT_BROWSER_MS - TEST_TIMEOUT_MS)
+  result = await pending
+  assert.match(result.error, /试跑超时（120 秒）/)
+  assert.equal(calls.at(-1).signal.aborted, true)
   scheduler.dispose()
 })
 

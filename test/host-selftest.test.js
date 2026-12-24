@@ -54,6 +54,46 @@ test('startSelfTest：没有触发文件时什么都不做；有则逐个执行�
   assert.equal(calls.length, 3, '同一 nonce 不会再跑')
 })
 
+test('startSelfTest：数据源用例带着注入的服务执行（browser 与 ai 经它们绕过限额），跳过与不可用单独标出', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, 'services-'))
+  const events = []
+  const devlog = { write: (event, data) => { events.push({ event, data }); return true } }
+  const envs = []
+  const skip = (message, unavailable) => Object.assign(new Error(message), { skipped: true, ...(unavailable ? { unavailable: true } : {}) })
+  const registry = {
+    run: async (type, config, env) => {
+      envs.push({ type, env })
+      if (config.mode === 'skip') throw skip('浏览器未运行，已跳过')
+      if (config.mode === 'missing') throw skip('没有可用的默认模型', true)
+      return { title: '标题' }
+    }
+  }
+  const ego = { name: 'ego' }
+  const airun = { name: 'airun' }
+  fs.writeFileSync(path.join(dir, 'dev-selftest.json'), JSON.stringify({
+    nonce: 's1',
+    cases: [
+      { type: 'browser', label: '抓标题', config: { url: 'https://example.com', extract: { title: 'h1' } } },
+      { type: 'browser', config: { mode: 'skip' } },
+      { type: 'ai', config: { mode: 'missing' } }
+    ]
+  }))
+  startSelfTest({ registry, devlog, ctx: {}, paths: { dataDir: dir }, services: { ego, airun, bypassQuota: true } })
+  await delay(80)
+  assert.equal(envs.length, 3)
+  for (const { env } of envs) {
+    assert.equal(env.ego, ego)
+    assert.equal(env.airun, airun)
+    assert.equal(env.bypassQuota, true)
+    assert.equal(env.task, undefined, '自检没有归属的卡片')
+    assert.ok(env.signal instanceof AbortSignal)
+  }
+  const cases = events.filter(item => item.event === 'selftest.case').map(item => item.data)
+  assert.deepEqual({ type: cases[0].type, label: cases[0].label, ok: cases[0].ok, shape: cases[0].shape }, { type: 'browser', label: '抓标题', ok: true, shape: { title: 'string(2)' } })
+  assert.deepEqual({ ok: cases[1].ok, error: cases[1].error, skipped: cases[1].skipped, unavailable: cases[1].unavailable }, { ok: false, error: '浏览器未运行，已跳过', skipped: true, unavailable: undefined })
+  assert.deepEqual({ ok: cases[2].ok, skipped: cases[2].skipped, unavailable: cases[2].unavailable }, { ok: false, skipped: true, unavailable: true })
+})
+
 test('startSelfTest：action 用例绕过授权直接执行一次动作，只记形状；notify 另记桌面通知的发送结果', async () => {
   const dir = fs.mkdtempSync(path.join(tmpRoot, 'action-'))
   const events = []

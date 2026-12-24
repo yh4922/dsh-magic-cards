@@ -1,5 +1,5 @@
 /*
- * @Description: 设置模块与邮件发送器测试：缺省值、部分更新与逐项校验、落盘与读入、AI 每日次数、SMTP 发送（nodemailer 用桩，不连任何服务器）
+ * @Description: 设置模块与邮件发送器测试：缺省值、部分更新与逐项校验、落盘与读入、AI 每日次数、浏览器命令行位置、开发期诊断开关、SMTP 发送（nodemailer 用桩，不连任何服务器）
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /test/host-settings.test.js
@@ -11,7 +11,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createMailer, normalizeRecipients, RECIPIENTS_MAX } from '../src/host/mailer.js'
 import { createSecrets, SMTP_PASSWORD } from '../src/host/secrets.js'
-import { AI_DAILY_MAX, createSettings, defaultSettings, mergeSettings } from '../src/host/settings.js'
+import { AI_DAILY_MAX, createSettings, defaultSettings, diagnosticsState, mergeSettings } from '../src/host/settings.js'
 import { AI_DAILY_DEFAULT } from '../src/shared/limits.js'
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcx-settings-'))
@@ -29,7 +29,9 @@ test('settings：缺省值', () => {
   assert.deepEqual(settings.get(), {
     notify: { desktop: true, toast: true, desktopAppId: null },
     ai: { dailyLimit: 50 },
-    smtp: { host: '', port: 465, secure: true, user: '', from: '' }
+    smtp: { host: '', port: 465, secure: true, user: '', from: '' },
+    browser: { egoPath: '' },
+    dev: { diagnostics: false }
   })
   assert.equal(AI_DAILY_DEFAULT, 50)
   assert.deepEqual(defaultSettings(), settings.get())
@@ -67,12 +69,41 @@ test('settings：部分更新只动给出的项，逐项校验类型与范围，
     [{ smtp: { secure: 'true' } }, /smtp\.secure/],
     [{ smtp: { host: 'a'.repeat(300) } }, /smtp\.host 不能超过/],
     [{ smtp: { from: 'a@b.com\r\nBcc: x@y.com' } }, /smtp\.from 不能包含换行/],
+    [{ browser: 'ego' }, /browser 必须是对象/],
+    [{ browser: { egoPath: 5 } }, /browser\.egoPath 必须是字符串/],
+    [{ browser: { egoPath: 'ego-browser.exe' } }, /browser\.egoPath 必须是绝对路径/],
+    [{ browser: { egoPath: '..\\ego-browser.exe' } }, /绝对路径/],
+    [{ browser: { egoPath: `C:\\${'a'.repeat(1100)}` } }, /browser\.egoPath 不能超过/],
+    [{ dev: { diagnostics: 'on' } }, /dev\.diagnostics 必须是布尔值/],
     // 前面的项合法、后面的不合法：整体拒绝
     [{ notify: { toast: false }, smtp: { port: 'x' } }, /smtp\.port/]
   ]
   for (const [patch, pattern] of cases) assert.throws(() => settings.update(patch), bad(pattern), JSON.stringify(patch))
   assert.deepEqual(settings.get(), before)
   assert.deepEqual(mergeSettings(defaultSettings(), { smtp: { from: 'x@y.com' } }).smtp.from, 'x@y.com')
+})
+
+test('settings：浏览器命令行位置只收绝对路径，留空回到默认位置；诊断开关缺省关闭，标记文件存在时强制开启', () => {
+  const file = tmpFile('settings.json')
+  const settings = createSettings({ file })
+  settings.load()
+  assert.equal(settings.update({ browser: { egoPath: '  D:\\Tools\\ego\\ego-browser.exe ' } }).browser.egoPath, 'D:\\Tools\\ego\\ego-browser.exe')
+  assert.equal(settings.update({ browser: { egoPath: '/opt/ego/ego-browser' } }).browser.egoPath, '/opt/ego/ego-browser')
+  assert.equal(createSettings({ file }).load().browser.egoPath, '/opt/ego/ego-browser', '落盘后能读回')
+  assert.equal(settings.update({ browser: { egoPath: '' } }).browser.egoPath, '')
+  assert.equal(settings.update({ browser: { egoPath: null } }).browser.egoPath, '')
+
+  const flag = path.join(path.dirname(file), 'dev-diagnostics.on')
+  assert.deepEqual(diagnosticsState(settings, flag), { on: false, forced: false })
+  settings.update({ dev: { diagnostics: true } })
+  assert.deepEqual(diagnosticsState(settings, flag), { on: true, forced: false })
+  assert.equal(createSettings({ file }).load().dev.diagnostics, true)
+  settings.update({ dev: { diagnostics: false } })
+  fs.writeFileSync(flag, '')
+  assert.deepEqual(diagnosticsState(settings, flag), { on: true, forced: true }, '标记文件强制开启，不改设置')
+  assert.equal(settings.get().dev.diagnostics, false)
+  assert.deepEqual(diagnosticsState(null, undefined), { on: false, forced: false })
+  assert.deepEqual(diagnosticsState({ get () { throw new Error('boom') } }, ''), { on: false, forced: false })
 })
 
 test('settings：每次改动立即落盘，重新读入后一致；文件里被改坏的项丢弃，其余照用', () => {

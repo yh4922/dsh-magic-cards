@@ -10,7 +10,7 @@
 | `showTitle` | 布尔 | `true` | `false` 时不显示标题栏，适合相册、倒计时这类只看内容的卡片 |
 | `icon` | 字符串 | 无 | 标题栏图标名，可用名称见组件参考末尾 |
 | `tags` | 字符串数组 | `[]` | 看板按标签筛选，常用「监控」「资讯」「工作」 |
-| `projectId` | 字符串或 `null` | `null` | 关联的项目（DSH 工作区 id）。只在任务说明里给了项目 id 时填写 |
+| `projectId` | 字符串或 `null` | `null` | 关联的项目（DSH 工作区 id）。关联后卡片除了在看板上，还会出现在该项目会话的右侧栏「魔法卡片」面板里，看板也能按项目筛选；一张卡片只能关联一个项目。只在任务说明里给了项目 id 时原样填写，不要自己编 |
 | `skin` | 字符串 | `plain` | 外观：`plain` 白底细边、`tint` 浅色底、`solid` 纯色底（白字）、`image` 图片铺满 |
 | `color` | 字符串 | `c1` | 主题色：`c1` 蓝、`c2` 绿、`c3` 橙、`c4` 红、`c5` 紫、`c6` 青；决定图表颜色和 `tint` / `solid` 的底色 |
 | `layout` | `{ x, y, w, h }` | 3×2，自动找空位 | 见「布局与尺寸」 |
@@ -90,7 +90,24 @@
 
 `view.type` 为 `stack` 时 `children` 里的组件从上到下排列，最多 24 个，每个组件的属性见组件参考。
 
-`view.type` 也可以是 `html`（`{ "type": "html", "html": "…" }`，最多 64KB）：自定义页面的逃生舱，目前还不会渲染，不要使用。
+### 自定义页面（`html` 视图）
+
+`view.type` 也可以是 `html`（`{ "type": "html", "html": "…" }`，最多 64KB）：整张卡片的内容区交给一段自定义 HTML。**能用内置组件拼出来就不要用它**——它要用户在看板上确认一次才会显示（创建结果的 `pendingAuth` 里有一项 `kind` 为 `html`），页面内容每改一次都要重新确认。
+
+页面在沙箱里运行：不能访问 DSH 和本机接口，也不能发起普通的网络请求。写页面时要知道：
+
+- **数据**：`html` 里不做 `{{…}}` 模板展开，原样执行。数据在全局对象 `window.mcx = { data, params, history, theme }` 里：`data` 按数据源 id 分组（`mcx.data.main.price`），`params` 是卡片参数的值（不含密钥参数），`history` 是 `{ "数据源id.字段": [[时间戳, 数值], …] }`，`theme.dark` 表示是否深色。
+- **刷新**：数据更新时页面不重建，而是在 `window` 上收到 `mcx:data` 事件（`event.detail` 就是 `window.mcx`，每秒最多一次）。第一份数据在文档解析完之后才到，所以脚本要先按空数据画一遍，再监听事件重画。卡片滚出视口会卸载，滚回来重建，脚本里的状态不保留。
+- **尺寸与主题**：整个文档就是内容区，`html`、`body` 已经是 100% 高、无外边距、不滚动、背景透明，默认字号 14px；用 `100%`、`vw`、`vh` 适应卡片大小，不要写死像素宽高。颜色用 CSS 变量：`--mcx-fg` 文字、`--mcx-sub` 次要文字、`--mcx-bg` 卡片背景、`--mcx-line` 边框、`--mcx-accent` 强调色、`--mcx-k` 卡片主题色、`--mcx-c1` 到 `--mcx-c6` 六个数据色，深浅色切换时自动更新。
+- **可用**：内联的 `<script>` 与 `<style>`、canvas、SVG、`data:` 地址的图片与字体。
+- **不可用**：任何外链资源（外部脚本、样式、图片、字体、CDN）、`fetch` / XHR / WebSocket、表单提交、弹窗、链接跳转、iframe、localStorage 与 cookie。点击页面内容不会触发卡片的点击动作。
+
+```json
+{
+  "type": "html",
+  "html": "<style>.v{font-size:12vw;font-weight:600;color:var(--mcx-k)}.s{color:var(--mcx-sub)}</style><div class=\"v\" id=\"v\">–</div><div class=\"s\" id=\"s\"></div><script>function draw(){var d=(window.mcx&&window.mcx.data.main)||{};document.getElementById('v').textContent=d.price==null?'–':d.price;document.getElementById('s').textContent=d.name||''}window.addEventListener('mcx:data',draw);draw()</script>"
+}
+```
 
 ## 定时
 
@@ -165,4 +182,4 @@
 这两件事都只能由用户本人在看板上完成，没有对应的工具。你要做的是把规格写对，然后如实告诉用户还差什么。
 
 - **密钥**（令牌、密码、带密钥的 Webhook 地址）：在 `params.schema` 里声明 `type` 为 `secret` 的参数，在请求头、地址或请求体里写 `{{secret.参数key}}`。真实值由用户在卡片设置里填写，不经过对话，也不随导出带走；你只看得到「已设置 / 未设置」。规格里出现明文密钥、或引用了没声明的密钥参数，创建会被拒绝。密钥没填时，引用它的数据源与动作不执行，状态为 `密钥「参数key」未设置`；用户填好后数据源立即重跑。
-- **授权**：`command` 数据源与动作、`file` 数据源的路径、`webhook` 的地址、`email` 的收件人，在用户确认之前不会执行，卡片上显示「待授权」。授权按展开 `{{params.x}}` 之后的实际内容记录：改了规格里的这些内容，或改了它们引用的参数，都要重新确认。创建与修改工具返回的 `pendingAuth` 列出了这张卡片上待确认的内容（`value` 就是用户将看到的原文），请逐条转告用户。
+- **授权**：`command` 数据源与动作、`file` 数据源的路径（相册是目录路径）、`webhook` 的地址、`email` 的收件人，在用户确认之前不会执行，卡片上显示「待授权」；`html` 视图在用户确认之前不会显示。授权按展开 `{{params.x}}` 之后的实际内容记录（自定义页面按全文）：改了规格里的这些内容，或改了它们引用的参数，都要重新确认。创建与修改工具返回的 `pendingAuth` 列出了这张卡片上待确认的内容（`value` 就是用户将看到的原文），请逐条转告用户；自定义页面只需说明「需要确认后才会显示」，不必复述全文。复制、导入得到的卡片一律要重新确认，导出的内容里不带授权状态。

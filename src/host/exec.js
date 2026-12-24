@@ -69,11 +69,12 @@ export function killAllChildren () {
 /**
  * 运行一个子进程并收集输出。正常结束、超时、被取消、输出超限都会 resolve，由调用方按标记决定怎么报错；
  * 只有进程起不来（命令不存在等）才 reject。
- * @param {{ file: string, args?: string[], shell?: boolean, cwd?: string, env?: Record<string, string>, timeoutMs: number, maxBytes?: number, signal?: AbortSignal }} options
- *   shell 为 true 时 file 是整条命令行，交给系统 shell 解释；env 是在当前进程环境之上追加的变量
+ * @param {{ file: string, args?: string[], shell?: boolean, cwd?: string, env?: Record<string, string>, timeoutMs: number, maxBytes?: number, maxErrBytes?: number, input?: string, signal?: AbortSignal }} options
+ *   shell 为 true 时 file 是整条命令行，交给系统 shell 解释；env 是在当前进程环境之上追加的变量；
+ *   input 给了就写进标准输入后关闭（不给则标准输入直接关闭）；maxErrBytes 是标准错误保留的字节数，超出的部分丢弃、不结束进程
  * @returns {Promise<{ code: number | null, stdout: Buffer, stderr: Buffer, truncated: boolean, timedOut: boolean, aborted: boolean, ms: number }>}
  */
-export function execCapture ({ file, args = [], shell = false, cwd, env, timeoutMs, maxBytes = MAX_OUTPUT_BYTES, signal }) {
+export function execCapture ({ file, args = [], shell = false, cwd, env, timeoutMs, maxBytes = MAX_OUTPUT_BYTES, maxErrBytes = MAX_STDERR_BYTES, input, signal }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('已取消'))
     const started = Date.now()
@@ -84,13 +85,18 @@ export function execCapture ({ file, args = [], shell = false, cwd, env, timeout
         cwd: cwd || undefined,
         env: env ? { ...process.env, ...env } : undefined,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [typeof input === 'string' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32'
       })
     } catch (err) {
       return reject(new Error(`进程启动失败：${err?.message || String(err)}`))
     }
     live.add(child)
+    if (typeof input === 'string' && child.stdin) {
+      // 进程提前退出时写入会报 EPIPE：结果由 close / error 事件决定，这里不能让它变成未处理的异常
+      child.stdin.on('error', () => {})
+      try { child.stdin.end(input, 'utf8') } catch {}
+    }
     const out = []
     const errs = []
     let size = 0
@@ -137,7 +143,7 @@ export function execCapture ({ file, args = [], shell = false, cwd, env, timeout
       }
     })
     child.stderr.on('data', chunk => {
-      const room = MAX_STDERR_BYTES - errSize
+      const room = maxErrBytes - errSize
       if (room <= 0) return
       errs.push(chunk.subarray(0, room))
       errSize += Math.min(room, chunk.length)

@@ -31,6 +31,7 @@ const ERROR_NAMES = {
 }
 
 const GATED_TEXT = 'command 与 file 数据源涉及本机命令和本地文件，必须由用户在看板上授权后才会执行，不能试跑。可以直接把它写进卡片规格，创建后把待授权的内容告诉用户。'
+const AI_TEXT = 'ai 数据源每次执行都会消耗模型额度并计入每日次数上限，不能试跑。可以直接把它写进卡片规格，创建后请用户在卡片上手动刷新一次来验证。'
 const SESSION_PROMPT = `这是魔法卡片会话：用户在这里新建或修改 DSH 魔法卡片。动手前先加载 ${SKILL_NAME} 技能（加载不了就用 ${TOOL_PREFIX}reference 取参考资料），按其中的流程使用 ${TOOL_PREFIX}* 工具。`
 
 const fail = (error, message, extra) => ({ ok: false, error, message, ...extra })
@@ -108,7 +109,11 @@ function savedResult (entry, verb) {
   const secrets = Object.keys(isPlainObject(runtime?.secrets) ? runtime.secrets : {}).filter(key => runtime.secrets[key] !== true)
   const notes = [`卡片已${verb}，可在左侧「魔法卡片」看板查看。数据源在后台取数，用 ${TOOL_PREFIX}get 可以看到运行状态。`]
   // 授权与填密钥只能由用户本人在看板上完成，这里没有、也不会有对应的工具：如实告诉模型，免得它去找别的办法
-  if (pendingAuth.length > 0) notes.push(`有 ${pendingAuth.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里的 value 原文告诉用户。`)
+  const html = pendingAuth.some(item => item?.kind === 'html')
+  const others = pendingAuth.filter(item => item?.kind !== 'html')
+  if (others.length > 0) notes.push(`有 ${others.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里这些项的 value 原文告诉用户。`)
+  // 自定义页面的全文很长，不必复述，但必须说清它现在还不会显示
+  if (html) notes.push('这张卡片用的是自定义 HTML 视图：要用户本人在看板上确认一次之后才会显示（你无法代为确认），请明确告诉用户；页面内容每次改动都要重新确认。')
   if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）。`)
   return { ok: true, id: card.id, title: card.title, layout: card.layout, pendingAuth, secrets, note: notes.join('') }
 }
@@ -183,19 +188,26 @@ export function createTools (rt) {
       return { ok: true, topic: args.topic, text: readReference(args.topic) }
     }),
 
-    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。system 的 cpu、net 会采两次样（约多等 0.6 秒）以给出真实读数。', {
+    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。system 的 cpu、net 会采两次样（约多等 0.6 秒）以给出真实读数。browser 会真的在用户的浏览器里打开一次页面（排队执行，可能要等几十秒）；浏览器没开或没安装时返回 skipped: true，这不是配置有错。', {
       required: ['type', 'config'],
       properties: {
-        type: { type: 'string', enum: [...SOURCE_TYPES], description: `数据源类型。${GATED_SOURCE_TYPES.join('、')} 要用户授权后才会执行，不能试跑` },
+        type: { type: 'string', enum: [...SOURCE_TYPES], description: `数据源类型。${GATED_SOURCE_TYPES.join('、')} 要用户授权后才会执行，不能试跑；ai 会消耗模型额度，也不能试跑` },
         config: { type: 'object', description: `该类型的 config，写法见 ${TOOL_PREFIX}reference 的 sources 主题；可以含 {{params.x}}` },
         params: { type: 'object', description: 'config 里 {{params.x}} 的取值，如 { "url": "https://…" }' }
       }
-    }, jsonOutput('{ ok, data?, error?, ms, truncated? }'), async args => {
+    }, jsonOutput('{ ok, data?, error?, ms, truncated?, skipped?, unavailable? }'), async args => {
       if (typeof args.type !== 'string' || args.type === '') return fail('bad-request', 'type 必须是字符串')
       if (GATED_SOURCE_TYPES.includes(args.type)) return fail('needs-authorization', GATED_TEXT)
+      if (args.type === 'ai') return fail('not-testable', AI_TEXT)
       if (!rt.scheduler) return fail('unavailable', '调度器未启用，暂时不能试跑')
       const result = await rt.scheduler.testRun({ type: args.type, config: args.config, params: args.params })
-      if (result?.ok !== true) return { ok: false, error: result?.error ?? '试跑失败', ms: result?.ms ?? 0 }
+      if (result?.ok !== true) {
+        const failed = { ok: false, error: result?.error ?? '试跑失败', ms: result?.ms ?? 0 }
+        // 被跳过（浏览器没开）与不可用（没安装）不是配置的问题：标出来，免得模型去改一份本来没错的配置
+        if (result?.skipped === true) failed.skipped = true
+        if (result?.unavailable === true) failed.unavailable = true
+        return failed
+      }
       const { data, truncated } = shrinkData(result.data)
       return { ok: true, data, ms: result.ms, ...(truncated ? { truncated: true } : {}) }
     }),

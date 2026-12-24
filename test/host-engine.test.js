@@ -373,6 +373,23 @@ test('runs：每张卡片保留最近 50 条，新的在前；连续相同的记
   assert.deepEqual(again.cardIds(), ['c_1'])
 })
 
+test('runs：被跳过的记为「已跳过」并带原因，待授权与不可用各有标记；连续的跳过合并成一条', () => {
+  let t = T0
+  const runs = createRuns({ now: () => t })
+  runs.recordSource({ cardId: 'c_1', sourceId: 'web', ok: true, ms: 800 }); t += 1000
+  for (let i = 0; i < 3; i++) { runs.recordSource({ cardId: 'c_1', sourceId: 'web', ok: false, skipped: '浏览器未运行，已跳过', ms: 400 + i }); t += 1000 }
+  runs.recordSource({ cardId: 'c_1', sourceId: 'ai', ok: false, skipped: '没有可用的默认模型', unavailable: true, ms: 1 }); t += 1000
+  runs.recordSource({ cardId: 'c_1', sourceId: 'cmd', ok: false, skipped: '待授权', pending: true }); t += 1000
+  runs.recordSource({ cardId: 'c_1', sourceId: 'ai', ok: false, skipped: '今日 AI 刷新次数已用完' })
+  assert.deepEqual(runs.list('c_1'), [
+    { kind: 'source', sourceId: 'ai', ok: false, skipped: '今日 AI 刷新次数已用完', at: iso(T0 + 6000), count: 1 },
+    { kind: 'source', sourceId: 'cmd', ok: false, skipped: '待授权', pending: true, at: iso(T0 + 5000), count: 1 },
+    { kind: 'source', sourceId: 'ai', ok: false, skipped: '没有可用的默认模型', unavailable: true, at: iso(T0 + 4000), count: 1 },
+    { kind: 'source', sourceId: 'web', ok: false, skipped: '浏览器未运行，已跳过', at: iso(T0 + 3000), count: 3 },
+    { kind: 'source', sourceId: 'web', ok: true, ms: 800, at: iso(T0), count: 1 }
+  ], '跳过的不记耗时、不带 error')
+})
+
 /** 假时钟：时间只在 advance 时前进 */
 function fakeClock (start = new Date(2026, 11, 24, 8, 0, 0, 0).getTime()) {
   let t = start
@@ -438,7 +455,7 @@ test('scheduler + engine：调度器每出一次结果就求值，失败计入�
   await clock.advance(10000)
   await engine.idle()
   assert.deepEqual(fired, [['chg', '变了', '{"main":{"n":2}}']], '第二次取数与第一次不同')
-  assert.deepEqual(results.filter(result => result.sourceId === 'cmd'), [{ cardId: 'c_live', sourceId: 'cmd', ok: false, skipped: '待授权' }])
+  assert.deepEqual(results.filter(result => result.sourceId === 'cmd'), [{ cardId: 'c_live', sourceId: 'cmd', ok: false, skipped: '待授权', pending: true }])
   assert.deepEqual(Object.keys(results.find(result => result.sourceId === 'main')), ['cardId', 'sourceId', 'ok', 'error', 'ms', 'failures', 'data'])
 
   mode = 'fail'

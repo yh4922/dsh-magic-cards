@@ -175,9 +175,24 @@ test('static：返回 config.value，缺省为 null', async () => {
   assert.equal(value.nested.n, 1, '返回的是副本')
 })
 
-test('browser 与 ai：只是占位，执行即报错', async () => {
-  await rejectsWith(run('browser', { url: 'https://example.com' }), /该数据源将在后续版本提供/)
-  await rejectsWith(run('ai', { prompt: '总结' }), /该数据源将在后续版本提供/)
+test('browser 与 ai：运行环境里没有对应的后端时报「不可用」（不算失败），有则转交给后端', async () => {
+  for (const [type, config, pattern] of [['browser', { url: 'https://example.com' }, /浏览器抓取未启用/], ['ai', { prompt: '总结' }, /AI 刷新未启用/]]) {
+    await assert.rejects(run(type, config), err => {
+      assert.match(err.message, pattern)
+      assert.deepEqual({ skipped: err.skipped, unavailable: err.unavailable }, { skipped: true, unavailable: true })
+      return true
+    })
+  }
+  const seen = []
+  const ego = { scrape: async (config, options) => { seen.push(['ego', config, options.task]); return { title: 'ok' } } }
+  const airun = { run: async (config, options) => { seen.push(['ai', config, options]); return { text: 'ok' } } }
+  const signal = new AbortController().signal
+  assert.deepEqual(await registry.run('browser', { url: 'https://example.com' }, { ego, signal, task: { cardId: 'c_1', sourceId: 'main' } }), { title: 'ok' })
+  assert.deepEqual(await registry.run('ai', { prompt: '总结' }, { airun, signal, task: { reason: 'manual', maxAgeMs: 1000 }, bypassQuota: true }), { text: 'ok' })
+  assert.deepEqual(seen, [
+    ['ego', { url: 'https://example.com' }, { cardId: 'c_1', sourceId: 'main' }],
+    ['ai', { prompt: '总结' }, { signal, reason: 'manual', maxAgeMs: 1000, bypassQuota: true }]
+  ])
 })
 
 test('fetching：地址、请求头与数字的整理', () => {

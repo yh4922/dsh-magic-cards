@@ -1,14 +1,16 @@
 /*
- * @Description: DSH 魔法卡片宿主入口：准备数据目录与开发日志，装配存储、数据源注册表、历史、调度器、授权、密钥、动作、规则引擎、通知中心、实时通道、HTTP 接口，以及 AI 建卡用的 skill、工具与会话发起
+ * @Description: DSH 魔法卡片宿主入口：准备数据目录与开发日志，装配存储、数据源注册表、历史、浏览器抓取后端、AI 刷新执行器、调度器、授权、密钥、动作、规则引擎、通知中心、实时通道、HTTP 接口，以及 AI 建卡用的 skill、工具与会话发起
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/index.js
  */
 import { createActionRunner } from './actions/index.js'
+import { createAiRunner } from './airun.js'
 import { createAuthz } from './authz.js'
 import { createCardService } from './cards.js'
 import { createDesktopNotifier } from './desktop.js'
 import { createDevLog } from './devlog.js'
+import { createEgo } from './ego.js'
 import { createEngine } from './engine.js'
 import { killAllChildren } from './exec.js'
 import { createHistory } from './history.js'
@@ -17,6 +19,7 @@ import { createMailer } from './mailer.js'
 import { ENTRY_ID, PKG_NAME, readPackageVersion } from './meta.js'
 import { createNotifyCenter } from './notify.js'
 import { ensureDataDirs, resolvePaths } from './paths.js'
+import { createProjects } from './projects.js'
 import { registerRealtime } from './realtime.js'
 import { startSelfTest } from './selftest.js'
 import { createRegistry } from './registry.js'
@@ -25,7 +28,7 @@ import { createRuns } from './runs.js'
 import { createScheduler } from './scheduler.js'
 import { createSecrets } from './secrets.js'
 import { createSessionLauncher } from './sessions.js'
-import { createSettings } from './settings.js'
+import { createSettings, diagnosticsState } from './settings.js'
 import { registerSkill } from './skill.js'
 import { resetSystemState } from './sources/system.js'
 import { createCardStore } from './store.js'
@@ -36,7 +39,7 @@ export const name = ENTRY_ID
 export const inject = ['webServer']
 
 /** 用到的宿主服务，全部可选：缺哪个就少哪项功能（没有 credentials 时密钥退回存本地文件），插件照常启动。host.apply 里记下各自在不在 */
-const OPTIONAL_SERVICES = ['skills', 'tools', 'sessionController', 'workspaceRegistry', 'agents', 'workingDirectory', 'systemPrompt', 'credentials']
+const OPTIONAL_SERVICES = ['skills', 'tools', 'sessionController', 'workspaceRegistry', 'agents', 'agentPresets', 'agentDefaultModel', 'workingDirectory', 'systemPrompt', 'credentials']
 
 /**
  * 某个可选服务就绪时挂载一项功能，服务消失或插件卸载时自动撤掉。
@@ -91,6 +94,8 @@ export function apply (ctx, config) {
   let devlog
   let scheduler
   let actions
+  let ego
+  let airun
   try {
     const paths = resolvePaths()
     let dataDirError = null
@@ -119,7 +124,25 @@ export function apply (ctx, config) {
     const notify = createNotifyCenter({ file: paths.notificationsFile, devlog, settings, desktop: desktopOff ? undefined : createDesktopNotifier({ devlog }) })
     const notifyLoaded = notify.load()
 
-    scheduler = createScheduler({ registry, history, authz, secrets, devlog, ctx, paths })
+    // 开发期诊断（页面加载探测、自检）是否开启：设置里打开，或数据目录下放一个 dev-diagnostics.on 文件
+    const diagnostics = () => diagnosticsState(settings, paths.diagnosticsFlagFile)
+    // 工具注册与 skill 的现状：对应的服务就绪后才填上。AI 刷新要靠它把后台会话排除在卡片工具之外，所以先建好
+    const m5 = { skill: null, toolScope: null }
+    // 单元测试会真的装配这个入口：测试进程里绝不能去查进程表、更不能碰用户的浏览器
+    const egoOff = Boolean(process.env.NODE_TEST_CONTEXT) || process.env.MCX_DISABLE_EGO === '1'
+    ego = createEgo({ settings, devlog, disabled: egoOff })
+    airun = createAiRunner({
+      ctx,
+      settings,
+      devlog,
+      cwd: paths.aiRunDir,
+      cacheFile: paths.aiCacheFile,
+      // 配置里写 aiPreset: none 时后台 Agent 不挂任何预设，只用模型本身（只读限制照常生效）
+      usePreset: config?.aiPreset !== 'none',
+      // 后台会话带着抓取来的外部内容，绝不能拿到卡片工具。工具若是全局注册的，就靠执行器自己的只读限制挡住
+      onSession: sessionId => m5.toolScope?.excludeSession(sessionId)
+    })
+    scheduler = createScheduler({ registry, history, authz, secrets, devlog, ctx, paths, services: { ego, airun } })
     // 动作执行器要用会话发起器，而后者装配得更晚，所以这里只给取值函数
     const late = { sessions: null }
     const mailer = createMailer({ settings, secrets })
@@ -141,7 +164,6 @@ export function apply (ctx, config) {
 
     // AI 建卡：工具定义与会话发起器现在就建好（HTTP 接口与自检都要用），向宿主注册则等对应的服务就绪
     const tools = createTools({ cards, scheduler })
-    const m5 = { skill: null, toolScope: null }
     const sessions = createSessionLauncher({
       ctx,
       paths,
@@ -156,7 +178,8 @@ export function apply (ctx, config) {
       }
     })
     late.sessions = sessions
-    const rt = { version, paths, devlog, dataDirError, config: config ?? {}, store, cards, registry, history, scheduler, sessions, actions, authz, secrets, notify, settings, mailer, runs }
+    const projects = createProjects({ ctx, workspaceDir: paths.workspaceDir, devlog })
+    const rt = { version, paths, devlog, dataDirError, config: config ?? {}, store, cards, registry, history, scheduler, sessions, actions, authz, secrets, notify, settings, mailer, runs, ego, projects, diagnostics }
 
     ctx.effect(() => registerRoutes(ctx, rt), 'magic-cards: routes')
     // 宿主没有升级路由时不启动：同步判断，结果记在 host.apply 里
@@ -164,6 +187,9 @@ export function apply (ctx, config) {
     if (upgradable) ctx.effect(() => startRealtime(ctx, { scheduler, cards, notify, devlog }), 'magic-cards: realtime')
     ctx.effect(() => () => {
       scheduler.dispose()
+      // 放行还在排队的浏览器抓取与 AI 刷新，中止正在跑的后台 Agent；浏览器那边正在跑的进程由下面的 killAllChildren 收尾
+      ego.dispose()
+      airun.dispose()
       // 先停动作与规则，再清子进程：动作起的命令也在 killAllChildren 管的那张表里
       actions.dispose()
       engine.dispose()
@@ -175,7 +201,7 @@ export function apply (ctx, config) {
     ctx.effect(() => history.start(), 'magic-cards: history')
     // 卸载时把节流中的状态同步写完：热加载的新实例紧接着就会读这些文件
     ctx.effect(() => () => {
-      for (const item of [settings, authz, runs, notify, engine]) { try { item.flushSync() } catch {} }
+      for (const item of [settings, authz, runs, notify, engine, airun]) { try { item.flushSync() } catch {} }
     }, 'magic-cards: state')
     // 密钥优先存进 DSH 的 credentials 服务；服务就绪前（或宿主没有它）用数据目录下的 secrets.json
     mountOptional(ctx, 'credentials', 'magic-cards: secrets', sub => {
@@ -205,11 +231,16 @@ export function apply (ctx, config) {
         if (m5.toolScope === scope) m5.toolScope = null
       }
     })
-    // 开发期自检：数据目录里有新的触发文件才会跑，平时什么都不做
+    // 开发期自检：诊断开启、且数据目录里有新的触发文件才会跑，平时什么都不做
     // 除了加载时检查一次，页面端每次加载也会经接口再触发一次：宿主只在文件内容变化时才重载，不能指望靠重载来触发
     ctx.effect(() => {
       const offs = []
-      const run = () => { offs.push(startSelfTest({ registry, devlog, ctx, paths, tools: () => tools, sessions: () => sessions, actions: () => actions, secrets: () => secrets })); return true }
+      const run = () => {
+        if (!diagnostics().on) return false
+        // 自检直接经注册表执行数据源，绕过授权与 AI 每日次数：触发文件在用户自己的数据目录里，写得了它的人本来就能做这些事
+        offs.push(startSelfTest({ registry, devlog, ctx, paths, services: { ego, airun, bypassQuota: true }, tools: () => tools, sessions: () => sessions, actions: () => actions, secrets: () => secrets }))
+        return true
+      }
       rt.runSelfTest = run
       run()
       return () => {
@@ -235,6 +266,7 @@ export function apply (ctx, config) {
       dataDirError,
       cards: loaded.count,
       corruptBackup: loaded.corrupt,
+      diagnostics: diagnostics(),
       history: historyLoaded,
       tasks: scheduler.stats().tasks,
       // 密钥后端此刻的状态：credentials 服务稍后接上时另有一条 secrets.backend 日志
@@ -254,6 +286,8 @@ export function apply (ctx, config) {
     // 装配到一半失败时，已经建好的调度器没人清理，定时器会一直留着
     try { scheduler?.dispose() } catch {}
     try { actions?.dispose() } catch {}
+    try { ego?.dispose() } catch {}
+    try { airun?.dispose() } catch {}
     try { devlog?.write('host.apply.failed', { message }) } catch {}
     try { console.error(`[${ENTRY_ID}] host apply failed, plugin stays inactive:`, message) } catch {}
   }

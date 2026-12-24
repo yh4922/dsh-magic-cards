@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、点击与动作试跑、授权、密钥、运行记录、通知中心、插件设置、数据源清单与试跑、调度统计、建卡会话与模板，响应体统一 { code, msg, data }
+ * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出、手动刷新、点击与动作试跑、授权、密钥、运行记录、通知中心、插件设置、数据源清单与试跑、调度统计、建卡会话与模板、项目列表、相册图片，响应体统一 { code, msg, data }（图片除外）
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/routes.js
@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isPlainObject } from '../shared/util.js'
+import { findCardImage, sendImage } from './files.js'
 import { API_BASE, PKG_NAME } from './meta.js'
 import { SMTP_PASSWORD } from './secrets.js'
 import { listTemplates } from './sessions.js'
@@ -22,6 +23,8 @@ const CODE_BAD_REQUEST = 1400
 const CODE_NOT_FOUND = 1404
 const CODE_INTERNAL = 1500
 const CODE_UNAVAILABLE = 1503
+/** 路由结果带这个键时不走统一的 JSON 响应，由它自己写响应（图片） */
+const RAW = Symbol('raw-response')
 
 /**
  * 写出统一结构的 JSON 响应
@@ -127,9 +130,15 @@ function peerInfo (peer) {
 
 /**
  * 创建各接口的处理函数（与注册分离，便于单元测试）
- * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null, cards?: ReturnType<typeof import('./cards.js').createCardService>, scheduler?: { stats: Function } }} rt
+ * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null, cards?: ReturnType<typeof import('./cards.js').createCardService>, scheduler?: { stats: Function }, diagnostics?: () => { on: boolean } }} rt
+ *   diagnostics 给出开发期诊断当前是否开启；没给就当关闭
  */
 export function createHandlers (rt) {
+  /** 开发期诊断是否开启 */
+  const diagnosticsOn = () => {
+    try { return rt.diagnostics?.().on === true } catch { return false }
+  }
+
   /** GET /health：返回插件与运行环境的基本信息 */
   async function health (req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, '仅支持 GET')
@@ -142,13 +151,19 @@ export function createHandlers (rt) {
       deps: { cheerio: await probeCheerio() },
       cards: rt.cards ? rt.cards.count() : 0,
       // 没装配调度器（降级）时为 null，页面据此判断数据是否会自动刷新
-      scheduler: rt.scheduler ? rt.scheduler.stats() : null
+      scheduler: rt.scheduler ? rt.scheduler.stats() : null,
+      // 页面据此决定要不要做加载探测：关闭时它一条开发期请求都不该发
+      diagnostics: diagnosticsOn()
     })
   }
 
-  /** POST /dev/client-hello：把客户端探测信息写入 dev.log */
+  /** POST /dev/client-hello：把客户端探测信息写入 dev.log。诊断关闭时照常回成功，但什么都不写 */
   async function clientHello (req, res, peer) {
     if (req.method !== 'POST') return fail(res, 405, '仅支持 POST')
+    if (!diagnosticsOn()) {
+      req.resume?.()
+      return ok(res, { ok: true, diagnostics: false })
+    }
     if (!String(req.headers['content-type'] || '').includes('application/json')) return fail(res, 415, '请求体必须是 JSON')
     const body = await readJsonBody(req, MAX_HELLO_BYTES)
     const written = rt.devlog.write('client.hello', { peer: peerInfo(peer), body })
@@ -227,8 +242,11 @@ function readApiBody (req) {
  *   notify?: ReturnType<typeof import('./notify.js').createNotifyCenter>,
  *   settings?: ReturnType<typeof import('./settings.js').createSettings>,
  *   mailer?: ReturnType<typeof import('./mailer.js').createMailer>,
- *   runs?: ReturnType<typeof import('./runs.js').createRuns>
- * }} rt 除 cards 外都可缺省：缺哪个模块，对应的接口就如实报 503
+ *   runs?: ReturnType<typeof import('./runs.js').createRuns>,
+ *   ego?: ReturnType<typeof import('./ego.js').createEgo>,
+ *   projects?: ReturnType<typeof import('./projects.js').createProjects>,
+ *   diagnostics?: () => { on: boolean, forced: boolean }
+ * }} rt 除 cards 外都可缺省：缺哪个模块，对应的接口就如实报 503（ego、projects、diagnostics 缺省时分别按「没找到浏览器」「没有项目」「诊断关闭」处理）
  * @returns {(req: any, res: any, peer?: any) => Promise<void>}
  */
 export function createApiDispatcher (rt) {
@@ -271,16 +289,24 @@ export function createApiDispatcher (rt) {
     return isPlainObject(result?.client) ? { client: result.client } : result
   }
 
-  /** 给页面的设置：设置本身 + SMTP 密码是否已填 + 今天用掉的 AI 次数 + 宿主平台（页面据此决定显示哪些通知选项） */
-  function settingsView () {
+  /** 给页面的设置：设置本身 + SMTP 密码是否已填 + 今天用掉的 AI 次数 + 宿主平台（页面据此决定显示哪些通知选项）+ 浏览器抓取后端的现状 + 开发期诊断 */
+  async function settingsView () {
     const settings = must('settings', '设置功能')
     const current = settings.get()
+    // 没装配抓取后端（降级、单元测试）时如实报「没找到、不知道在不在运行」
+    let browser = { egoPath: current.browser?.egoPath ?? '', found: false, running: null }
+    try { if (rt.ego) browser = await rt.ego.status() } catch {}
+    let diagnostics = { on: current.dev?.diagnostics === true, forced: false }
+    try { if (rt.diagnostics) diagnostics = rt.diagnostics() } catch {}
     return {
       notify: current.notify,
       ai: { dailyLimit: current.ai.dailyLimit, usedToday: settings.aiUsedToday() },
       smtp: current.smtp,
       smtpPasswordSet: rt.secrets?.has(null, SMTP_PASSWORD) === true,
-      platform: process.platform
+      platform: process.platform,
+      browser,
+      // diagnostics 是设置里存的值；forced 表示数据目录下有 dev-diagnostics.on，此时无论设置如何都视为开启
+      dev: { diagnostics: current.dev?.diagnostics === true, forced: diagnostics.forced === true }
     }
   }
 
@@ -312,7 +338,12 @@ export function createApiDispatcher (rt) {
     const [head, second, third, fourth] = segments
 
     if (head === 'cards' && segments.length === 1) {
-      if (method === 'GET') return { list: cards.list(), softLimit: cards.softLimit }
+      if (method === 'GET') {
+        const all = cards.list()
+        // 只按字符串相等过滤：项目（工作区）已经不存在的卡片照常返回，不在这里判断它还在不在
+        const projectId = query.get('projectId')
+        return { list: projectId ? all.filter(item => item.card.projectId === projectId) : all, softLimit: cards.softLimit }
+      }
       if (method === 'POST') return cards.create(await readApiBody(req))
       throw badMethod('GET、POST')
     }
@@ -371,6 +402,26 @@ export function createApiDispatcher (rt) {
       // 先确认卡片存在：不存在的 id 应该是 404，而不是一个空列表
       const { id } = cards.spec(second)
       return { list: must('runs', '运行记录').list(id) }
+    }
+    if (head === 'cards' && segments.length === 5 && third === 'files') {
+      if (method !== 'GET' && method !== 'HEAD') throw badMethod('GET')
+      // 卡片不存在、数据源不是已授权的相册、文件名不合规、文件不在目录里……一律 404，不透露是哪一步没过
+      let card = null
+      try { card = cards.spec(second) } catch {}
+      const image = card ? await findCardImage({ card, sourceId: fourth, name: segments[4], authz: rt.authz }) : null
+      if (!image) throw apiError(404, CODE_NOT_FOUND, '文件不存在')
+      return { [RAW]: res => sendImage(res, image, { head: method === 'HEAD' }) }
+    }
+    if (head === 'projects' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      // 宿主没有工作区服务时就是空列表，页面据此不显示项目筛选
+      return { list: rt.projects ? rt.projects.list() : [] }
+    }
+    if (head === 'projects' && segments.length === 2 && second === 'resolve') {
+      if (method !== 'GET') throw badMethod('GET')
+      const sessionId = query.get('sessionId')
+      if (!sessionId) throw apiError(400, CODE_BAD_REQUEST, '缺少 sessionId')
+      return { projectId: rt.projects ? rt.projects.resolve(sessionId) : null }
     }
     if (head === 'authz' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
@@ -459,8 +510,10 @@ export function createApiDispatcher (rt) {
     }
     if (head === 'dev' && segments.length === 2 && second === 'selftest') {
       if (method !== 'POST') throw badMethod('POST')
-      // 开发期：让页面端的加载探测触发一次自检文件的读取（同一 nonce 只会跑一次）
-      return { started: typeof rt.runSelfTest === 'function' ? rt.runSelfTest() : false }
+      // 开发期：让页面端的加载探测触发一次自检文件的读取（同一 nonce 只会跑一次）。诊断关闭时不执行
+      let on = false
+      try { on = rt.diagnostics?.().on === true } catch {}
+      return { started: on && typeof rt.runSelfTest === 'function' ? rt.runSelfTest() : false }
     }
     if (head === 'templates' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
@@ -490,7 +543,9 @@ export function createApiDispatcher (rt) {
   return async function dispatch (req, res) {
     try {
       const { segments, query } = parseTarget(req.url)
-      ok(res, await route(req, segments, query))
+      const data = await route(req, segments, query)
+      if (isPlainObject(data) && typeof data[RAW] === 'function') await data[RAW](res)
+      else ok(res, data)
     } catch (err) {
       // 业务码是整数；Node 的系统错误 code 是字符串（如 ENOENT），不能当业务码用
       const known = Number.isInteger(err?.code)

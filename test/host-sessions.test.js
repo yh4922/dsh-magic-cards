@@ -533,7 +533,7 @@ test('host 入口：可选服务齐全时注册 skill 与工具，并在 host.ap
   assert.equal(toolNames.size, 7)
   assert.deepEqual(applied.data.skill, { ok: true })
   assert.deepEqual(applied.data.tools, { count: 7, scope: 'global' })
-  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, workingDirectory: false, systemPrompt: false, credentials: false })
+  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, agentPresets: false, agentDefaultModel: false, workingDirectory: false, systemPrompt: false, credentials: false })
   assert.equal(paths.workspaceDir, path.join(paths.dataDir, 'workspace'))
   assert.equal(fs.existsSync(paths.workspaceDir), false, '专用工作目录到发起会话时才创建')
 

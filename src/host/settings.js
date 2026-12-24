@@ -1,9 +1,10 @@
 /*
- * @Description: 插件设置：通知开关、AI 每日次数上限与当日用量、SMTP 账号（密码走密钥模块），存 settings.json
+ * @Description: 插件设置：通知开关、AI 每日次数上限与当日用量、SMTP 账号（密码走密钥模块）、EGO 浏览器命令行位置、开发期诊断开关，存 settings.json
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/settings.js
  */
+import fs from 'node:fs'
 import { AI_DAILY_DEFAULT } from '../shared/limits.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { createJsonFile } from './jsonfile.js'
@@ -15,13 +16,20 @@ export const AI_DAILY_MAX = 1000
 export const DEFAULT_TOAST_APP_ID = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
 
 const TEXT_MAX = 255
+const PATH_MAX = 1024
+/** 设置里的各个段：读入与部分更新都按这份名单逐段处理 */
+const SECTIONS = ['notify', 'ai', 'smtp', 'browser', 'dev']
 
 /** 缺省设置 */
 export function defaultSettings () {
   return {
     notify: { desktop: true, toast: true, desktopAppId: null },
     ai: { dailyLimit: AI_DAILY_DEFAULT },
-    smtp: { host: '', port: 465, secure: true, user: '', from: '' }
+    smtp: { host: '', port: 465, secure: true, user: '', from: '' },
+    // egoPath 为空表示按默认位置找 EGO lite 的命令行
+    browser: { egoPath: '' },
+    // 开发期诊断（页面加载探测、自检）缺省关闭：正式使用时不该往日志里写这些
+    dev: { diagnostics: false }
   }
 }
 
@@ -60,10 +68,10 @@ export function mergeSettings (current, patch) {
     if (typeof value !== 'boolean') throw badRequest(`${path} 必须是布尔值`)
     return value
   }
-  const text = (value, path) => {
+  const text = (value, path, max = TEXT_MAX) => {
     if (typeof value !== 'string') throw badRequest(`${path} 必须是字符串`)
     const trimmed = value.trim()
-    if (trimmed.length > TEXT_MAX) throw badRequest(`${path} 不能超过 ${TEXT_MAX} 个字符`)
+    if (trimmed.length > max) throw badRequest(`${path} 不能超过 ${max} 个字符`)
     // 换行会被当成邮件头或命令行的分隔，一律不收
     if (/[\r\n]/.test(trimmed)) throw badRequest(`${path} 不能包含换行`)
     return trimmed
@@ -92,7 +100,31 @@ export function mergeSettings (current, patch) {
     if (smtp.user !== undefined) next.smtp.user = text(smtp.user, 'smtp.user')
     if (smtp.from !== undefined) next.smtp.from = text(smtp.from, 'smtp.from')
   }
+  const browser = section('browser')
+  if (browser && browser.egoPath !== undefined) {
+    // 这个值之后会被当作可执行文件去运行：只收绝对路径，免得按当前目录或 PATH 找到别的同名程序
+    const egoPath = browser.egoPath === null ? '' : text(browser.egoPath, 'browser.egoPath', PATH_MAX)
+    if (egoPath !== '' && !/^([a-zA-Z]:[\\/]|[\\/])/.test(egoPath)) throw badRequest('browser.egoPath 必须是绝对路径（留空表示按默认位置查找）')
+    next.browser.egoPath = egoPath
+  }
+  const dev = section('dev')
+  if (dev && dev.diagnostics !== undefined) next.dev.diagnostics = bool(dev.diagnostics, 'dev.diagnostics')
   return next
+}
+
+/**
+ * 开发期诊断（页面加载探测上报、自检）当前是否开启。
+ * 设置里的开关缺省关闭；数据目录下有标记文件时强制视为开启，开发机靠它保持开启而不必改设置文件
+ * @param {{ get: () => { dev?: { diagnostics?: boolean } } } | null | undefined} settings
+ * @param {string} [flagFile] 标记文件的绝对路径
+ * @returns {{ on: boolean, forced: boolean }} forced 表示是标记文件让它开启的
+ */
+export function diagnosticsState (settings, flagFile) {
+  let forced = false
+  try { forced = typeof flagFile === 'string' && flagFile !== '' && fs.existsSync(flagFile) } catch {}
+  let enabled = false
+  try { enabled = settings?.get()?.dev?.diagnostics === true } catch {}
+  return { on: forced || enabled, forced }
 }
 
 /**
@@ -116,7 +148,7 @@ export function createSettings ({ file, devlog, now = Date.now } = {}) {
     const json = store?.read()
     if (isPlainObject(json) && isPlainObject(json.settings)) {
       // 逐段合并：某一段被手改坏了，不该连带丢掉其余设置
-      for (const name of ['notify', 'ai', 'smtp']) {
+      for (const name of SECTIONS) {
         if (!isPlainObject(json.settings[name])) continue
         for (const key of Object.keys(json.settings[name])) {
           try { settings = mergeSettings(settings, { [name]: { [key]: json.settings[name][key] } }) } catch {}

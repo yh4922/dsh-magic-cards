@@ -11,6 +11,7 @@ import { getPath, renderDeep } from '../shared/template.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { GATED_SOURCE_TYPES } from './authz.js'
 import { scrubDeep, scrubText, secretRefs } from './secrets.js'
+import { isSkip } from './skip.js'
 import { staticValue } from './sources/static.js'
 import { stableStringify } from './stable.js'
 
@@ -31,11 +32,16 @@ export const BACKOFF_MAX_MS = 3600000
 export const RUN_TIMEOUT_MS = 90000
 /** 试跑数据源的超时 */
 export const TEST_TIMEOUT_MS = 30000
+/** 试跑 browser 的超时：它要排自己的串行队列，一次抓取连同前后两轮清理就可能超过一分钟 */
+export const TEST_TIMEOUT_BROWSER_MS = 120000
+/** 自带队列与超时的类型（browser、ai）的兜底超时：排队 + 执行可能很久，这里只防数据源永远不返回 */
+export const SELF_QUEUED_TIMEOUT_MS = 1800000
 /** 单个数据源结果序列化后的上限（按字符数计）。结果常驻内存并经实时通道推送，太大说明该用 extract 提取字段 */
 export const DATA_MAX_CHARS = 200000
 
 const PENDING_TEXT = '待授权'
 const GATED_TEST_TEXT = '该类型需要授权后才能运行'
+const AI_TEST_TEXT = 'AI 刷新会消耗模型额度，不能试跑；请建卡后由用户手动刷新一次来验证'
 /** system 的 CPU 使用率与网络速率要两次采样求差：试跑时首次采样为空就隔这么久再采一次（毫秒） */
 export const SYSTEM_RESAMPLE_MS = 600
 /** 授权、填密钥后等相关数据源出结果的最长时间（毫秒） */
@@ -45,8 +51,11 @@ const TIMES_RETRY_MS = 60000
 const HISTORY_FIELDS_MAX = 8
 const ERROR_MAX_CHARS = 500
 const VISIBLE_IDS_MAX = 500
-// 不占抓取并发名额的类型：system 只是本机采样，被几个慢接口堵住的话「秒级跳动」就没了
-const UNLIMITED_TYPES = new Set(['system'])
+// 自己排队的类型：浏览器抓取同一时间只开一页、AI 刷新同一时间只跑一个回合，各有各的串行队列与超时
+const SELF_QUEUED_TYPES = new Set(['browser', 'ai'])
+// 不占抓取并发名额的类型：system 只是本机采样，被几个慢接口堵住的话「秒级跳动」就没了；
+// 自己排队的类型也不占——它们一等就是几十秒，不能把普通抓取的名额耗光，反过来也不该被普通抓取挡住
+const UNLIMITED_TYPES = new Set(['system', ...SELF_QUEUED_TYPES])
 
 /**
  * 间隔任务的下一次到期时间，对齐到「间隔的整数倍」时刻。
@@ -102,11 +111,12 @@ function historySpec (source) {
  *   devlog?: { write: Function },
  *   ctx?: any,
  *   paths?: object,
+ *   services?: Record<string, unknown>,
  *   now?: () => number,
  *   setTimer?: (fn: () => void, ms: number) => any,
  *   clearTimer?: (handle: any) => void,
  *   maxConcurrency?: number
- * }} options now / setTimer / clearTimer 可注入，测试用假时钟驱动
+ * }} options now / setTimer / clearTimer 可注入，测试用假时钟驱动；services 原样并入传给数据源的运行环境（浏览器抓取后端 ego、AI 刷新执行器 airun）
  */
 export function createScheduler ({
   registry,
@@ -116,6 +126,7 @@ export function createScheduler ({
   devlog,
   ctx,
   paths,
+  services,
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -158,8 +169,12 @@ export function createScheduler ({
     }
   }
 
-  /** 传给数据源的运行环境 */
-  const envOf = signal => ({ signal, secrets: {}, devlog, ctx, paths })
+  /**
+   * 传给数据源的运行环境
+   * @param {AbortSignal} signal
+   * @param {object} [task] 这次执行归属的任务：{ cardId, sourceId, reason, maxAgeMs }；试跑没有归属
+   */
+  const envOf = (signal, task) => ({ ...services, signal, secrets: {}, devlog, ctx, paths, task })
 
   /** 模板作用域：卡片参数。不带密钥，所以 {{secret.x}} 原样保留（算签名、判断配置是否变化时用） */
   const scopeOf = card => ({ params: isPlainObject(card?.params?.values) ? card.params.values : {} })
@@ -192,7 +207,7 @@ export function createScheduler ({
     task.blocked = true
     task.dueAt = null
     task.status = { ok: false, pending: true, error: PENDING_TEXT }
-    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: PENDING_TEXT })
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: PENDING_TEXT, pending: true })
   }
 
   /**
@@ -326,11 +341,52 @@ export function createScheduler ({
     report({ cardId: task.cardId, sourceId: task.sourceId, ok: error === null, error: error ?? undefined, ms: at - startedAt, failures: task.failures, data: task.data ?? null })
   }
 
+  /**
+   * 这一次被数据源主动跳过（浏览器没开、AI 额度用完）或当前环境做不了（没装浏览器、没有模型）。
+   * 不是失败：保留上次成功的数据，不累计连续失败、不退避、不送规则引擎，下个周期照常再试
+   * @param {any} task
+   * @param {string} reason 给用户看的原因
+   * @param {boolean} unavailable 是否属于「当前环境做不了」
+   * @param {number} startedAt
+   * @param {number} at 结束时刻
+   */
+  function settleSkipped (task, reason, unavailable, startedAt, at) {
+    task.lastRunAt = startedAt
+    task.status = { ok: false, skipped: true, at: iso(at), error: reason }
+    if (unavailable) task.status.unavailable = true
+    if (task.okAt !== null) task.status.okAt = iso(task.okAt)
+    // 按「没有失败」排下一次：之前真失败留下的退避不该因为这次跳过而延续，也不清零连续失败数（跳过不代表恢复了）
+    const failures = task.failures
+    task.failures = 0
+    task.dueAt = afterRun(task, startedAt, at)
+    task.failures = failures
+    emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
+    const result = { cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: reason, ms: at - startedAt }
+    if (unavailable) result.unavailable = true
+    report(result)
+  }
+
   /** 结果太大时给出的失败原因；大小合适返回 null */
   function oversize (data) {
     let size = 0
     try { size = JSON.stringify(data)?.length ?? 0 } catch { return '数据无法序列化为 JSON' }
     return size > DATA_MAX_CHARS ? `数据超过 ${Math.round(DATA_MAX_CHARS / 1000)}KB 上限，请用 extract 只提取需要的字段` : null
+  }
+
+  /**
+   * 按任务加工结果。配置相同的数据源合并成一次执行，可结果里有时要带上任务自己的信息（相册图片的地址里有卡片 id），
+   * 所以数据源模块可以提供 localize，在结果分发给各任务时各加工一次。加工出错就用原结果
+   */
+  function localize (job, task, payload) {
+    let hook
+    try { hook = registry.get?.(job.type)?.localize } catch {}
+    if (typeof hook !== 'function') return payload
+    try {
+      return hook(payload, { cardId: task.cardId, sourceId: task.sourceId, config: job.config })
+    } catch (err) {
+      log('scheduler.localize.failed', { type: job.type, message: messageOf(err) })
+      return payload
+    }
   }
 
   /** 一次执行结束（成功、失败、超时都走这里），把结果分发给合并进来的所有任务 */
@@ -343,6 +399,7 @@ export function createScheduler ({
     if (!disposed) {
       const at = now()
       let error = err ? messageOf(err) : null
+      const skipped = isSkip(err)
       let payload = null
       if (error === null) {
         payload = cloneJson(data) ?? null
@@ -357,7 +414,11 @@ export function createScheduler ({
         task.job = null
         // 执行期间卡片被删或数据源被改：结果属于旧配置，丢弃
         if (tasks.get(task.key) !== task) continue
-        settle(task, error, error === null ? payload : undefined, job.startedAt, at)
+        if (skipped) {
+          settleSkipped(task, error, err.unavailable === true, job.startedAt, at)
+          continue
+        }
+        settle(task, error, error === null ? localize(job, task, payload) : undefined, job.startedAt, at)
       }
     }
     job.resolve()
@@ -370,7 +431,7 @@ export function createScheduler ({
   /** 真正开始一次执行 */
   function start (job) {
     job.startedAt = now()
-    job.deadline = job.startedAt + RUN_TIMEOUT_MS
+    job.deadline = job.startedAt + (SELF_QUEUED_TYPES.has(job.type) ? SELF_QUEUED_TIMEOUT_MS : RUN_TIMEOUT_MS)
     job.controller = new AbortController()
     running.add(job)
     inflight.set(job.key, job)
@@ -378,7 +439,7 @@ export function createScheduler ({
     counters.executed++
     let promise
     try {
-      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal)))
+      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal, job.owner)))
     } catch (err) {
       promise = Promise.reject(err)
     }
@@ -403,9 +464,10 @@ export function createScheduler ({
    * 让一个任务进入执行流程。
    * 类型与展开后的配置完全相同的任务合并成一次执行：排队中的直接并入，进行中的也并入，结果分发给各任务。
    * @param {any} task
+   * @param {'schedule' | 'manual'} [why] 手动刷新为 manual；其余情况下，任务还没执行过记为 initial，否则为 schedule
    * @returns {any | null} 任务所属的执行；被闸门拦下或已同步完成（static）时返回 null
    */
-  function enqueue (task) {
+  function enqueue (task, why = 'schedule') {
     if (task.job) return task.job
     if (isBlocked(task)) {
       markPending(task)
@@ -435,13 +497,18 @@ export function createScheduler ({
     }
     const config = renderDeep(task.source.config, scope)
     const key = `${task.type}\n${stableStringify(config)}`
+    const reason = why === 'manual' ? 'manual' : (task.lastRunAt === null ? 'initial' : 'schedule')
     let job = inflight.get(key) || queuedByKey.get(key)
     if (job) {
       counters.deduped++
+      // 手动刷新并入还没开始的执行时，这次执行就按手动的算（AI 刷新据此决定用不用缓存）
+      if (reason === 'manual' && job.startedAt === null) job.owner.reason = 'manual'
     } else {
       let resolve
       const promise = new Promise(done => { resolve = done })
-      job = { key, type: task.type, config, tasks: new Set(), secretValues: new Set(), startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
+      // owner 是这次执行归属的任务（合并进来的其他任务共用它）：浏览器抓取用它给任务空间起名，AI 刷新用它判断能否复用上一次的结果
+      const owner = { cardId: task.cardId, sourceId: task.sourceId, reason, maxAgeMs: task.mode === 'interval' ? task.stepMs : (task.mode === 'times' ? 86400000 : null) }
+      job = { key, type: task.type, config, owner, tasks: new Set(), secretValues: new Set(), startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
       queue.push(job)
       queuedByKey.set(key, job)
     }
@@ -767,7 +834,7 @@ export function createScheduler ({
       if (task.lastManualAt !== null && t - task.lastManualAt < MANUAL_THROTTLE_MS) continue
       task.lastManualAt = t
       try {
-        const job = enqueue(task)
+        const job = enqueue(task, 'manual')
         if (job) jobs.add(job)
       } catch (err) {
         settle(task, messageOf(err), undefined, t, t)
@@ -859,9 +926,10 @@ export function createScheduler ({
   }
 
   /**
-   * 试跑一次数据源，不落任务表、不记历史。command 与 file 没有可核对的授权对象，一律拒绝。
+   * 试跑一次数据源，不落任务表、不记历史。command 与 file 没有可核对的授权对象，一律拒绝；ai 会消耗模型额度，也拒绝。
+   * browser 可以试跑，同样走它自己的串行队列，浏览器没开时结果带 skipped: true。
    * @param {{ type?: unknown, config?: unknown, params?: unknown }} input
-   * @returns {Promise<{ ok: boolean, data?: unknown, error?: string, ms: number }>}
+   * @returns {Promise<{ ok: boolean, data?: unknown, error?: string, skipped?: boolean, unavailable?: boolean, ms: number }>}
    */
   async function testRun ({ type, config, params } = {}) {
     const started = now()
@@ -869,16 +937,18 @@ export function createScheduler ({
     if (disposed) return result(false, { error: '插件正在卸载' })
     if (typeof type !== 'string' || !registry.has(type)) return result(false, { error: `未知的数据源类型：${String(type)}` })
     if (GATED_SOURCE_TYPES.includes(type)) return result(false, { error: GATED_TEST_TEXT })
+    if (type === 'ai') return result(false, { error: AI_TEST_TEXT })
     const expanded = renderDeep(isPlainObject(config) ? config : {}, { params: isPlainObject(params) ? params : {} })
     const controller = new AbortController()
     testRuns.add(controller)
+    const limit = type === 'browser' ? TEST_TIMEOUT_BROWSER_MS : TEST_TIMEOUT_MS
     let handle = null
     let pause = null
     const timeout = new Promise((resolve, reject) => {
       handle = setTimer(() => {
         controller.abort()
-        reject(new Error(`试跑超时（${TEST_TIMEOUT_MS / 1000} 秒）`))
-      }, TEST_TIMEOUT_MS)
+        reject(new Error(`试跑超时（${limit / 1000} 秒）`))
+      }, limit)
       handle?.unref?.()
     })
     try {
@@ -891,7 +961,12 @@ export function createScheduler ({
       const tooBig = oversize(data)
       return tooBig ? result(false, { error: tooBig }) : result(true, { data })
     } catch (err) {
-      return result(false, { error: messageOf(err) })
+      const extra = { error: messageOf(err) }
+      if (isSkip(err)) {
+        extra.skipped = true
+        if (err.unavailable === true) extra.unavailable = true
+      }
+      return result(false, extra)
     } finally {
       if (handle !== null) clearTimer(handle)
       if (pause !== null) clearTimer(pause)
