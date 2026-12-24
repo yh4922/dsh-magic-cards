@@ -12,6 +12,7 @@ import { createHistory } from './history.js'
 import { ENTRY_ID, PKG_NAME, readPackageVersion } from './meta.js'
 import { ensureDataDirs, resolvePaths } from './paths.js'
 import { registerRealtime } from './realtime.js'
+import { startSelfTest } from './selftest.js'
 import { createRegistry } from './registry.js'
 import { registerRoutes } from './routes.js'
 import { createScheduler } from './scheduler.js'
@@ -84,6 +85,8 @@ export function apply (ctx, config) {
       resetSystemState()
     }, 'magic-cards: scheduler')
     ctx.effect(() => history.start(), 'magic-cards: history')
+    // 开发期自检：数据目录里有新的触发文件才会跑，平时什么都不做
+    ctx.effect(() => startSelfTest({ registry, devlog, ctx, paths }), 'magic-cards: selftest')
     // 卸载时同步把还在合并窗口里的改动写完：热加载的新实例紧接着就会读文件，异步落盘来不及。
     // flushSync 不抛错，失败原因已由存储层记入 dev.log
     ctx.effect(() => () => { store.flushSync() }, 'magic-cards: store')
