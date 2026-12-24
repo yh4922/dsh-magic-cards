@@ -27,7 +27,8 @@ export const PARAM_TYPES = ['text', 'number', 'switch', 'select', 'secret', 'dur
 export const SOURCE_TYPES = Object.keys(MIN_INTERVAL_SEC)
 export const WIDGET_TYPES = [
   'metric', 'spark', 'line', 'bars', 'donut', 'gauge', 'progress', 'status', 'uptime',
-  'feed', 'table', 'kv', 'text', 'heatmap', 'clock', 'image', 'button'
+  'feed', 'table', 'kv', 'text', 'heatmap', 'clock', 'image', 'button',
+  'metrics', 'caption', 'spacer'
 ]
 export const ACTION_TYPES = ['detail', 'link', 'session', 'notify', 'webhook', 'email', 'command']
 

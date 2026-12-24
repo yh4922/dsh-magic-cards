@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const bundleFile = path.join(root, 'lib', 'client.js')
+// lib/client.js 一变就会被正在运行的 DSH 热加载，所以允许先把产物打到别处（node scripts/build.mjs --out=…），
+// 用 MCX_BUNDLE_FILE 指过去验完契约，再覆盖正式产物
+const bundleFile = process.env.MCX_BUNDLE_FILE ? path.resolve(root, process.env.MCX_BUNDLE_FILE) : path.join(root, 'lib', 'client.js')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const skip = fs.existsSync(bundleFile) ? false : '尚未构建 lib/client.js，先执行 pnpm build'
 
@@ -52,13 +54,17 @@ test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React
   }
   const requires = [...new Set([...code.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]))].sort()
   assert.deepEqual(requires, ['react', 'react/jsx-runtime'])
-  assert.ok(Buffer.byteLength(code) < 100 * 1024, '产物应在 100KB 以内')
+  assert.equal(code.includes('dangerouslySetInnerHTML'), false, '卡片内容不允许以 HTML 方式注入')
+  assert.equal(/@deepseek-ai\/dsh-client-/.test(code), false, '不引用宿主的界面组件包')
+  // 看板、组件库与整套样式加起来约 100KB；留一点余量，超过说明有不该打进来的东西
+  assert.ok(Buffer.byteLength(code) < 128 * 1024, '产物应在 128KB 以内')
 })
 
 test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可移除样式、上报探测；ctx 异常时不抛错', { skip }, async () => {
   const { seen } = loadBundle()
   const required = []
-  const react = { version: '0.0.0-stub', useState () {}, useEffect () {}, useSyncExternalStore () {} }
+  // 工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用
+  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
   const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
   const mod = seen.registered.factory(id => {
     required.push(id)
@@ -98,8 +104,20 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   assert.equal(icon.props.width, 18)
 
   assert.equal(seen.styles.length, 1)
-  assert.ok(seen.styles[0].textContent.includes('.mcx-title'))
-  assert.ok(seen.styles[0].textContent.includes('--dsh-frame-top-clearance'))
+  const css = seen.styles[0].textContent
+  assert.ok(css.includes('.mcx .mc-title'))
+  assert.ok(css.includes('--dsh-frame-top-clearance'))
+  assert.ok(css.includes('body[data-ds-dark-theme] .mcx'), '深色覆盖跟随宿主在 body 上的标记')
+  assert.equal(css.includes('[data-slot='), false, '设计稿的槽位选择器应全部换成 .mcx')
+  assert.equal(css.includes('[data-state='), false, '设计稿演示用的状态规则不带进产物')
+  for (const token of ['--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-label-primary', '--dsw-alias-label-secondary', '--dsw-alias-border-l1', '--dsw-alias-border-l2', '--dsw-alias-brand-primary', '--dsw-alias-state-error-primary', '--dsw-alias-state-success-primary', '--dsw-alias-state-warn-primary', '--dsw-alias-state-idle-primary']) {
+    assert.ok(css.includes(`var(${token},`), `${token} 应带回退值使用`)
+  }
+  // 主区页面组件：根节点 class 为 mcx，外面包着错误边界
+  const page = main.component({})
+  assert.equal(page.type, 'div')
+  assert.equal(page.props.className, 'mcx')
+  assert.equal(typeof page.props.children.props.fallback, 'function')
 
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(seen.posts.length, 1)

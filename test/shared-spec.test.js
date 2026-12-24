@@ -93,8 +93,9 @@ test('常量：枚举与文档一致', () => {
   assert.deepEqual(COLORS, ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'])
   assert.deepEqual(PARAM_TYPES, ['text', 'number', 'switch', 'select', 'secret', 'duration', 'url'])
   assert.deepEqual(SOURCE_TYPES, ['static', 'system', 'http', 'file', 'command', 'dsh', 'html', 'rss', 'browser', 'ai'])
-  assert.equal(WIDGET_TYPES.length, 17)
-  assert.equal(new Set(WIDGET_TYPES).size, 17)
+  assert.equal(WIDGET_TYPES.length, 20)
+  assert.equal(new Set(WIDGET_TYPES).size, 20)
+  for (const type of ['metrics', 'caption', 'spacer']) assert.ok(WIDGET_TYPES.includes(type), `组件类型应包含 ${type}`)
   assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'session', 'notify', 'webhook', 'email', 'command'])
 })
 

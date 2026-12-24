@@ -11,7 +11,10 @@ import * as esbuild from 'esbuild'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-const outfile = path.join(root, 'lib', 'client.js')
+// lib/client.js 一变就会被正在运行的 DSH 热加载。--out=路径 把产物打到别处，
+// 先用 MCX_BUNDLE_FILE 跑一遍产物契约测试，确认无误再覆盖正式产物
+const outArg = process.argv.find(arg => arg.startsWith('--out='))
+const outfile = outArg ? path.resolve(root, outArg.slice('--out='.length)) : path.join(root, 'lib', 'client.js')
 const watch = process.argv.includes('--watch')
 
 // 产物外壳：宿主要求以 window.__ModuleLoader__.load({ id, factory(require) {...} }) 注册惰性工厂，
@@ -48,11 +51,26 @@ const reportPlugin = {
       if (result.errors.length) return
       try {
         const { bytes } = verifyOutput()
-        console.log(`[build] lib/client.js ${bytes} bytes (${(bytes / 1024).toFixed(1)} KB)`)
+        console.log(`[build] ${path.relative(root, outfile)} ${bytes} bytes (${(bytes / 1024).toFixed(1)} KB)`)
       } catch (err) {
         console.error(`[build] 产物校验失败：${err.message}`)
         if (!watch) process.exitCode = 1
       }
+    })
+  }
+}
+
+/**
+ * 样式以文本形式内联进产物，esbuild 不会顺带压缩文本，这里先按 CSS 压一遍（去注释与空白），
+ * 三十多 KB 的样式能省下将近三分之一
+ */
+const cssTextPlugin = {
+  name: 'mcx-css-text',
+  setup (build) {
+    build.onLoad({ filter: /\.css$/ }, async args => {
+      const source = await fs.promises.readFile(args.path, 'utf8')
+      const { code } = await esbuild.transform(source, { loader: 'css', minify: true, charset: 'utf8', sourcefile: args.path })
+      return { contents: code.trim(), loader: 'text' }
     })
   }
 }
@@ -68,7 +86,9 @@ const options = {
   target: 'es2022',
   jsx: 'automatic',
   external: EXTERNAL,
-  loader: { '.css': 'text' },
+  // 只压空白与语法，不改标识符：宿主控制台里的报错堆栈还能对上源码里的函数名
+  minifyWhitespace: true,
+  minifySyntax: true,
   define: {
     __MCX_VERSION__: JSON.stringify(pkg.version),
     'process.env.NODE_ENV': '"production"'
@@ -78,7 +98,7 @@ const options = {
   charset: 'utf8',
   legalComments: 'none',
   logLevel: 'info',
-  plugins: [reportPlugin]
+  plugins: [cssTextPlugin, reportPlugin]
 }
 
 if (watch) {

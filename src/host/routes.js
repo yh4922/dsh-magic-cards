@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主 HTTP 接口：健康检查与开发期客户端探测上报，响应体统一 { code, msg, data }
+ * @Description: 宿主 HTTP 接口：健康检查、开发期客户端探测上报、卡片增删改查与导入导出，响应体统一 { code, msg, data }
  * @Author: Yohann
  * @Date: 2026-12-24 15:00:00
  * @FilePath: /src/host/routes.js
@@ -10,6 +10,14 @@ import { fileURLToPath } from 'node:url'
 import { API_BASE, PKG_NAME } from './meta.js'
 
 export const MAX_HELLO_BYTES = 16384
+/** 卡片接口的请求体上限（512KB） */
+export const MAX_BODY_BYTES = 512 * 1024
+
+// 业务码对应的 HTTP 状态码；不在表里的一律按 500 处理
+const STATUS_BY_CODE = { 1001: 400, 1002: 409, 1400: 400, 1404: 404, 1409: 409 }
+const CODE_BAD_REQUEST = 1400
+const CODE_NOT_FOUND = 1404
+const CODE_INTERNAL = 1500
 
 /**
  * 写出统一结构的 JSON 响应
@@ -115,7 +123,7 @@ function peerInfo (peer) {
 
 /**
  * 创建各接口的处理函数（与注册分离，便于单元测试）
- * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null }} rt
+ * @param {{ version: string, paths: { dataDir: string }, devlog: { write: Function }, dataDirError?: string | null, cards?: ReturnType<typeof import('./cards.js').createCardService> }} rt
  */
 export function createHandlers (rt) {
   /** GET /health：返回插件与运行环境的基本信息 */
@@ -127,7 +135,8 @@ export function createHandlers (rt) {
       dataDir: rt.paths.dataDir,
       dataDirError: rt.dataDirError || null,
       node: process.version,
-      deps: { cheerio: await probeCheerio() }
+      deps: { cheerio: await probeCheerio() },
+      cards: rt.cards ? rt.cards.count() : 0
     })
   }
 
@@ -142,6 +151,135 @@ export function createHandlers (rt) {
   }
 
   return { health, clientHello }
+}
+
+/**
+ * 带业务码与 HTTP 状态码的接口错误
+ * @param {number} status HTTP 状态码
+ * @param {number} code 业务码
+ * @param {string} message 中文原因
+ */
+function apiError (status, code, message) {
+  const err = new Error(message)
+  err.status = status
+  err.code = code
+  return err
+}
+
+/**
+ * 把请求地址拆成路径段与查询参数。
+ * 宿主的前缀路由是否会把前缀从 req.url 里去掉没有明文约定，所以两种形态都接受：
+ * 带 /api/dsh-magic-cards 前缀的完整路径，或已去掉前缀的相对路径。
+ * @param {unknown} rawUrl req.url
+ * @returns {{ segments: string[], query: URLSearchParams }}
+ */
+export function parseTarget (rawUrl) {
+  let url
+  try {
+    url = new URL(String(rawUrl ?? ''), 'http://local')
+  } catch {
+    throw apiError(400, CODE_BAD_REQUEST, '请求地址不合法')
+  }
+  let pathname = url.pathname
+  if (pathname === API_BASE || pathname.startsWith(`${API_BASE}/`)) pathname = pathname.slice(API_BASE.length)
+  const segments = pathname.split('/').filter(part => part !== '').map(part => {
+    try {
+      return decodeURIComponent(part)
+    } catch {
+      throw apiError(400, CODE_BAD_REQUEST, '请求地址编码不合法')
+    }
+  })
+  return { segments, query: url.searchParams }
+}
+
+/**
+ * 读取卡片接口的 JSON 请求体。要求 content-type 为 JSON：
+ * 浏览器的跨站表单发不出这个类型，等于多一道跨站请求防线。
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {Promise<unknown>}
+ */
+function readApiBody (req) {
+  if (!String(req.headers?.['content-type'] || '').includes('application/json')) {
+    req.resume?.()
+    throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 JSON')
+  }
+  return readJsonBody(req, MAX_BODY_BYTES)
+}
+
+/**
+ * 创建卡片接口的分发函数：一条前缀路由进来，按「方法 + 路径」分给业务层。
+ * 业务层抛出的带 code 的错误在这里统一转成 { code, msg, data } 与对应的 HTTP 状态码。
+ * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, devlog?: { write: Function } }} rt
+ * @returns {(req: any, res: any, peer?: any) => Promise<void>}
+ */
+export function createApiDispatcher (rt) {
+  const { cards } = rt
+
+  /** 路径对得上但方法不对 */
+  const badMethod = allowed => apiError(405, CODE_BAD_REQUEST, `仅支持 ${allowed}`)
+
+  /**
+   * @param {any} req
+   * @param {string[]} segments
+   * @param {URLSearchParams} query
+   * @returns {Promise<unknown>} 响应里的 data
+   */
+  async function route (req, segments, query) {
+    const method = req.method
+    const [head, second, third] = segments
+
+    if (head === 'cards' && segments.length === 1) {
+      if (method === 'GET') return { list: cards.list(), softLimit: cards.softLimit }
+      if (method === 'POST') return cards.create(await readApiBody(req))
+      throw badMethod('GET、POST')
+    }
+    // layout 只占用 POST；PUT / DELETE 仍按卡片 id 处理，不会误伤恰好叫 layout 的卡片
+    if (head === 'cards' && segments.length === 2 && second === 'layout' && method === 'POST') {
+      const body = await readApiBody(req)
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { items } 对象')
+      return cards.updateLayouts(body.items)
+    }
+    if (head === 'cards' && segments.length === 2) {
+      if (method === 'PUT') return cards.update(second, await readApiBody(req))
+      if (method === 'DELETE') return cards.remove(second)
+      throw badMethod('PUT、DELETE')
+    }
+    if (head === 'cards' && segments.length === 3 && third === 'duplicate') {
+      if (method === 'POST') return cards.duplicate(second)
+      throw badMethod('POST')
+    }
+    if (head === 'export' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      const ids = (query.get('ids') || '').split(',').map(id => id.trim()).filter(Boolean)
+      // ids 为空等同于没传：导出全部
+      return cards.exportCards(ids.length > 0 ? ids : undefined)
+    }
+    if (head === 'import' && segments.length === 1) {
+      if (method === 'POST') return cards.importCards(await readApiBody(req))
+      throw badMethod('POST')
+    }
+    throw apiError(404, CODE_NOT_FOUND, '接口不存在')
+  }
+
+  return async function dispatch (req, res) {
+    try {
+      const { segments, query } = parseTarget(req.url)
+      ok(res, await route(req, segments, query))
+    } catch (err) {
+      // 业务码是整数；Node 的系统错误 code 是字符串（如 ENOENT），不能当业务码用
+      const known = Number.isInteger(err?.code)
+      const status = Number.isInteger(err?.status) ? err.status : ((known && STATUS_BY_CODE[err.code]) || 500)
+      const code = known ? err.code : (status < 500 ? CODE_BAD_REQUEST : CODE_INTERNAL)
+      if (status >= 500) {
+        try { rt.devlog?.write('api.error', { method: req.method, url: req.url, message: err?.stack || String(err) }) } catch {}
+      }
+      const msg = status >= 500 ? `服务内部错误：${err?.message || String(err)}` : (err?.message || '请求不合法')
+      try {
+        if (!res.headersSent) send(res, status, { code, msg, data: Array.isArray(err?.errors) ? { errors: err.errors } : null })
+        else res.end()
+      } catch {}
+    }
+  }
 }
 
 /**
@@ -180,6 +318,10 @@ export function registerRoutes (ctx, rt) {
   try {
     add('/health', handlers.health)
     add('/dev/client-hello', handlers.clientHello)
+    // 卡片接口带动态路径段，统一走一条前缀路由再自行分发；宿主先匹配精确路由，上面两条不受影响
+    if (rt.cards) {
+      disposers.push(ctx.webServer.register({ kind: 'prefix', path: `${API_BASE}/`, auth: 'required', handler: createApiDispatcher(rt) }))
+    }
   } catch (err) {
     dispose()
     throw err

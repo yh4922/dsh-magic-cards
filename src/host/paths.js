@@ -23,13 +23,13 @@ export function resolveDshHome (env = process.env) {
 /**
  * 计算插件用到的全部路径（只计算，不创建）
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string }}
+ * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string }}
  */
 export function resolvePaths (env = process.env) {
   const home = resolveDshHome(env)
   const dataDir = path.join(home, DATA_DIR_NAME)
   const logsDir = path.join(dataDir, 'logs')
-  return { home, dataDir, logsDir, devLogFile: path.join(logsDir, 'dev.log') }
+  return { home, dataDir, logsDir, devLogFile: path.join(logsDir, 'dev.log'), cardsFile: path.join(dataDir, 'cards.json') }
 }
 
 /**
@@ -45,7 +45,7 @@ export function ensureDir (dir) {
 /**
  * 确保数据目录及其子目录存在
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string }}
+ * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string }}
  */
 export function ensureDataDirs (env = process.env) {
   const paths = resolvePaths(env)

@@ -75,3 +75,19 @@ export function reportClientApply (ctx, slots) {
 export function reportBoardMounted (health) {
   hello({ event: 'board.mounted', health })
 }
+
+/**
+ * 卡片列表加载结束后上报一次：真实宿主里的接口是否可用只能靠这条记录确认
+ * @param {{ status?: string, list?: unknown[], error?: any }} state 看板仓库的当前状态
+ */
+export function reportCardsLoaded (state) {
+  try {
+    const error = state?.error
+    hello({
+      event: 'cards.loaded',
+      status: state?.status ?? null,
+      count: Array.isArray(state?.list) ? state.list.length : null,
+      error: error ? { code: error.code ?? null, status: error.status ?? null, message: String(error.message ?? error).slice(0, 200) } : null
+    })
+  } catch {}
+}

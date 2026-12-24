@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 15:05:00
  * @FilePath: /src/client/index.jsx
  */
-import { Board } from './Board.jsx'
+import { Board } from './board/Board.jsx'
 import { bindLocale, t } from './i18n.js'
 import { WandIcon } from './icons.jsx'
 import { reportClientApply } from './probe.js'

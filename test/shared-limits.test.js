@@ -31,7 +31,7 @@ test('limits：常量与需求文档的性能预算一致', () => {
 
 test('shared 目录：只用标准 ECMAScript，不引用 Node 内置模块、process、Buffer 或 DOM', () => {
   const files = fs.readdirSync(sharedDir).filter(name => name.endsWith('.js'))
-  assert.deepEqual(files.sort(), ['layout.js', 'limits.js', 'rules.js', 'schedule.js', 'spec.js', 'template.js', 'util.js'])
+  assert.deepEqual(files.sort(), ['layout.js', 'limits.js', 'rules.js', 'samples.js', 'schedule.js', 'spec.js', 'template.js', 'util.js'])
   for (const name of files) {
     // 去掉注释再检查，注释里提到这些词不算
     const code = fs.readFileSync(path.join(sharedDir, name), 'utf8')

@@ -174,7 +174,9 @@ test('host 入口：导出形态正确，apply 注册路由并写 host.apply，�
   try {
     const ctx = fakeCtx()
     host.apply(ctx, {})
-    assert.equal(ctx.routes.size, 2)
+    for (const pathname of ['/health', '/dev/client-hello']) {
+      assert.equal(ctx.routes.get(`${API_BASE}${pathname}`)?.kind, 'exact', `缺少精确路由 ${pathname}`)
+    }
     const logFile = resolvePaths().devLogFile
     const events = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line).event)
     assert.deepEqual(events, ['host.apply'])

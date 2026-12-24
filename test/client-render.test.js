@@ -1,0 +1,478 @@
+/*
+ * @Description: 看板渲染测试：用 react-dom/server 把看板与各组件渲染成字符串，检查文字、类名、状态与容错（不走网络）
+ * @Author: Yohann
+ * @Date: 2026-12-24 17:05:00
+ * @FilePath: /test/client-render.test.js
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import * as esbuild from 'esbuild'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { sampleCards } from '../src/shared/samples.js'
+import { WIDGET_TYPES } from '../src/shared/spec.js'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// 产物放在 node_modules 里：既不进版本库，又能从这里解析到 react
+const outDir = path.join(root, 'node_modules', '.cache', 'mcx-test')
+const outfile = path.join(outDir, `render-${process.pid}.mjs`)
+const NOW = Date.parse('2026-12-24T14:00:00+08:00')
+
+// 文案兜底字典按浏览器语言选；Node 也有 navigator，固定成中文，断言才不随机器语言变化
+Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true })
+
+/** 把 JSX 源码打成 Node 可以直接 import 的模块（React 仍从 node_modules 取，不打进去） */
+const ENTRY = `
+export { Board, BoardView, describeError } from './src/client/board/Board.jsx'
+export { Card } from './src/client/board/Card.jsx'
+export { ErrorBoundary, errorMessage } from './src/client/ErrorBoundary.jsx'
+export { Icon, ICON_NAMES, hasIcon } from './src/client/icons.jsx'
+export { createBoardStore } from './src/client/store.js'
+export { WIDGETS, resolveWidget } from './src/client/widgets/registry.js'
+`
+
+/** @type {any} */
+let ui
+
+before(async () => {
+  await esbuild.build({
+    absWorkingDir: root,
+    stdin: { contents: ENTRY, resolveDir: root, loader: 'js', sourcefile: 'render-entry.js' },
+    outfile,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'es2022',
+    jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'react-dom'],
+    loader: { '.css': 'text' },
+    define: { __MCX_VERSION__: '"test"' },
+    logLevel: 'silent'
+  })
+  ui = await import(pathToFileURL(outfile).href)
+})
+
+after(() => {
+  try { fs.rmSync(outfile, { force: true }) } catch {}
+})
+
+/** 按宿主本里程碑的口径算运行时信息：static 数据源的 config.value 即数据 */
+function entryOf (card, runtime = {}) {
+  const data = {}
+  const status = {}
+  for (const source of card.sources ?? []) {
+    data[source.id] = source.config?.value ?? null
+    status[source.id] = { ok: true, at: new Date(NOW).toISOString() }
+  }
+  return { card, runtime: { data, status, history: {}, pendingAuth: [], ...runtime } }
+}
+
+const sampleEntries = () => sampleCards({ now: NOW }).map(card => entryOf(card))
+
+/** 渲染看板 */
+function renderBoard (initial) {
+  const store = ui.createBoardStore({ initial, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) } })
+  return renderToStaticMarkup(createElement(ui.BoardView, { store }))
+}
+
+/** 渲染单个组件 */
+function renderWidget (item, ctx = { history: {} }) {
+  return renderToStaticMarkup(createElement(ui.resolveWidget(item.type), { item, ctx }))
+}
+
+/** 渲染一张卡片（规格只写关心的字段） */
+function renderCard (card, runtime) {
+  const full = { id: 'c_test', title: '测试卡片', showTitle: true, icon: null, tags: [], skin: 'plain', color: 'c1', sources: [], params: { schema: [], values: {} }, view: { type: 'stack', children: [] }, ...card }
+  return renderToStaticMarkup(createElement(ui.Card, { entry: entryOf(full, runtime), layout: { x: 1, y: 1, w: 3, h: 2 } }))
+}
+
+/** 取出每张卡片的 HTML 片段 */
+function articles (html) {
+  return html.split('<article').slice(1).map(part => `<article${part.split('</article>')[0]}</article>`)
+}
+
+/** 渲染结果里不应出现的东西：没取到值的占位、被当成 HTML 的内容 */
+function assertClean (html) {
+  for (const word of ['undefined', 'NaN', '[object Object]', 'dangerouslySetInnerHTML', '{{']) {
+    assert.equal(html.includes(word), false, `渲染结果里不应出现 ${word}`)
+  }
+}
+
+test('看板：示例数据渲染出工具栏、筛选计数与全部可见卡片', () => {
+  const html = renderBoard({ status: 'ready', list: sampleEntries() })
+  assertClean(html)
+  assert.ok(html.includes('<h1 class="mc-title">魔法卡片</h1>'))
+  assert.ok(html.includes('11 张卡片 · 2 张已隐藏'))
+  for (const chip of ['全部<b>11</b>', '监控<b>5</b>', '资讯<b>2</b>', '工作<b>3</b>', '已隐藏<b>2</b>']) {
+    assert.ok(html.includes(chip), `筛选栏应包含 ${chip}`)
+  }
+  assert.ok(html.indexOf('监控<b>') < html.indexOf('资讯<b>') && html.indexOf('资讯<b>') < html.indexOf('工作<b>'), '标签顺序与设计稿一致')
+  assert.match(html, /<button class="mc-chip on"[^>]*aria-pressed="true"[^>]*>全部/)
+  for (const label of ['锁定布局', '通知', '一键排版']) {
+    assert.match(html, new RegExp(`<button class="mc-i?btn[^"]*"[^>]*disabled=""[^>]*>(<svg.*?</svg>)?(${label})?`), `${label} 按钮应禁用`)
+  }
+  assert.match(html, /<button class="mc-btn pri" type="button"[^>]*>.*?新建卡片<\/button>/)
+  assert.equal(/<button class="mc-btn pri"[^>]*disabled/.test(html), false, '新建卡片只是占位，不禁用')
+
+  const cards = articles(html)
+  assert.equal(cards.length, 11)
+  for (const title of ['CPU 使用率', '内存', '网络流量', '服务可用性', '前端周刊', '显示器到手价', '仓库动态摘要', '清理构建缓存', '本周会话']) {
+    assert.ok(html.includes(`<strong>${title}</strong>`), `应渲染标题「${title}」`)
+  }
+  assert.equal(html.includes('美元兑人民币'), false, '已隐藏的卡片不在「全部」里')
+  assert.ok(html.includes('class="mc-grid"'))
+  assert.ok(html.includes('--x:8;--y:3;--w:3;--h:3;--k:var(--mc-c3)'), '按 layout 定位并带主题色')
+})
+
+test('看板：四种外观的类名与底色变量', () => {
+  const cards = articles(renderBoard({ status: 'ready', list: sampleEntries() }))
+  const find = label => cards.find(card => card.includes(`aria-label="${label}"`))
+  assert.match(find('CPU 使用率'), /^<article class="mc-card" style="[^"]*--k:var\(--mc-c1\)"/)
+  assert.match(find('仓库动态摘要'), /^<article class="mc-card sk-tint" style="[^"]*--sk:var\(--mc-c5\)"/)
+  assert.match(find('元旦发版'), /^<article class="mc-card sk-solid no-h" style="[^"]*--sk:var\(--mc-s1\)"/)
+  assert.match(find('相册'), /^<article class="mc-card sk-image no-h"/)
+  assert.equal(find('仓库动态摘要').includes('--k:'), false, '浅色底的图表色由样式表从 --sk 推出')
+  assert.equal(find('元旦发版').includes('--k:'), false)
+  assert.equal(cards.filter(card => !/^<article class="[^"]*sk-/.test(card)).length, 7, '其余 7 张是默认外观')
+})
+
+test('看板：隐藏标题的卡片没有标题栏，但仍有「更多」按钮与缩放手柄', () => {
+  const cards = articles(renderBoard({ status: 'ready', list: sampleEntries() }))
+  const noHead = cards.filter(card => card.includes('no-h'))
+  assert.equal(noHead.length, 2)
+  for (const card of noHead) {
+    assert.equal(card.includes('mc-ch'), false, '不应渲染标题栏')
+    assert.equal(card.includes('<strong>'), false)
+    assert.equal(card.includes('mc-meta'), false)
+    assert.ok(card.includes('mc-more'))
+    assert.ok(card.includes('mc-grip'))
+  }
+  const withHead = cards.filter(card => !card.includes('no-h'))
+  assert.equal(withHead.length, 9)
+  for (const card of withHead) assert.ok(card.includes('<div class="mc-ch">'))
+})
+
+test('看板：示例卡片的内容与设计稿一致', () => {
+  const cards = articles(renderBoard({ status: 'ready', list: sampleEntries() }))
+  const find = label => cards.find(card => card.includes(`aria-label="${label}"`))
+
+  const cpu = find('CPU 使用率')
+  assert.ok(cpu.includes('<div class="mc-big">37<small>%</small><span class="mc-aside">16 核 · 61 ℃</span></div>'), '模板从 static 数据源取值')
+  assert.match(cpu, /<svg class="mc-spark" viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true"><polygon class="ar" points="[\d., ]+"><\/polygon><polyline class="ln" points="[\d., ]+"><\/polyline><\/svg>/)
+  assert.ok(cpu.includes('mc-pin'), '置顶标记')
+  assert.ok(cpu.includes('aria-label="已置顶"'))
+  assert.match(cpu, /<span class="mc-meta swap">.+<\/span>/, 'static 数据源有更新时间')
+
+  const ram = find('内存')
+  assert.ok(ram.includes('stroke-dasharray="58.8 163.4"'))
+  assert.ok(ram.includes('<span class="mc-tn">36%</span>'))
+  assert.ok(ram.includes('<div class="mc-big mid">11.6<small>/ 32 GB</small></div>'))
+  assert.ok(ram.includes('<div class="mc-lg" style="--k:var(--mc-c6)">DSH<b>1.8 GB</b></div>'))
+
+  const net = find('网络流量')
+  assert.ok(net.includes('<span class="mc-lg" style="--k:var(--mc-c2)">下载</span><b>2.4<small>MB/s</small></b>'))
+  assert.equal(net.split('<polyline').length - 1, 2, '两条序列')
+  assert.equal(net.split('<polygon').length - 1, 1, '只给第一条填充')
+
+  const release = find('元旦发版')
+  assert.ok(release.includes('<span class="mc-kicker">距元旦发版 · 1 月 1 日 周五</span>'))
+  assert.match(release, /<div class="mc-big" role="timer">.*<small>(天|小时|分|秒)<\/small>.*<\/div>/)
+  assert.ok(release.includes('<span>迭代第 21 天</span><span>共 28 天</span>'))
+  assert.ok(release.includes('<i style="width:73%"></i>'))
+
+  const service = find('服务可用性')
+  assert.ok(service.startsWith('<article class="mc-card is-alert"'), '有异常项时边框提示')
+  assert.ok(service.includes('<span class="mc-tag err">1 项异常</span>'))
+  assert.equal(service.split('<div class="mc-li">').length - 1, 5)
+  assert.ok(service.includes('<i class="mc-st err"></i><span class="nm">构建机</span>'))
+  assert.ok(service.includes('<span class="v mc-err">超时</span>'))
+  assert.equal(service.split('<i class="bad">').length - 1, 3, '构建机最近 3 次检查失败')
+  assert.equal(service.split('<span class="mc-ticks"').length - 1, 5)
+  assert.ok(service.includes('4 / 5 正常 · 每 60 秒检查'))
+
+  const feed = find('前端周刊')
+  assert.equal(feed.split('<div class="mc-fi new">').length - 1, 2)
+  assert.equal(feed.split('<div class="mc-fi read">').length - 1, 1)
+
+  const price = find('显示器到手价')
+  assert.ok(price.includes('<small>¥</small>2,899<span class="mc-tag ok">↓ ¥200</span>'))
+  assert.match(price, /<path class="gd" d="M0 12H280M0 42H280M0 72H280"><\/path><path class="ar" d="M0 12H[\d.HV ]+V84H0Z"><\/path><path class="ln" d="M0 12H[\d.HV ]+"><\/path>/)
+  assert.ok(price.includes('V72'), '最后一天降到最低价')
+
+  const album = find('相册')
+  assert.match(album, /<img class="mc-photo" src="data:image\/svg\+xml,[^"]+" alt="湖面与远山的渐变占位图"/)
+  assert.ok(album.includes('<div class="mc-cap"><b>周末出游</b><span class="mc-tn">第 3 张，共 12 张</span><div class="mc-dots" aria-hidden="true"><i></i><i></i><i class="on"></i><i></i><i></i></div></div>'))
+  assert.equal(album.includes('mc-cb'), false, '图片铺满卡片，没有内容区')
+
+  const digest = find('仓库动态摘要')
+  assert.ok(digest.includes('<ul class="mc-ul"><li><strong>dsh-workspace</strong> 新增 3 个问题'))
+  assert.equal(digest.split('<li>').length - 1, 3)
+
+  const cache = find('清理构建缓存')
+  assert.ok(cache.includes('<div class="mc-code"><span class="clamp">Remove-Item &#x27;D:\\build\\.cache&#x27; -Recurse -Force</span></div>'))
+  assert.ok(cache.includes('<button class="mc-btn sm" type="button">查看并授权</button>'))
+  assert.ok(cache.includes('每天 03:00'))
+
+  const chat = find('本周会话')
+  assert.ok(chat.includes('46<span class="mc-tag ok">较上周 +9</span>'))
+  assert.ok(chat.includes('<div><i style="--v:67%"></i>一</div><div><i style="--v:50%"></i>二</div><div><i style="--v:78%"></i>三</div><div class="now"><i style="--v:61%"></i>四</div><div class="nil"><i></i>五</div>'))
+})
+
+test('看板：「已隐藏」视图显示暂停的卡片与说明', () => {
+  const html = renderBoard({ status: 'ready', list: sampleEntries(), filter: { kind: 'hidden', tag: null } })
+  assertClean(html)
+  const cards = articles(html)
+  assert.equal(cards.length, 2)
+  assert.match(cards[0], /^<article class="mc-card is-off" style="--x:1;--y:1;--w:3;--h:2;/)
+  assert.match(cards[1], /^<article class="mc-card is-off" style="--x:4;--y:1;--w:3;--h:2;/)
+  for (const card of cards) {
+    assert.ok(card.includes('<span class="mc-tag">已暂停</span>'))
+    assert.match(card, /停在 \d\d-\d\d \d\d:\d\d/)
+    assert.match(card, /<button class="mc-btn sm" type="button" disabled=""[^>]*>恢复显示<\/button>/)
+    assert.equal(card.includes('mc-more'), false)
+  }
+  assert.ok(cards[0].includes('美元兑人民币') && cards[0].includes('7.0486'))
+  assert.ok(cards[1].includes('412<small>GB 可用</small>') && cards[1].includes('width:56%'))
+  assert.ok(html.includes('<p class="mc-hint" style="--y:3">隐藏的卡片不会刷新，也不会触发告警规则；恢复显示后按原计划继续。</p>'))
+  assert.match(html, /<button class="mc-chip on"[^>]*aria-pressed="true"[^>]*><svg.*?<\/svg>已隐藏/)
+  assert.ok(html.includes('aria-label="已隐藏的卡片"'))
+  assert.equal(html.includes('CPU 使用率'), false)
+})
+
+test('看板：按标签筛选时只显示该标签的卡片并紧凑排布', () => {
+  const html = renderBoard({ status: 'ready', list: sampleEntries(), filter: { kind: 'tag', tag: '资讯' } })
+  const cards = articles(html)
+  assert.equal(cards.length, 2)
+  assert.ok(cards[0].includes('前端周刊') && cards[0].includes('--x:1;--y:1;--w:3;--h:3'))
+  assert.ok(cards[1].includes('仓库动态摘要') && cards[1].includes('--x:4;--y:1;--w:6;--h:2'))
+  assert.match(html, /<button class="mc-chip on"[^>]*>资讯<b>2<\/b>/)
+})
+
+test('看板：加载中、出错（404 / 网络）与空看板', () => {
+  const loading = renderBoard({ status: 'loading' })
+  assert.ok(loading.includes('正在读取卡片…') && loading.includes('mc-loadbar'))
+  assert.equal(loading.includes('mc-filters'), false)
+  assert.equal(loading.includes('张卡片'), false, '没有数据时不显示数量')
+  assert.ok(renderBoard({}).includes('正在读取卡片…'), '尚未开始加载时也显示加载中')
+
+  const notFound = renderBoard({ status: 'error', error: { message: 'HTTP 404', kind: 'http', status: 404, code: null } })
+  assert.ok(notFound.includes('卡片读取失败'))
+  assert.ok(notFound.includes('卡片接口不存在（404）'))
+  assert.match(notFound, /<button class="mc-btn" type="button">.*?重试<\/button>/)
+  assert.ok(notFound.includes('role="alert"'))
+
+  const offline = renderBoard({ status: 'error', error: { message: 'Failed to fetch', kind: 'network', status: 0, code: null } })
+  assert.ok(offline.includes('无法连接到 DSH 宿主：Failed to fetch'))
+  assert.ok(offline.includes('重试'))
+
+  const empty = renderBoard({ status: 'ready', list: [] })
+  assert.ok(empty.includes('还没有卡片'))
+  assert.match(empty, /<button class="mc-btn pri" type="button">.*?填充示例卡片<\/button>/)
+  assert.ok(empty.includes('0 张卡片 · 0 张已隐藏'))
+  assert.equal(empty.includes('mc-filters'), false)
+
+  const seeding = renderBoard({ status: 'ready', list: [], seed: { status: 'running', done: 3, total: 13, error: null } })
+  assert.ok(seeding.includes('正在写入示例卡片 3 / 13…'))
+  assert.match(seeding, /<button class="mc-btn pri" type="button" disabled="">/)
+
+  const seedFailed = renderBoard({ status: 'ready', list: [], seed: { status: 'error', done: 0, total: 13, error: { message: 'HTTP 404', kind: 'http', status: 404, code: null } } })
+  assert.ok(seedFailed.includes('示例卡片写入中断（已写入 0 / 13）：卡片接口不存在（404）'))
+
+  const stale = renderBoard({ status: 'ready', list: sampleEntries(), error: { message: 'Failed to fetch', kind: 'network', status: 0, code: null } })
+  assert.ok(stale.includes('卡片读取失败：无法连接到 DSH 宿主：Failed to fetch'), '刷新失败时保留看板并提示')
+  assert.equal(articles(stale).length, 11)
+
+  const many = renderBoard({ status: 'ready', list: sampleEntries(), softLimit: 5 })
+  assert.ok(many.includes('卡片超过 5 张，可能影响性能'))
+})
+
+test('卡片：置顶、项目标记、待授权、AI 刷新、图标与数据源失败', () => {
+  const pending = renderCard({ title: '清理构建缓存', icon: 'term', pinned: true, projectId: 'ws_1' }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
+  assert.match(pending, /^<article class="mc-card is-pending"/)
+  assert.ok(pending.includes('<span class="mc-tag warn">待授权</span>'))
+  assert.ok(pending.includes('mc-pin') && pending.includes('mc-proj') && pending.includes('aria-label="已关联项目"'))
+  assert.equal(pending.includes('mc-meta'), false, '待授权时右侧显示标记而不是更新时间')
+  assert.match(pending, /<div class="mc-ch"><svg class="mc-i s14" viewBox="0 0 24 24" aria-hidden="true"><rect /)
+
+  const plain = renderCard({ title: '没有图标' })
+  assert.match(plain, /<div class="mc-ch"><strong>没有图标<\/strong><span class="mc-sp"><\/span><\/div>/)
+  assert.equal(plain.includes('mc-cb'), false)
+
+  const ai = renderCard({ sources: [{ id: 'main', type: 'ai', config: {} }] })
+  assert.ok(ai.includes('<span class="mc-tag acc">AI 刷新</span>'))
+
+  const failing = renderCard({}, { status: { main: { ok: false, at: new Date(NOW).toISOString(), error: 'timeout' } } })
+  assert.match(failing, /^<article class="mc-card is-alert"/)
+  assert.ok(failing.includes('1 项异常'))
+
+  const odd = renderCard({ icon: '不存在的图标', skin: 'neon', color: 'c9' })
+  assert.match(odd, /^<article class="mc-card" style="[^"]*--k:var\(--mc-c1\)"/, '非法外观与颜色回到默认')
+  assert.ok(odd.includes('<svg class="mc-i s14"'), '不认识的图标名用兜底图标')
+})
+
+test('卡片：未知组件、残缺属性与 html 视图都不抛错', () => {
+  const html = renderCard({
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'nope', text: 'x' },
+        'just-a-string',
+        null,
+        { type: 'constructor' },
+        { type: '__proto__' },
+        { type: 'metric' },
+        { type: 'spark', series: 'bad' },
+        { type: 'line', series: [null, { from: 'none.field' }] },
+        { type: 'donut', segments: 'bad' },
+        { type: 'status', items: [null, 'x', { name: 1 }] },
+        { type: 'table', columns: [{ label: '缺 key' }], rows: [1, null] },
+        { type: 'clock', mode: 'countdown', target: '不是时间' },
+        { type: 'image', src: 'javascript:alert(1)' },
+        { type: 'metric', value: '{{main.missing}}', unit: '{{params.none}}' }
+      ]
+    }
+  })
+  assert.ok(html.includes('不支持的组件：nope'))
+  assert.ok(html.includes('不支持的组件：?'), '不是对象的子项')
+  assert.ok(html.includes('不支持的组件：constructor'), '原型上的名字不会被当成组件')
+  assert.ok(html.includes('不支持的组件：__proto__'))
+  assert.ok(html.includes('图片地址不可用'))
+  assert.equal(html.includes('javascript:'), false)
+  assert.ok(html.includes('<div class="mc-big" role="timer">--</div>'))
+  assertClean(html)
+
+  const sandbox = renderCard({ view: { type: 'html', html: '<script>alert(1)</script>' } })
+  assert.ok(sandbox.includes('自定义 HTML 将在后续版本支持'))
+  assert.equal(sandbox.includes('<script>'), false)
+
+  for (const view of [null, undefined, 'x', { type: 'stack' }, { type: 'stack', children: 'x' }, { type: 'weird' }]) {
+    assert.doesNotThrow(() => renderCard({ view }))
+  }
+  assert.doesNotThrow(() => renderToStaticMarkup(createElement(ui.Card, { entry: { card: { id: 'c_bare' }, runtime: undefined }, layout: { x: 1, y: 1, w: 3, h: 2 } })))
+})
+
+test('组件：每种规格里的组件类型都有实现，空属性不抛错', () => {
+  assert.deepEqual(Object.keys(ui.WIDGETS).sort(), [...WIDGET_TYPES].sort())
+  for (const type of WIDGET_TYPES) {
+    assert.notEqual(ui.resolveWidget(type), ui.resolveWidget('nope'), `${type} 不应落到兜底组件`)
+    assert.doesNotThrow(() => renderWidget({ type }), `${type} 在没有任何属性时也要能渲染`)
+    assert.doesNotThrow(() => renderWidget({ type, items: 'x', series: 3, values: {}, columns: null, rows: 'y', segments: 1, legend: 2, value: {}, text: [] }, undefined), `${type} 收到乱七八糟的属性时也要能渲染`)
+  }
+})
+
+test('组件：照设计稿样张的结构输出', () => {
+  assert.equal(renderWidget({ type: 'metric', value: '1,284', unit: '次', delta: { text: '+12%', tone: 'ok' } }), '<div class="mc-big">1,284<small>次</small><span class="mc-tag ok">+12%</span></div>')
+  assert.equal(renderWidget({ type: 'metric', value: 5, size: 'md', delta: { text: '持平', tone: 'neutral' }, color: 'c4' }), '<div class="mc-big mid" style="--k:var(--mc-c4)">5<span class="mc-tag">持平</span></div>')
+
+  const gauge = renderWidget({ type: 'gauge', value: 68, unit: '℃', color: 'c3' })
+  assert.equal(gauge, '<div class="mc-gaugew" style="--k:var(--mc-c3)"><svg class="mc-gauge" viewBox="0 0 112 62" aria-hidden="true"><path class="tr" d="M12 56A44 44 0 0 1 100 56"></path><path class="vl" d="M12 56A44 44 0 0 1 100 56" stroke-dasharray="94 138.2"></path></svg><b>68<small>℃</small></b></div>')
+
+  const donut = renderWidget({ type: 'donut', segments: [{ label: '代码', value: 52 }, { label: '文档', value: 30 }, { label: '其他', value: 18 }] })
+  assert.ok(donut.includes('<circle class="sg" style="--k:var(--mc-c1)" cx="32" cy="32" r="26" stroke-dasharray="85 163.4"></circle>'))
+  assert.ok(donut.includes('<circle class="sg" style="--k:var(--mc-c2)" cx="32" cy="32" r="26" stroke-dasharray="49 163.4" stroke-dashoffset="-85"></circle>'))
+  assert.ok(donut.includes('stroke-dasharray="29.4 163.4" stroke-dashoffset="-134"'))
+  assert.ok(donut.includes('<div class="mc-lg" style="--k:var(--mc-c3)">其他<b>18%</b></div>'), '多段模式自动生成图例')
+
+  const progress = renderWidget({ type: 'progress', items: [{ left: '打包', value: 82, color: 'c2' }, { left: '上传', right: '45%', value: 45 }] })
+  assert.ok(progress.includes('<div class="mc-cf between"><span>打包</span><span>82%</span></div><div class="mc-bar" style="--k:var(--mc-c2)" role="progressbar"'))
+  assert.equal(progress.split('<i style="width:').length - 1, 2)
+
+  const uptime = renderWidget({ type: 'uptime', items: [{ name: '网关', ticks: [1, 1, 1, 1, 1, 1, 1, 1] }, { name: '构建机', ticks: [1, 1, 1, 1, 1, 1, 1, 0] }] })
+  assert.ok(uptime.includes('<span class="v">100%</span>'))
+  assert.ok(uptime.includes('<span class="v mc-err">87.5%</span>'), '最近一次失败时读数标红')
+  assert.equal(uptime.includes('mc-st'), false, '可用性条没有状态点')
+
+  const status = renderWidget({ type: 'status', items: [{ name: '主库', state: 'ok', text: '正常' }, { name: '从库', state: 'warn', text: '延迟 4 秒' }, { name: '旧集群', state: 'off' }] })
+  assert.ok(status.includes('<i class="mc-st"></i><span class="nm">主库</span><span class="v">正常</span>'))
+  assert.ok(status.includes('<i class="mc-st warn"></i>') && status.includes('<i class="mc-st off"></i>'))
+  assert.equal(status.includes('mc-ticks'), false, '没写 ticks 时不画可用性条')
+
+  const feed = renderWidget({ type: 'feed', max: 2, items: [{ title: '发布说明 2.4 已上线', time: '10 分钟前', unread: true, url: 'https://example.com/a' }, { title: '周三例会改到 15:00', url: 'javascript:alert(1)' }, { title: '第三条' }] })
+  assert.ok(feed.includes('<div class="mc-fi new"><p><a class="mc-fa" href="https://example.com/a" target="_blank" rel="noopener noreferrer">发布说明 2.4 已上线</a></p><time>10 分钟前</time></div>'))
+  assert.ok(feed.includes('<div class="mc-fi read"><p>周三例会改到 15:00</p></div>'), '不安全的链接不生成 <a>')
+  assert.equal(feed.includes('第三条'), false, 'max 限制条数')
+
+  assert.equal(
+    renderWidget({ type: 'table', columns: [{ key: 'name', label: '进程' }, { key: 'mem', label: '内存', align: 'right' }], rows: [{ name: '浏览器', mem: '2.3 GB' }, { name: 'DSH' }] }),
+    '<table class="mc-tbl"><thead><tr><th>进程</th><th style="text-align:right">内存</th></tr></thead><tbody><tr><td>浏览器</td><td style="text-align:right">2.3 GB</td></tr><tr><td>DSH</td><td style="text-align:right"></td></tr></tbody></table>'
+  )
+  assert.equal(renderWidget({ type: 'kv', items: [{ k: '版本', v: '0.3.0-rc.3' }, { k: '核数', v: 16 }] }), '<dl class="mc-kv"><dt>版本</dt><dd>0.3.0-rc.3</dd><dt>核数</dt><dd>16</dd></dl>')
+
+  const heat = renderWidget({ type: 'heatmap', values: [20, 45, 0, 170], cols: 7 })
+  assert.equal(heat, '<div class="mc-heat" aria-hidden="true" style="grid-template-columns:repeat(7, 1fr)"><i style="--v:20"></i><i style="--v:45"></i><i style="--v:0"></i><i style="--v:100"></i></div>')
+  assert.ok(renderWidget({ type: 'heatmap', values: [1] }).startsWith('<div class="mc-heat" aria-hidden="true"><i'), '默认列数不加内联样式')
+
+  const clock = renderWidget({ type: 'clock', mode: 'clock' })
+  assert.match(clock, /^<div class="mc-clockw"><div class="mc-clock" role="timer">\d\d:\d\d:\d\d<\/div><div class="mc-center">\d+ 月 \d+ 日 周[日一二三四五六]<\/div><\/div>$/)
+  assert.ok(renderWidget({ type: 'clock', mode: 'clock', caption: '东京' }).includes('<div class="mc-center">东京</div>'))
+  assert.match(renderWidget({ type: 'clock', mode: 'countdown', target: Date.now() + 90061000 }), /^<div class="mc-big" role="timer">1<small>天<\/small>\u00a01<small>小时<\/small><\/div>$/)
+
+  const figure = renderWidget({ type: 'image', src: 'https://example.com/a.jpg', alt: '风景', caption: '周末出游', index: 3, total: 12 })
+  // 服务端渲染会在最前面加一条图片预加载的 <link>，这里只比组件自己的输出
+  assert.ok(figure.endsWith('<figure class="mc-fig"><img src="https://example.com/a.jpg" alt="风景" draggable="false"/></figure><div class="mc-cf"><span class="mc-ell">周末出游 · 第 3 张，共 12 张</span></div>'))
+
+  assert.equal(renderWidget({ type: 'button', label: '查看并授权' }), '<div class="mc-row"><span class="mc-sp"></span><button class="mc-btn sm" type="button">查看并授权</button></div>')
+  assert.equal(renderWidget({ type: 'caption', text: '每 30 分钟' }), '<div class="mc-cf"><span class="mc-ell">每 30 分钟</span></div>')
+  assert.equal(renderWidget({ type: 'caption', text: '已超限', tone: 'err' }), '<div class="mc-cf err"><span class="mc-ell">已超限</span></div>')
+  assert.equal(renderWidget({ type: 'caption', text: '距发版', tone: 'kicker' }), '<span class="mc-kicker">距发版</span>')
+  assert.equal(renderWidget({ type: 'spacer' }), '<span class="mc-sp"></span>')
+
+  const line = renderWidget({ type: 'line', series: [{ from: 'main.a', label: '本周', color: 'c1' }, { values: [1, 2], label: '上周', color: 'c3' }] }, { history: { 'main.a': [[1, 4], [2, 6]] } })
+  assert.equal(line.split('<path class="ln"').length - 1, 2, '一条取历史，一条取内联数值')
+  assert.equal(line.includes('class="gd"') || line.includes('class="ar"'), false, '网格与填充默认关闭')
+  assert.ok(line.includes('<span class="mc-lg" style="--k:var(--mc-c3)">上周</span>'), '序列带名称时出图例')
+})
+
+test('文本组件：Markdown 子集，内容一律转义', () => {
+  const html = renderWidget({ type: 'text', text: '**今日值班**：后端组。交接文档在 `ops/handover.md`，见 [说明](https://example.com/doc)。\n<img src=x onerror=alert(1)> [坏](javascript:alert(1))' })
+  assert.ok(html.includes('<div class="mc-md"><p><strong>今日值班</strong>：后端组。交接文档在 <code>ops/handover.md</code>，见 <a class="mc-a" href="https://example.com/doc" target="_blank" rel="noopener noreferrer">说明</a>。</p></div>'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), '标签被转义成文字')
+  assert.equal(html.includes('<img'), false)
+  assert.equal(html.includes('href="javascript:'), false)
+  assert.equal(renderWidget({ type: 'text', list: true, text: '甲\n- 乙' }), '<ul class="mc-ul"><li>甲</li><li>乙</li></ul>')
+  assert.equal(renderWidget({ type: 'text' }), '')
+})
+
+test('错误边界：出错后渲染一行提示，输入更换后重新尝试', () => {
+  const { ErrorBoundary, errorMessage } = ui
+  assert.deepEqual(ErrorBoundary.getDerivedStateFromError(new Error('boom')), { failed: true, error: new Error('boom') })
+  assert.equal(ErrorBoundary.getDerivedStateFromError(null).failed, true, '抛出 null 也算出错')
+  assert.equal(errorMessage(new Error('boom')), 'boom')
+  assert.equal(errorMessage('文本'), '文本')
+  assert.equal(errorMessage(undefined), 'undefined')
+
+  const boundary = new ErrorBoundary({ resetKey: 1, fallback: message => `提示：${message}`, children: '正常内容' })
+  assert.equal(boundary.render(), '正常内容')
+  boundary.state = { ...boundary.state, ...ErrorBoundary.getDerivedStateFromError(new Error('boom')) }
+  assert.equal(boundary.render(), '提示：boom')
+  assert.equal(ErrorBoundary.getDerivedStateFromProps({ resetKey: 1 }, boundary.state), null, '输入没变时保持提示')
+  assert.deepEqual(ErrorBoundary.getDerivedStateFromProps({ resetKey: 2 }, boundary.state), { failed: false, error: null, resetKey: 2 })
+
+  const broken = new ErrorBoundary({ fallback: () => { throw new Error('fallback boom') } })
+  broken.state = { failed: true, error: new Error('boom'), resetKey: undefined }
+  const last = renderToStaticMarkup(broken.render())
+  assert.equal(last, '<p class="mc-crash">boom</p>', '连提示都渲染失败时退到最朴素的一行文字')
+})
+
+test('页面根组件：根节点 class 为 mcx，包在错误边界里', () => {
+  const html = renderToStaticMarkup(createElement(ui.Board))
+  assert.match(html, /^<div class="mcx"><div class="mc-page"><div class="mc-scroll"><header class="mc-head">/)
+  assert.ok(html.includes('正在读取卡片…'))
+  const tree = ui.Board()
+  assert.equal(tree.props.className, 'mcx')
+  assert.equal(tree.props.children.type, ui.ErrorBoundary)
+  assert.equal(renderToStaticMarkup(tree.props.children.props.fallback('boom')), '<p class="mc-crash" role="alert">魔法卡片渲染出错：boom</p>')
+})
+
+test('图标：设计稿用到的名称都能取到', () => {
+  for (const name of ['cpu', 'ram', 'net', 'timer', 'pulse', 'rss', 'globe', 'spark', 'term', 'chat', 'api', 'note', 'photo', 'folder', 'plus', 'bell', 'lock', 'arrange', 'more', 'pin', 'refresh', 'eyeoff', 'trash', 'copy', 'gear', 'export', 'x', 'warn', 'link', 'grip', 'chev', 'check']) {
+    assert.equal(ui.hasIcon(name), true, `缺少图标 ${name}`)
+    assert.match(renderToStaticMarkup(createElement(ui.Icon, { name })), /^<svg class="mc-i" viewBox="0 0 24 24" aria-hidden="true"><(path|rect|circle) /)
+  }
+  assert.equal(ui.hasIcon('toString'), false)
+  assert.equal(renderToStaticMarkup(createElement(ui.Icon, { name: 'pin', size: 12, className: 'mc-pin', label: '已置顶' })), '<svg class="mc-i s12 mc-pin" viewBox="0 0 24 24" role="img" aria-label="已置顶"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"></path></svg>')
+  assert.ok(renderToStaticMarkup(createElement(ui.Icon, { name: 'more' })).includes('stroke-width="2.6"'))
+})
