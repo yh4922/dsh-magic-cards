@@ -139,7 +139,17 @@ export function apply (ctx, config) {
       }
     })
     // 开发期自检：数据目录里有新的触发文件才会跑，平时什么都不做
-    ctx.effect(() => startSelfTest({ registry, devlog, ctx, paths, tools: () => tools, sessions: () => sessions }), 'magic-cards: selftest')
+    // 除了加载时检查一次，页面端每次加载也会经接口再触发一次：宿主只在文件内容变化时才重载，不能指望靠重载来触发
+    ctx.effect(() => {
+      const offs = []
+      const run = () => { offs.push(startSelfTest({ registry, devlog, ctx, paths, tools: () => tools, sessions: () => sessions })); return true }
+      rt.runSelfTest = run
+      run()
+      return () => {
+        rt.runSelfTest = null
+        for (const off of offs.splice(0)) { try { off() } catch {} }
+      }
+    }, 'magic-cards: selftest')
     // 卸载时同步把还在合并窗口里的改动写完：热加载的新实例紧接着就会读文件，异步落盘来不及。
     // flushSync 不抛错，失败原因已由存储层记入 dev.log
     ctx.effect(() => () => { store.flushSync() }, 'magic-cards: store')

@@ -134,7 +134,7 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   const body = hellos[0].body
   assert.equal(body.event, 'client.apply')
   const probed = seen.posts.filter(post => post.url !== '/api/dsh-magic-cards/dev/client-hello').map(post => post.url).sort()
-  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/stats'])
+  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/dev/selftest', '/api/dsh-magic-cards/stats'])
   assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.host', 'probe.stats'])
   const host = hellos.find(post => post.body.event === 'probe.host').body
   assert.equal(host.bound, true)

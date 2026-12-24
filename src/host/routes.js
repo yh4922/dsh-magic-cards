@@ -298,6 +298,11 @@ export function createApiDispatcher (rt) {
       if (method !== 'GET') throw badMethod('GET')
       return mustScheduler().stats()
     }
+    if (head === 'dev' && segments.length === 2 && second === 'selftest') {
+      if (method !== 'POST') throw badMethod('POST')
+      // 开发期：让页面端的加载探测触发一次自检文件的读取（同一 nonce 只会跑一次）
+      return { started: typeof rt.runSelfTest === 'function' ? rt.runSelfTest() : false }
+    }
     if (head === 'templates' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
       return { list: listTemplates() }

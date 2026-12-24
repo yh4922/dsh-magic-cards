@@ -67,6 +67,8 @@ export function reportClientApply (ctx, slots) {
       data => hello({ event: 'probe.stats', ok: true, stats: data }),
       err => hello({ event: 'probe.stats', ok: false, status: err?.status ?? null, code: err?.code ?? null, message: String(err?.message ?? err).slice(0, 200) })
     )
+    // 顺带让宿主检查一次开发期自检文件；接口不存在或失败都无所谓
+    request('/dev/selftest', { body: {} }).catch(() => {})
     probeRealtime()
   } catch {}
 }
