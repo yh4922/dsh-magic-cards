@@ -53,6 +53,8 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
   // 异步写入进行中的标记与代次：同步落盘会让代次加一，仍在途中的异步写入发现代次变了就放弃，不拿旧快照覆盖新文件
   let asyncBusy = false
   let generation = 0
+  // 停止（卸载）之后置位：热重载的新实例已经接手这个文件，旧实例不再落盘
+  let closed = false
 
   /**
    * 从磁盘读入（同步，只在启动时调用）。文件不存在或损坏都从空开始：历史只是趋势图的素材，丢了不值得打断启动
@@ -112,7 +114,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
     list.push(point)
     const cap = capOf(max)
     if (list.length > cap) list.splice(0, list.length - cap)
-    dirty = true
+    if (!closed) dirty = true
     return [point[0], point[1]]
   }
 
@@ -146,7 +148,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
       removed++
     }
     if (bucket.size === 0) cards.delete(cardId)
-    if (removed > 0) dirty = true
+    if (removed > 0 && !closed) dirty = true
     return removed
   }
 
@@ -157,7 +159,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
    */
   function dropCard (cardId) {
     const had = cards.delete(cardId)
-    if (had) dirty = true
+    if (had && !closed) dirty = true
     return had
   }
 
@@ -174,7 +176,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
    */
   function flush () {
     writing = writing.then(async () => {
-      if (!dirty) return
+      if (!dirty || closed) return
       dirty = false
       asyncBusy = true
       const mine = generation
@@ -182,7 +184,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
       try {
         await fsp.mkdir(dir, { recursive: true })
         await fsp.writeFile(tmp, serialize(), 'utf8')
-        if (mine !== generation) {
+        if (mine !== generation || closed) {
           await fsp.rm(tmp, { force: true })
           return
         }
@@ -204,6 +206,7 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
    * @returns {boolean} 内存内容是否已写到磁盘
    */
   function flushSync () {
+    if (closed) return true
     // 异步写入还没完成时也要写：进程可能马上退出，那次写入未必来得及
     if (!dirty && !asyncBusy) return true
     generation++
@@ -236,13 +239,15 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
     return dispose
   }
 
-  /** 停止定时并同步落盘 */
+  /** 停止定时并同步落盘，然后关闭：之后的采样只留在内存里，不再写文件 */
   function dispose () {
     if (timer) {
       clearInterval(timer)
       timer = null
     }
     flushSync()
+    closed = true
+    dirty = false
   }
 
   /**
@@ -259,5 +264,5 @@ export function createHistory ({ file, devlog, now = Date.now } = {}) {
     return { cards: cards.size, series, points, writes, pending: dirty }
   }
 
-  return { file, load, record, get, prune, dropCard, flush, flushSync, start, dispose, stats }
+  return { file, load, record, get, prune, dropCard, flush, flushSync, start, dispose, stats, cardIds: () => [...cards.keys()] }
 }

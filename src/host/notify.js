@@ -171,5 +171,5 @@ export function createNotifyCenter ({ file, devlog, settings, desktop, now = Dat
     return () => { listeners.delete(listener) }
   }
 
-  return { load, list, push, markRead, clear, on, unread: unreadCount, flushSync: () => store?.flushSync() ?? true }
+  return { load, list, push, markRead, clear, on, unread: unreadCount, flushSync: () => store?.flushSync() ?? true, close: () => store?.close() ?? true }
 }

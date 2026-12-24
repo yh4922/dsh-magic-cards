@@ -62,7 +62,9 @@ test('authz：describeItems 列出四类敏感内容，value 是展开参数后�
     { kind: 'file', where: 'sources.log', value: 'C:/logs/app.log' },
     { kind: 'command', where: 'onClick', value: 'echo git status' },
     { kind: 'webhook', where: 'rules.r1.actions.1', value: 'https://hooks.example.com/a?t={{secret.token}}&p={{main.price}}' },
-    { kind: 'email', where: 'rules.r1.actions.2', value: 'b@example.com,me@example.com' }
+    { kind: 'email', where: 'rules.r1.actions.2', value: 'b@example.com,me@example.com' },
+    // 密钥发往哪个源也是一项：定位是第一个用到它的地方，目标是展开参数后地址的源
+    { kind: 'secret', where: 'rules.r1.actions.1', key: 'token', target: 'https://hooks.example.com', value: '密钥「token」 → https://hooks.example.com' }
   ])
   assert.ok(items.every(item => /^[0-9a-f]{32}$/.test(item.fingerprint)))
   assert.equal(new Set(items.map(item => item.fingerprint)).size, items.length)
@@ -131,14 +133,16 @@ test('authz：locate 按定位取数据源与动作，认规则 id、序号与�
     assert.equal(locate(card, where), null, String(where))
   }
   // 按钮上的敏感动作同样要授权
-  assert.deepEqual(describeItems(card).pop(), { kind: 'command', where: 'view.children.1.action', value: 'whoami', fingerprint: describeItems(card).pop().fingerprint })
+  const button = describeItems(card).find(item => item.where === 'view.children.1.action')
+  assert.deepEqual(button, { kind: 'command', where: 'view.children.1.action', value: 'whoami', fingerprint: button.fingerprint })
+  assert.deepEqual(describeItems(card).map(item => item.kind).slice(-2), ['command', 'secret'], '密钥项排在按钮动作之后')
 })
 
 test('authz：没有授权记录时一律待授权；授权只认当前待授权的指纹；撤销后回到待授权', () => {
   const authz = createAuthz({ now: () => Date.parse('2026-12-24T08:00:00.000Z') })
   const card = full()
   const items = describeItems(card)
-  assert.equal(authz.pending(card).length, 5)
+  assert.equal(authz.pending(card).length, 6)
   assert.deepEqual(authz.authorized(card), [])
   assert.ok(items.every(item => authz.isAllowed(card, item) === false))
 
@@ -149,11 +153,11 @@ test('authz：没有授权记录时一律待授权；授权只认当前待授权
   assert.equal(authz.isAllowed(card, { ...items[1], fingerprint: items[0].fingerprint }), false, '调用方传来的指纹不作数')
   assert.equal(authz.isAllowed(card, null), false)
   assert.equal(authz.isAllowed(null, items[0]), false)
-  assert.deepEqual(authz.pending(card).map(item => item.where), ['sources.log', 'onClick', 'rules.r1.actions.1', 'rules.r1.actions.2'])
+  assert.deepEqual(authz.pending(card).map(item => item.where), ['sources.log', 'onClick', 'rules.r1.actions.1', 'rules.r1.actions.2', 'rules.r1.actions.1'])
   assert.deepEqual(authz.authorized(card), [{ ...items[0], grantedAt: '2026-12-24T08:00:00.000Z' }])
   assert.deepEqual(authz.grant(card, [items[0].fingerprint]), { granted: 0 }, '已授权的不重复记')
 
-  assert.deepEqual(authz.grant(card, 'all'), { granted: 4 })
+  assert.deepEqual(authz.grant(card, 'all'), { granted: 5 })
   assert.deepEqual(authz.pending(card), [])
   assert.deepEqual(authz.listGrants().map(grant => [grant.cardId, grant.kind, grant.where, grant.value]), items.map(item => ['c_full', item.kind, item.where, item.value]))
   assert.ok(authz.listGrants().every(grant => grant.grantedAt === '2026-12-24T08:00:00.000Z'))
@@ -161,8 +165,8 @@ test('authz：没有授权记录时一律待授权；授权只认当前待授权
   assert.deepEqual(authz.revoke('c_full', items[2].fingerprint), { revoked: 1 })
   assert.deepEqual(authz.revoke('c_full', items[2].fingerprint), { revoked: 0 })
   assert.deepEqual(authz.pending(card).map(item => item.where), ['onClick'])
-  assert.deepEqual(authz.revoke('c_full'), { revoked: 4 }, '不给指纹则撤销全部')
-  assert.equal(authz.pending(card).length, 5)
+  assert.deepEqual(authz.revoke('c_full'), { revoked: 5 }, '不给指纹则撤销全部')
+  assert.equal(authz.pending(card).length, 6)
   assert.deepEqual(authz.revoke('c_missing'), { revoked: 0 })
 })
 
@@ -178,7 +182,7 @@ test('authz：内容一变就回到待授权；prune 丢掉对不上的记录，
   assert.equal(authz.isAllowed(changed, { kind: 'file', where: 'sources.log' }), true)
 
   assert.equal(authz.prune(changed), 2)
-  assert.equal(authz.listGrants().length, 3)
+  assert.equal(authz.listGrants().length, 4)
   assert.deepEqual(authz.pending(card).map(item => item.where), ['sources.cmd', 'onClick'], '改回原样也要重新授权')
   assert.equal(authz.prune(changed), 0)
   assert.equal(authz.removeCard('c_full'), true)
@@ -194,12 +198,12 @@ test('authz：授权记录落盘到 authz.json，重新读入后仍然有效；�
   first.grant(card, 'all')
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
   assert.equal(saved.version, 1)
-  assert.equal(saved.cards.c_full.grants.length, 5)
+  assert.equal(saved.cards.c_full.grants.length, 6)
   assert.deepEqual(Object.keys(saved.cards.c_full.grants[0]), ['fingerprint', 'kind', 'where', 'value', 'grantedAt'], '记录里有类型、定位、授权时的原文快照与时间')
   assert.equal(fs.readdirSync(path.dirname(file)).filter(name => name.includes('.tmp-')).length, 0, '原子写不留临时文件')
 
   const second = createAuthz({ file })
-  assert.deepEqual(second.load(), { cards: 1, grants: 5 })
+  assert.deepEqual(second.load(), { cards: 1, grants: 6 })
   assert.deepEqual(second.pending(card), [])
   second.revoke('c_full')
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).cards, {}, '撤销立即落盘')
@@ -208,7 +212,7 @@ test('authz：授权记录落盘到 authz.json，重新读入后仍然有效；�
   const events = []
   const third = createAuthz({ file, devlog: { write: (event, data) => events.push(event) } })
   assert.deepEqual(third.load(), { cards: 0, grants: 0 })
-  assert.equal(third.pending(card).length, 5)
+  assert.equal(third.pending(card).length, 6)
   assert.deepEqual(events, ['authz.load.failed'])
 })
 
@@ -323,11 +327,11 @@ test('authz：自定义 HTML 视图是第五类——按全文算指纹、不展
   // 改参数不影响指纹（页面不做模板展开）；改一个字符就变
   assert.equal(describeItems({ ...card, params: { ...card.params, values: { title: '别的' } } })[0].fingerprint, items[0].fingerprint)
   assert.notEqual(describeItems({ ...card, view: { type: 'html', html: `${page} ` } })[0].fingerprint, items[0].fingerprint)
-  // 空页面、stack 视图没有这一项；与其他四类并存时排在最后
+  // 空页面、stack 视图没有这一项；与其他各类并存时排在最后（密钥项在它之前）
   assert.deepEqual(describeItems(normalizeCard(html('   '))), [])
   assert.deepEqual(describeItems(normalizeCard({ title: 'x', view: { type: 'stack', children: [], html: page } })), [])
   const mixed = full({ view: { type: 'html', html: page } })
-  assert.deepEqual(describeItems(mixed).map(item => item.kind), ['command', 'file', 'command', 'webhook', 'email', 'html'])
+  assert.deepEqual(describeItems(mixed).map(item => item.kind), ['command', 'file', 'command', 'webhook', 'email', 'secret', 'html'])
   assert.deepEqual(describeItems(mixed).map(item => [item.kind, item.where]), sensitiveItems(mixed).map(item => [item.kind, item.where]))
 
   const authz = createAuthz()

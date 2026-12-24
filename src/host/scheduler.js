@@ -6,11 +6,11 @@
  */
 import { MAX_CONCURRENCY } from '../shared/limits.js'
 import { clampSchedule, intervalSeconds, nextRunAt } from '../shared/schedule.js'
-import { sensitiveItems } from '../shared/spec.js'
-import { getPath, renderDeep } from '../shared/template.js'
+import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage, sensitiveItems } from '../shared/spec.js'
+import { expandParams, expandSecrets, getPath, renderDeep } from '../shared/template.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { GATED_SOURCE_TYPES } from './authz.js'
-import { scrubDeep, scrubText, secretRefs } from './secrets.js'
+import { scrubDeep, scrubText } from './secrets.js'
 import { isSkip } from './skip.js'
 import { staticValue } from './sources/static.js'
 import { stableStringify } from './stable.js'
@@ -25,6 +25,15 @@ const DUE_SLACK_MS = 5
 export const INVISIBLE_INTERVAL_MS = 60000
 /** 同一任务两次手动刷新之间的最小间隔（毫秒） */
 export const MANUAL_THROTTLE_MS = 2000
+/**
+ * 个别类型的手动刷新间隔更长：AI 刷新每次都花模型额度，浏览器抓取要在用户的浏览器里开页面。
+ * 定时有最小间隔管着，手动刷新没有——不单独限制的话，连点刷新就能把额度刷光
+ */
+export const MANUAL_THROTTLE_BY_TYPE = Object.freeze({ ai: 60000, browser: 30000 })
+/** 时钟两次唤醒之间最长隔这么久（毫秒）：系统时间被往回拨时，到期时间都落在「很久以后」，不定期醒来就发现不了 */
+export const MAX_SLEEP_MS = 60000
+/** 当前时间比上一次看到的时间倒退超过这么多（毫秒），就认定系统时钟被回拨了 */
+export const CLOCK_BACK_MS = 60000
 /** 连续失败时间隔最多放大到的倍数，以及放大后的上限（毫秒） */
 export const BACKOFF_MAX_FACTOR = 10
 export const BACKOFF_MAX_MS = 3600000
@@ -40,6 +49,7 @@ export const SELF_QUEUED_TIMEOUT_MS = 1800000
 export const DATA_MAX_CHARS = 200000
 
 const PENDING_TEXT = '待授权'
+const SECRET_DRIFT_TEXT = '展开密钥后，请求地址的协议、主机或端口与用户确认过的不一致，已拒绝执行'
 const GATED_TEST_TEXT = '该类型需要授权后才能运行'
 const AI_TEST_TEXT = 'AI 刷新会消耗模型额度，不能试跑；请建卡后由用户手动刷新一次来验证'
 /** system 的 CPU 使用率与网络速率要两次采样求差：试跑时首次采样为空就隔这么久再采一次（毫秒） */
@@ -161,6 +171,8 @@ export function createScheduler ({
   let limitedRunning = 0
   let timer = null
   let disposed = false
+  // 上一次看到的时间，用来发现系统时钟被回拨
+  let lastSeenAt = null
 
   /** 发出事件。监听方出错不影响调度 */
   function emit (event) {
@@ -173,11 +185,22 @@ export function createScheduler ({
    * 传给数据源的运行环境
    * @param {AbortSignal} signal
    * @param {object} [task] 这次执行归属的任务：{ cardId, sourceId, reason, maxAgeMs }；试跑没有归属
+   * @param {boolean} [secretBound] 配置里是否展开了密钥：抓取类数据源据此拒绝跨源重定向
    */
-  const envOf = (signal, task) => ({ ...services, signal, secrets: {}, devlog, ctx, paths, task })
+  const envOf = (signal, task, secretBound = false) => ({ ...services, signal, secrets: {}, devlog, ctx, paths, task, secretBound })
 
-  /** 模板作用域：卡片参数。不带密钥，所以 {{secret.x}} 原样保留（算签名、判断配置是否变化时用） */
-  const scopeOf = card => ({ params: isPlainObject(card?.params?.values) ? card.params.values : {} })
+  /** 卡片的参数取值 */
+  const paramsOf = card => (isPlainObject(card?.params?.values) ? card.params.values : {})
+
+  /** 模板作用域：卡片参数。只给静态内容用——它不执行、不外发，照旧整体渲染 */
+  const scopeOf = card => ({ params: paramsOf(card) })
+
+  /** 密钥参数给用户看的名字：设置里显示的是参数的名称，报错里也用它；没起名称的参数才报键名 */
+  function secretLabel (task, key) {
+    const schema = cardsById.get(task.cardId)?.card?.params?.schema
+    const def = (Array.isArray(schema) ? schema : []).find(item => isPlainObject(item) && item.key === key)
+    return typeof def?.label === 'string' && def.label.trim() !== '' ? def.label.trim() : key
+  }
 
   /** 把一次执行（或跳过）的结果交给规则引擎与运行记录。监听方出错不影响调度 */
   function report (result) {
@@ -202,12 +225,49 @@ export function createScheduler ({
     }
   }
 
-  /** 标记为待授权：不执行、不再排期，保留之前的数据 */
-  function markPending (task) {
+  /**
+   * 这个数据源用到的密钥里，第一个「使用位置还没被用户确认」的。
+   * 密钥发到哪里是要用户点头的：AI 改卡后把已填的密钥指向另一台主机，在用户确认之前不能带着密钥发请求。
+   * 没接授权模块、或闸门自己出错，都按未确认处理
+   * @param {any} task
+   * @returns {string | null} 密钥参数的键；都确认过（或根本没用密钥）时为 null
+   */
+  function unconfirmedSecret (task) {
+    if (task.secretKeys.length === 0) return null
+    const card = cardsById.get(task.cardId)?.card
+    for (const key of task.secretKeys) {
+      let allowed = false
+      try { allowed = authz?.isAllowed(card, { kind: SECRET_KIND, key, target: task.secretTarget }) === true } catch {}
+      if (!allowed) return key
+    }
+    return null
+  }
+
+  /**
+   * 因密钥的使用位置待确认而该拦下时的原因；不该拦时为 null。
+   * 密钥还没填的不算在这里：那种情况先显示「待填密钥」，用户填写的那一刻就等于确认了当前用法
+   * @param {any} task
+   * @returns {string | null}
+   */
+  function secretGate (task) {
+    if (task.secretKeys.length === 0 || task.secretError !== null) return null
+    if (task.secretKeys.some(name => secrets?.has(task.cardId, name) !== true)) return null
+    const key = unconfirmedSecret(task)
+    return key === null ? null : `密钥「${secretLabel(task, key)}」的使用位置待确认`
+  }
+
+  /**
+   * 标记为待授权：不执行、不再排期，保留之前的数据
+   * @param {any} task
+   * @param {string} [text] 原因；缺省是命令、文件这类能力本身待授权
+   */
+  function markPending (task, text = PENDING_TEXT) {
     task.blocked = true
     task.dueAt = null
-    task.status = { ok: false, pending: true, error: PENDING_TEXT }
-    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: PENDING_TEXT, pending: true })
+    task.status = { ok: false, pending: true, error: text }
+    // 密钥用法待确认可能发生在后台的某一次定时里（卡片刚被 AI 改过），页面要靠这条推送才知道
+    if (text !== PENDING_TEXT) emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: text, pending: true })
   }
 
   /**
@@ -218,11 +278,7 @@ export function createScheduler ({
    * @param {string} key 缺的那个密钥参数
    */
   function markMissingSecret (task, key) {
-    const schema = cardsById.get(task.cardId)?.card?.params?.schema
-    const def = (Array.isArray(schema) ? schema : []).find(item => isPlainObject(item) && item.key === key)
-    // 用户在设置里看到的是参数的名称，报错里也用它；没起名称的参数才报键名
-    const label = typeof def?.label === 'string' && def.label.trim() !== '' ? def.label.trim() : key
-    const error = `密钥「${label}」未设置`
+    const error = `密钥「${secretLabel(task, key)}」未设置`
     task.dueAt = null
     task.status = { ok: false, needsSecret: key, error }
     emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
@@ -445,7 +501,7 @@ export function createScheduler ({
     counters.executed++
     let promise
     try {
-      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal, job.owner)))
+      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal, job.owner, job.secretValues.size > 0)))
     } catch (err) {
       promise = Promise.reject(err)
     }
@@ -481,29 +537,41 @@ export function createScheduler ({
     }
     task.blocked = false
     const card = cardsById.get(task.cardId)?.card
-    const scope = scopeOf(card)
     if (task.type === 'static') {
       // 不需要抓取，当场出结果，不占并发名额。静态内容会原样显示在卡片上，所以不给它展开密钥
       const t = now()
-      settle(task, null, staticValue(renderDeep(task.source.config, scope)), t, t)
+      settle(task, null, staticValue(renderDeep(task.source.config, scopeOf(card))), t, t)
       return null
     }
+    // 密钥写在了不允许的位置（校验会拦住，只有老数据才会走到这里）：不展开、不执行
+    if (task.secretError !== null) throw new Error(task.secretError)
     const used = []
+    const secret = {}
     if (task.secretKeys.length > 0) {
       const missing = task.secretKeys.find(name => secrets?.has(task.cardId, name) !== true)
       if (missing !== undefined) {
         markMissingSecret(task, missing)
         return null
       }
-      scope.secret = {}
+      const waiting = secretGate(task)
+      if (waiting !== null) {
+        markPending(task, waiting)
+        return null
+      }
       for (const name of task.secretKeys) {
-        scope.secret[name] = secrets.get(task.cardId, name)
-        used.push(scope.secret[name])
+        secret[name] = secrets.get(task.cardId, name)
+        used.push(secret[name])
       }
       // 密钥刚填好：「待填密钥」不再成立，这次执行出结果之前不留着它（执行慢的话，填密钥的接口会先带着运行态返回）
       if (task.status?.needsSecret !== undefined) task.status = undefined
     }
-    const config = renderDeep(task.source.config, scope)
+    // 先只展开参数（授权指纹算的就是这一步的结果），再只展开密钥：真正执行的内容与用户确认过的只差密钥的真实值
+    const expanded = expandParams(task.source.config, paramsOf(card))
+    const config = task.secretKeys.length > 0 ? expandSecrets(expanded, secret) : expanded
+    // 最后一道：密钥的真实值若改变了地址的源（比如值里带着 @ 或 /），请求就不是发往用户确认过的地方了
+    if (task.secretKeys.length > 0 && task.secretTarget !== SECRET_LOCAL_TARGET && pinnedOrigin(config?.url) !== task.secretTarget) {
+      throw new Error(SECRET_DRIFT_TEXT)
+    }
     const key = `${task.type}\n${stableStringify(config)}`
     const reason = why === 'manual' ? 'manual' : (task.lastRunAt === null ? 'initial' : 'schedule')
     let job = inflight.get(key) || queuedByKey.get(key)
@@ -549,6 +617,7 @@ export function createScheduler ({
     timer = null
     if (disposed) return
     const t = now()
+    healClock(t)
     for (const job of [...running]) {
       if (job.deadline > t) continue
       try { job.controller.abort() } catch {}
@@ -565,6 +634,57 @@ export function createScheduler ({
     }
     drain()
     arm()
+  }
+
+  /**
+   * 任务按间隔执行时「下一次最晚该在多久之内」：正常是一个间隔，退避中是退避的时长
+   * @returns {number | null} 毫秒；不按间隔执行时为 null
+   */
+  function reachOf (task) {
+    if (task.mode !== 'interval' || task.stepMs === null) return null
+    const entry = cardsById.get(task.cardId)
+    const step = Math.max(task.stepMs, (entry && effectiveStep(task, entry)) ?? 0)
+    if (task.failures === 0) return step
+    return Math.max(step, Math.min(step * Math.min(2 ** task.failures, BACKOFF_MAX_FACTOR), Math.max(step, BACKOFF_MAX_MS)))
+  }
+
+  /**
+   * 纠正被系统时钟变化弄乱的排期。
+   * 时间被往回拨之后，原先排好的到期时间全都落在「很久以后」，任务会长时间不执行；手动刷新的节流也会一直不放行。
+   * 两种迹象任一出现就按当前时间重排：当前时间比上次看到的倒退超过一分钟；或某个间隔任务的到期时间比「现在 + 两倍自身间隔」还晚
+   * @param {number} t 当前时间
+   */
+  function healClock (t) {
+    const back = lastSeenAt !== null && t < lastSeenAt - CLOCK_BACK_MS
+    lastSeenAt = t
+    let fixed = 0
+    for (const task of tasks.values()) {
+      if (back) {
+        if (task.lastManualAt !== null && task.lastManualAt > t) task.lastManualAt = null
+        if (task.lastRunAt !== null && task.lastRunAt > t) task.lastRunAt = t
+      }
+      if (task.job || task.dueAt === null) continue
+      if (back) {
+        // 固定时刻的任务重新找「现在之后」最近的那个时刻；其余的立即执行一次，之后回到正常节奏
+        task.dueAt = task.mode === 'times' && task.lastRunAt !== null ? nextRunAt(task.schedule, { lastRunAt: null, now: t }) : t
+        fixed++
+        continue
+      }
+      const reach = reachOf(task)
+      if (reach !== null && task.dueAt > t + 2 * reach) {
+        task.dueAt = t
+        fixed++
+      }
+    }
+    if (back) {
+      // 进行中的执行按原来的时长重新计超时，否则兜底超时也跟着推到了「很久以后」
+      for (const job of running) {
+        const span = job.deadline - job.startedAt
+        job.startedAt = t
+        job.deadline = t + span
+      }
+    }
+    if (back || fixed > 0) log('scheduler.clock.healed', { back, tasks: fixed })
   }
 
   /** 单一时钟：只为最近的到期时间（或最近的执行超时）设一个定时器 */
@@ -584,7 +704,8 @@ export function createScheduler ({
       if (wake === null || job.deadline < wake) wake = job.deadline
     }
     if (wake === null) return
-    timer = setTimer(tick, Math.max(MIN_WAKE_MS, wake - now()))
+    // 睡眠时长设上限：到点才醒的话，时钟被回拨后要等到「原来的那个时刻」才会发现
+    timer = setTimer(tick, Math.min(MAX_SLEEP_MS, Math.max(MIN_WAKE_MS, wake - now())))
     // 调度不该让宿主进程保持存活
     timer?.unref?.()
   }
@@ -633,15 +754,15 @@ export function createScheduler ({
       keys: []
     }
     cardsById.set(card.id, entry)
-    const scope = scopeOf(card)
+    const params = paramsOf(card)
     const series = []
     for (const source of Array.isArray(card.sources) ? card.sources : []) {
       if (!isPlainObject(source) || typeof source.id !== 'string' || typeof source.type !== 'string') continue
       const key = `${card.id}/${source.id}`
       if (entry.keys.includes(key)) continue
       entry.keys.push(key)
-      // 用展开后的配置算签名：改了与这个数据源无关的参数，不该让它重新抓取
-      const sig = stableStringify([source.type, renderDeep(source.config, scope), source.schedule, source.history ?? null])
+      // 用展开参数后的配置算签名：改了与这个数据源无关的参数，不该让它重新抓取
+      const sig = stableStringify([source.type, expandParams(source.config, params), source.schedule, source.history ?? null])
       let task = tasks.get(key)
       if (task && task.sig === sig) {
         task.source = source
@@ -653,6 +774,8 @@ export function createScheduler ({
         const { schedule } = clampSchedule(source.schedule, source.type)
         const seconds = intervalSeconds(schedule)
         const spec = historySpec(source)
+        // 签名里含整份展开后的配置，配置不变任务就沿用，所以密钥的用法（用了哪些、发往哪里、合不合规）只需在建任务时算一次
+        const usage = source.type === 'static' ? { keys: [], target: null, errors: [] } : secretUsage('source', source.type, source.config, params)
         task = {
           key,
           cardId: card.id,
@@ -665,8 +788,9 @@ export function createScheduler ({
           stepMs: seconds !== null ? Math.max(1, Math.round(seconds * 1000)) : null,
           historyFields: spec.fields,
           historyMax: spec.max,
-          // 签名里含整份配置，配置不变任务就沿用，所以引用了哪些密钥只需在建任务时算一次
-          secretKeys: source.type === 'static' ? [] : secretRefs(source.config),
+          secretKeys: usage.keys,
+          secretTarget: usage.target,
+          secretError: usage.errors.length > 0 ? usage.errors[0].message : null,
           dueAt: null,
           lastRunAt: null,
           lastManualAt: null,
@@ -693,7 +817,8 @@ export function createScheduler ({
   }
 
   /**
-   * 删除一张卡片的全部任务与历史
+   * 删除一张卡片的全部任务。历史采样不在这里清：删除后有几秒的撤销机会，
+   * 历史与密钥、授权一样，由卡片变更的后续处理在宽限期过后统一清理（见 hooks.js）
    * @param {string} cardId
    */
   function removeCard (cardId) {
@@ -706,7 +831,6 @@ export function createScheduler ({
       tasks.delete(key)
     }
     cardsById.delete(cardId)
-    try { history?.dropCard(cardId) } catch {}
   }
 
   /**
@@ -820,10 +944,13 @@ export function createScheduler ({
   }
 
   /**
-   * 手动立即执行。不受最小间隔限制，但仍过授权闸门、仍占并发名额；同一任务 2 秒内最多一次（多出的直接返回当前运行态）。
+   * 手动立即执行。不受定时的最小间隔限制，但仍过授权闸门、仍占并发名额；
+   * 同一任务两次手动刷新之间有节流：ai 60 秒、browser 30 秒、其余 2 秒。被节流的不执行也不算失败，
+   * 返回值里带 throttle 说明哪些数据源被节流、还要等多久。
    * @param {string} cardId
    * @param {string} [sourceId] 不传则刷新这张卡片的全部数据源
-   * @returns {Promise<ReturnType<typeof getRuntime>>} 相关执行都结束后的运行态
+   * @returns {Promise<ReturnType<typeof getRuntime> & { throttle?: { retryAfterSec: number, sources: string[] } }>}
+   *   相关执行都结束后的运行态；有数据源被节流时另带 throttle（retryAfterSec 取其中最长的等待，向上取整）
    */
   async function refresh (cardId, sourceId) {
     const entry = cardsById.get(cardId)
@@ -835,12 +962,21 @@ export function createScheduler ({
     }
     const t = now()
     const jobs = new Set()
+    const throttled = []
+    let waitMs = 0
     for (const task of targets) {
       if (task.job) {
         jobs.add(task.job)
         continue
       }
-      if (task.lastManualAt !== null && t - task.lastManualAt < MANUAL_THROTTLE_MS) continue
+      const limit = MANUAL_THROTTLE_BY_TYPE[task.type] ?? MANUAL_THROTTLE_MS
+      // 时间差为负说明时钟被回拨过，不能据此一直拦着
+      const since = task.lastManualAt === null ? Infinity : t - task.lastManualAt
+      if (since >= 0 && since < limit) {
+        throttled.push(task.sourceId)
+        waitMs = Math.max(waitMs, limit - since)
+        continue
+      }
       task.lastManualAt = t
       try {
         const job = enqueue(task, 'manual')
@@ -852,7 +988,9 @@ export function createScheduler ({
     drain()
     arm()
     await Promise.all([...jobs].map(job => job.promise))
-    return getRuntime(cardId)
+    const runtime = getRuntime(cardId)
+    if (throttled.length > 0) runtime.throttle = { retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)), sources: throttled }
+    return runtime
   }
 
   /**
@@ -875,7 +1013,8 @@ export function createScheduler ({
   }
 
   /**
-   * 授权状态变化后重新检查一张卡片的敏感数据源：被撤销的回到待授权，刚获授权的立即执行一次
+   * 授权状态变化后重新检查一张卡片的数据源：被撤销的回到待授权，刚获授权的立即执行一次。
+   * 既管命令、文件这类能力本身的授权，也管密钥使用位置的确认
    * @param {string} cardId
    */
   function recheckAuth (cardId) {
@@ -883,9 +1022,11 @@ export function createScheduler ({
     if (disposed || !entry) return
     for (const key of entry.keys) {
       const task = tasks.get(key)
-      if (!task || !GATED_SOURCE_TYPES.includes(task.type) || task.job) continue
-      if (isBlocked(task)) {
-        if (!task.blocked) markPending(task)
+      if (!task || task.job) continue
+      if (!GATED_SOURCE_TYPES.includes(task.type) && task.secretKeys.length === 0) continue
+      const text = isBlocked(task) ? PENDING_TEXT : secretGate(task)
+      if (text !== null) {
+        if (!task.blocked || task.status?.error !== text) markPending(task, text)
       } else if (task.blocked) {
         task.blocked = false
         task.status = undefined
@@ -907,8 +1048,11 @@ export function createScheduler ({
     for (const entry of entries) {
       for (const key of entry.keys) {
         const task = tasks.get(key)
-        if (!task || task.blocked || task.secretKeys.length === 0) continue
+        if (!task || task.secretKeys.length === 0) continue
+        // 能力本身还没授权的不动；只是卡在「密钥使用位置待确认」上的要重新过一遍（密钥被清除后应当变成「待填密钥」）
+        if (task.blocked && isBlocked(task)) continue
         if (secretKey !== undefined && secretKey !== null && !task.secretKeys.includes(secretKey)) continue
+        task.blocked = false
         kick(task)
       }
     }
@@ -947,7 +1091,8 @@ export function createScheduler ({
     if (typeof type !== 'string' || !registry.has(type)) return result(false, { error: `未知的数据源类型：${String(type)}` })
     if (GATED_SOURCE_TYPES.includes(type)) return result(false, { error: GATED_TEST_TEXT })
     if (type === 'ai') return result(false, { error: AI_TEST_TEXT })
-    const expanded = renderDeep(isPlainObject(config) ? config : {}, { params: isPlainObject(params) ? params : {} })
+    // 试跑不给密钥：{{secret.x}} 原样保留
+    const expanded = expandParams(isPlainObject(config) ? config : {}, isPlainObject(params) ? params : {})
     const controller = new AbortController()
     testRuns.add(controller)
     const limit = type === 'browser' ? TEST_TIMEOUT_BROWSER_MS : TEST_TIMEOUT_MS

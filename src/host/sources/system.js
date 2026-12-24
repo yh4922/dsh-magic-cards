@@ -6,6 +6,7 @@
  */
 import fsp from 'node:fs/promises'
 import os from 'node:os'
+import { DISK_PATHS_MAX } from '../../shared/limits.js'
 import { isPlainObject } from '../../shared/util.js'
 import { decodeOutput, execCapture } from '../exec.js'
 import { clampInt } from '../fetching.js'
@@ -18,7 +19,8 @@ const MIN_GAP_MS = 500
 export const PROCS_CACHE_MS = 10000
 const PROCS_KEEP = 20
 const PROCS_DEFAULT = 5
-const DISK_MAX = 8
+const DISK_MAX = DISK_PATHS_MAX
+const DISK_LOCAL_TEXT = '只支持本机磁盘上的绝对路径'
 const TOOL_TIMEOUT_MS = 8000
 const UINT32 = 2 ** 32
 
@@ -87,6 +89,21 @@ function diskPath (raw) {
 }
 
 /**
+ * 是否为本机磁盘上的绝对路径。
+ * system 数据源不需要授权就会执行，路径又来自规格：放行 UNC（\\主机\共享）的话，
+ * 一张卡片就能让这台电脑定时去连任意主机（Windows 还会带上当前用户的凭据去认证）。设备前缀（\\?\、\\.\）同理不接受
+ * @param {string} target 已经过 diskPath 整理的路径
+ * @param {string} [platform]
+ * @returns {boolean}
+ */
+export function isLocalDiskPath (target, platform = process.platform) {
+  if (typeof target !== 'string' || target === '') return false
+  if (/^[\\/]{2}/.test(target) || target.includes('\\\\?\\') || target.includes('\\\\.\\')) return false
+  if (platform === 'win32') return /^[A-Za-z]:[\\/]/.test(target)
+  return target.startsWith('/')
+}
+
+/**
  * 磁盘用量。单个路径取不到只影响这一项
  * @param {unknown} paths
  * @returns {Promise<Array<{ path: string, total: number | null, free: number | null, used: number | null, percent: number | null, error?: string }>>}
@@ -99,6 +116,7 @@ async function sampleDisk (paths) {
   const list = wanted.length > 0 ? wanted : fallback
   return Promise.all(list.map(async raw => {
     const target = diskPath(raw)
+    if (!isLocalDiskPath(target)) return { path: target, total: null, free: null, used: null, percent: null, error: DISK_LOCAL_TEXT }
     try {
       const stat = await fsp.statfs(target)
       const total = stat.blocks * stat.bsize
@@ -280,7 +298,7 @@ export default {
     summary: '本机系统信息：CPU、内存、磁盘、网络速率、运行时长、负载、进程内存排行。只采集 metrics 里列出的指标',
     config: [
       { key: 'metrics', type: 'string[]', required: false, description: "要采集的指标，可选 cpu、mem、disk、net、uptime、load、procs；缺省 ['cpu', 'mem']" },
-      { key: 'paths', type: 'string[]', required: false, description: 'disk 指标要查看的盘符或路径（最多 8 个）；缺省为系统盘（Windows）或 /' },
+      { key: 'paths', type: 'string[]', required: false, description: 'disk 指标要查看的盘符或路径（最多 8 个），只接受本机磁盘上的绝对路径，不接受网络路径（\\\\主机\\共享）；缺省为系统盘（Windows）或 /' },
       { key: 'top', type: 'number', required: false, description: 'procs 指标返回内存占用前几名，缺省 5，上限 20' }
     ],
     output: '{ cpu: 使用率百分比（首次采样为 null）, mem: { total, free, used, percent }, disk: [{ path, total, free, used, percent }], net: { rx, tx（字节/秒，首次采样为 null）, rxTotal, txTotal }, uptime: 秒, load: [1 分钟, 5 分钟, 15 分钟]（Windows 恒为 0）, procs: [{ name, pid, mem, percent }] }。容量单位均为字节；只包含请求的指标，当前平台取不到的指标为 null'

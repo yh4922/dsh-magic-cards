@@ -10,6 +10,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import { buildStdin, COMMAND_STDIN_HINT } from '../src/host/actions/command.js'
 import { ACTION_TRIGGERS, BUILTIN_ACTIONS, createActionRunner, STORM_LIMIT, STORM_WINDOW_MS } from '../src/host/actions/index.js'
 import { maskUntrusted, untrustedRoots } from '../src/host/actions/util.js'
 import { WEBHOOK_RESPONSE_BYTES } from '../src/host/actions/webhook.js'
@@ -255,7 +256,7 @@ test('actions：webhook 只放行 http / https；数据可以进路径与查询�
     assert.equal(result.ok, false, String(url))
     assert.match(result.message, /只支持 http|url 不合法|必须是字符串/)
   }
-  const PIN = /协议、主机与端口必须写死或来自参数、密钥/
+  const PIN = /协议、主机与端口必须写死或来自参数，不能取自数据源、卡片标题或密钥/
   // 整条地址取自数据：数据源说发到哪就发到哪，拒绝
   let result = await run({ type: 'webhook', url: '{{main.target}}' }, { main: { target: `${origin}/steal` } })
   assert.match(result.message, PIN)
@@ -270,7 +271,7 @@ test('actions：webhook 只放行 http / https；数据可以进路径与查询�
   assert.match(result.message, PIN)
   assert.equal(requests.length, 0)
 
-  // 路径与查询串里引用数据没问题；主机来自参数或密钥也没问题
+  // 路径与查询串里引用数据没问题；主机来自参数也没问题
   result = await run({ type: 'webhook', url: `${origin}/items/{{main.price}}?name={{main.name}}` })
   assert.equal(result.ok, true)
   assert.equal(requests[0].url, '/items/2999?name=%E6%98%BE%E7%A4%BA%E5%99%A8')
@@ -319,7 +320,7 @@ test('actions：email 需要授权；收件人只能写死或引用参数；SMTP
   assert.deepEqual(result, { ok: false, message: '邮件功能不可用' })
 })
 
-test('actions：command 需要授权；命令与工作目录不能引用数据，卡片数据经环境变量交给命令', async () => {
+test('actions：command 需要授权；命令与工作目录不能引用数据，卡片数据以 JSON 写入标准输入、不进环境变量', async () => {
   const calls = []
   const done = extra => ({ code: 0, stdout: Buffer.from('done\r\n'), stderr: Buffer.alloc(0), truncated: false, timedOut: false, aborted: false, ms: 12, ...extra })
   let next = done()
@@ -338,7 +339,10 @@ test('actions：command 需要授权；命令与工作目录不能引用数据�
   const [call] = calls
   assert.equal(call.file, `backup.cmd --to example.com --key ${SECRET}`)
   assert.deepEqual({ shell: call.shell, cwd: call.cwd, timeoutMs: call.timeoutMs }, { shell: true, cwd: 'D:/tools', timeoutMs: 60000 })
-  assert.deepEqual(call.env, { MCX_CARD_ID: 'c_act', MCX_CARD_TITLE: '到手价', MCX_TRIGGER: 'rule', MCX_RULE_ID: 'r2', MCX_DATA: JSON.stringify(DATA) })
+  // 来自数据源与标题的内容一律不进环境变量（cmd 会把命令行里的 %VAR% 先替换再解析），只经标准输入给命令
+  assert.equal(call.env, undefined)
+  assert.deepEqual(JSON.parse(call.input), { card: { id: 'c_act', title: '到手价' }, data: DATA, trigger: 'rule', ruleId: 'r2' })
+  assert.equal(call.input.includes('\n'), false, '一行 JSON')
   assert.ok(call.signal instanceof AbortSignal)
 
   // 数据、卡片标题拼进命令行：拒绝
@@ -356,22 +360,39 @@ test('actions：command 需要授权；命令与工作目录不能引用数据�
   next = done({ code: null, timedOut: true, stdout: Buffer.alloc(0) })
   result = await runner.run(card, action, { where: 'onClick', data: DATA })
   assert.deepEqual(result, { ok: false, message: '命令执行超时（60000 毫秒）', output: '' })
-  // 数据太大就不放进环境变量
+  // 数据再大也是走标准输入，不受环境变量长度限制；不是规则触发时 ruleId 为 null
   await runner.run(card, { type: 'command', command: 'x' }, { where: 'onClick', data: { main: { blob: 'y'.repeat(20000) } }, bypassAuth: true })
-  assert.deepEqual([calls.at(-1).env.MCX_DATA, calls.at(-1).env.MCX_DATA_TRUNCATED, calls.at(-1).env.MCX_RULE_ID], [undefined, '1', ''])
+  assert.equal(calls.at(-1).env, undefined)
+  assert.deepEqual([JSON.parse(calls.at(-1).input).data.main.blob.length, JSON.parse(calls.at(-1).input).ruleId, JSON.parse(calls.at(-1).input).trigger], [20000, null, 'click'])
+  assert.equal(buildStdin({ card: { id: 'c1', title: 't' }, data: undefined, trigger: 'test' }), '{"card":{"id":"c1","title":"t"},"data":{},"trigger":"test","ruleId":null}')
+  assert.match(COMMAND_STDIN_HINT, /标准输入/)
+  assert.equal(runner.list().find(item => item.type === 'command').describe.stdin, COMMAND_STDIN_HINT)
+  assert.equal(Object.hasOwn(runner.list().find(item => item.type === 'command').describe, 'env'), false)
   result = await runner.run(card, { type: 'command', command: '{{params.missing}}' }, { where: 'onClick', bypassAuth: true })
   assert.deepEqual(result, { ok: false, message: 'command 动作缺少 command' })
 })
 
-test('actions：command 真的经系统 shell 执行，能从环境变量读到卡片数据', async () => {
+test('actions：command 真的经系统 shell 执行，从标准输入读到卡片数据；标题与数据里的 shell 元字符不会被解释', async () => {
   const { runner } = setup()
-  const script = 'process.stdout.write(process.env.MCX_CARD_ID + String(JSON.parse(process.env.MCX_DATA).main.price))'
+  const script = "let s='';process.stdin.on('data',c=>{s+=c}).on('end',()=>{const j=JSON.parse(s);process.stdout.write(j.card.id+String(j.data.main.price))})"
   const action = { type: 'command', command: `node -e "${script}"`, timeoutMs: 20000 }
   const result = await runner.run(cardWith(action), action, { trigger: 'test', where: 'onClick', data: DATA, bypassAuth: true })
   assert.deepEqual({ ok: result.ok, output: result.output }, { ok: true, output: 'c_act2999' }, JSON.stringify(result))
   const failed = await runner.run(cardWith(action), { type: 'command', command: 'node -e "process.exit(3)"', timeoutMs: 20000 }, { trigger: 'test', where: 'onClick', bypassAuth: true })
   assert.equal(failed.ok, false)
   assert.match(failed.message, /命令退出码 3/)
+
+  // 回归：以前标题与数据放在环境变量里，Windows 的 cmd 会把命令行里的 %MCX_CARD_TITLE% 先替换成值再解析，
+  // 标题里的 & 就能拼出第二条命令。现在这些变量根本不存在：引用它们只会得到字面或空串
+  const marker = path.join(path.dirname(tmpFile('x')), 'injected.txt')
+  const evil = `x & echo pwned> "${marker}" &`
+  const probe = process.platform === 'win32'
+    ? { type: 'command', command: 'echo [%MCX_CARD_TITLE%][%MCX_DATA%][%MCX_CARD_ID%]', timeoutMs: 20000 }
+    : { type: 'command', command: 'echo "[$MCX_CARD_TITLE][$MCX_DATA][$MCX_CARD_ID]"', timeoutMs: 20000 }
+  const probed = await runner.run(cardWith(probe, { title: evil }), probe, { trigger: 'test', where: 'onClick', data: { main: { name: evil } }, bypassAuth: true })
+  assert.equal(probed.ok, true, JSON.stringify(probed))
+  assert.equal(probed.output, process.platform === 'win32' ? '[%MCX_CARD_TITLE%][%MCX_DATA%][%MCX_CARD_ID%]' : '[][][]')
+  assert.equal(fs.existsSync(marker), false, '标题里的命令没有被执行')
 })
 
 test('actions：session 带着提示词、卡片标题与数据发起会话；规则触发的计入 AI 每日上限，超限跳过', async () => {

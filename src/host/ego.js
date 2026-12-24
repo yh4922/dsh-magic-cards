@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { EXTRACT_KEYS_MAX, SELECTOR_MAX } from '../shared/limits.js'
 import { isPlainObject } from '../shared/util.js'
 import { decodeOutput, execCapture } from './exec.js'
 import { checkUrl, clampInt } from './fetching.js'
@@ -33,8 +34,6 @@ export const TEXT_RUNNING_UNKNOWN = '无法确认浏览器是否在运行，已�
 export const TEXT_QUEUE_FULL = '浏览器抓取排队已满，已跳过本次'
 
 const PROBE_TIMEOUT_MS = 5000
-const EXTRACT_KEYS_MAX = 50
-const SELECTOR_MAX = 500
 const LIST_DEFAULT = 50
 const LIST_MAX = 200
 const ERROR_TAIL = 300

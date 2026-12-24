@@ -8,7 +8,7 @@ import { clampItem, collides, placeNew } from '../shared/layout.js'
 import { CARD_SOFT_LIMIT, GRID_COLS, TITLE_MAX } from '../shared/limits.js'
 import { createId, normalizeCard, publicCard, validateCard } from '../shared/spec.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
-import { describeItems, locate } from './authz.js'
+import { describeItems, locate, SECRET_KIND } from './authz.js'
 
 /** 业务错误码 */
 export const ERR = Object.freeze({
@@ -422,16 +422,25 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
   }
 
   /**
-   * 手动刷新一张卡片的数据源，等执行结束后返回最新运行态
+   * 手动刷新一张卡片的数据源，等执行结束后返回最新运行态。
+   * 刷新得太频繁而被节流的数据源不执行，这不算失败：返回值里另带 throttled、还要等的秒数、被节流的数据源与一句说明
    * @param {string} id
    * @param {string} [sourceId] 不传则刷新全部数据源
-   * @returns {Promise<{ runtime: object }>}
+   * @returns {Promise<{ runtime: object, throttled?: true, retryAfterSec?: number, throttledSources?: string[], message?: string }>}
    */
   async function refresh (id, sourceId) {
     const card = mustGet(id)
     if (sourceId !== undefined && sourceId !== null && typeof sourceId !== 'string') throw cardError(ERR.BAD_REQUEST, 'sourceId 必须是字符串')
     if (!scheduler) return { runtime: runtimeOf(card) }
-    return { runtime: runtimeOf(card, await scheduler.refresh(card.id, sourceId ?? undefined)) }
+    const base = await scheduler.refresh(card.id, sourceId ?? undefined)
+    const out = { runtime: runtimeOf(card, base) }
+    if (isPlainObject(base.throttle)) {
+      out.throttled = true
+      out.retryAfterSec = base.throttle.retryAfterSec
+      out.throttledSources = base.throttle.sources
+      out.message = `刷新得太频繁，请 ${base.throttle.retryAfterSec} 秒后再试`
+    }
+    return out
   }
 
   /**
@@ -502,7 +511,9 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
   }
 
   /**
-   * 填写密钥参数。引用了它的数据源立即重跑
+   * 填写密钥参数。引用了它的数据源立即重跑。
+   * 用户亲手填写即视为确认了这个密钥此刻的全部用法（页面在输入框上方列着它会被发往哪里），所以同时为它当前的使用目标授权；
+   * 之后规格变了、密钥要发往新的目标，那是新的一项待授权
    * @param {string} id
    * @param {string} key params.schema 里类型为 secret 的参数
    * @param {unknown} value 非空字符串
@@ -519,6 +530,15 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
       // 原因都是说得清的（超长、后端写入失败），按入参错误报给页面，不带值
       throw cardError(ERR.BAD_REQUEST, err?.message || '密钥保存失败')
     }
+    if (authz) {
+      const mine = authz.pending(card).filter(item => item.kind === SECRET_KIND && item.key === key).map(item => item.fingerprint)
+      if (mine.length > 0) {
+        const { granted } = authz.grant(card, mine)
+        if (granted > 0) log('authz.grant', { cardId: card.id, granted, by: 'secret' })
+      }
+    }
+    // 先放行「使用位置待确认」，再让引用了这个密钥的数据源重跑
+    scheduler?.recheckAuth?.(card.id)
     scheduler?.recheckSecrets?.(card.id, key)
     notify('secret', { ids: [card.id] })
     await scheduler?.wait?.(card.id)

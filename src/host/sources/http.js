@@ -43,12 +43,12 @@ export default {
   },
   /**
    * @param {any} config
-   * @param {{ signal?: AbortSignal }} env
+   * @param {{ signal?: AbortSignal, secretBound?: boolean }} env secretBound 表示这次请求里用到了密钥，不能跟着重定向跨到别的站点
    * @returns {Promise<Record<string, unknown>>}
    */
-  async run (config, { signal } = {}) {
+  async run (config, { signal, secretBound } = {}) {
     if (!isPlainObject(config)) throw new Error('http 数据源的配置必须是对象')
-    const res = await fetchText({ url: config.url, method: config.method, headers: config.headers, body: config.body, timeoutMs: config.timeoutMs, signal })
+    const res = await fetchText({ url: config.url, method: config.method, headers: config.headers, body: config.body, timeoutMs: config.timeoutMs, signal, secretBound: secretBound === true })
     if (res.status >= 400 && config.allowHttpError !== true) throw new Error(`接口返回 HTTP ${res.status}`)
 
     let json

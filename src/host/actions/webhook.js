@@ -13,32 +13,34 @@ export const WEBHOOK_TIMEOUT_MAX = 30000
 export const WEBHOOK_RESPONSE_BYTES = 4096
 
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']
-const PIN_TEXT = 'Webhook 地址的协议、主机与端口必须写死或来自参数、密钥，不能取自数据源或卡片标题'
+const PIN_TEXT = 'Webhook 地址的协议、主机与端口必须写死或来自参数，不能取自数据源、卡片标题或密钥'
 
 export default {
   type: 'webhook',
   describe: {
     summary: '向指定地址发 HTTP 请求。地址需要用户授权',
     fields: [
-      { key: 'url', type: 'string', required: true, description: '目标地址，只接受 http / https；路径与查询串里可以引用数据，协议、主机与端口不行' },
+      { key: 'url', type: 'string', required: true, description: '目标地址，只接受 http / https；路径与查询串里可以引用数据与密钥，协议、主机与端口必须写死或来自参数' },
       { key: 'method', type: 'string', required: false, description: "请求方法，缺省 'POST'" },
-      { key: 'headers', type: 'object', required: false, description: '请求头；密钥用 {{secret.参数key}}' },
+      { key: 'headers', type: 'object', required: false, description: '请求头；密钥用 {{secret.参数key}}（发往哪个源需要用户确认）' },
       { key: 'body', type: 'string | object', required: false, description: '请求体；对象按 JSON 发送' },
       { key: 'timeoutMs', type: 'number', required: false, description: '超时毫秒数，缺省 10000，上限 30000' }
     ]
   },
   /**
-   * @param {{ action: any, full: (value: unknown) => any, trusted: (value: unknown) => any, signal?: AbortSignal }} env
+   * @param {{ action: any, full: (value: unknown) => any, expand: (value: unknown) => any, fillRest: (value: unknown) => any, fillSecrets: (value: unknown) => any, signal?: AbortSignal }} env
    * @returns {Promise<{ ok: boolean, message: string, status: number, response: string }>}
    */
-  async run ({ action, full, trusted, signal }) {
+  async run ({ action, full, expand, fillRest, fillSecrets, signal }) {
     if (typeof action.url !== 'string') throw new Error('webhook 动作的 url 必须是字符串')
-    const url = checkUrl(full(action.url))
-    if (untrustedRoots(action.url).length > 0) {
+    // 展开参数之后的地址就是用户授权时看到的那一条，下面的检查都从它出发
+    const template = expand(action.url)
+    const url = checkUrl(fillRest(template))
+    if (untrustedRoots(template).length > 0) {
       // 用户授权的是「发到哪里」。地址里夹了数据引用时，数据只能影响路径与查询串：
       // 把这些引用换成占位符后算出的源（协议 + 主机 + 端口）必须与最终地址的源相同
       let pinned = null
-      try { pinned = new URL(String(trusted(maskUntrusted(action.url)))) } catch {}
+      try { pinned = new URL(String(fillSecrets(maskUntrusted(String(template))))) } catch {}
       if (!pinned || pinned.origin !== url.origin) throw new Error(PIN_TEXT)
     }
     const method = typeof action.method === 'string' && action.method.trim() !== '' ? action.method.trim().toUpperCase() : 'POST'

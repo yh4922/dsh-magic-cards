@@ -152,8 +152,12 @@ test('history：定时落盘只在有改动时写；dispose 停止定时并同�
   history.record('c_a', 'main.v', 3, { at: 3 })
   await delay(150)
   assert.deepEqual(readDisk(file).cards.c_a['main.v'], [[1, 1], [2, 2]], '定时器已停')
+  // 卸载之后就关闭了：热重载的新实例已经接手这个文件，旧实例再怎么调用都不再写
   history.dispose()
-  assert.deepEqual(readDisk(file).cards.c_a['main.v'].length, 3, 'dispose 可重复调用，每次都把改动写完')
+  assert.equal(history.flushSync(), true)
+  assert.equal(await history.flush(), true)
+  assert.deepEqual(readDisk(file).cards.c_a['main.v'], [[1, 1], [2, 2]], '关闭后的采样只留在内存里，文件内容不变')
+  assert.equal(history.get('c_a')['main.v'].length, 3)
 })
 
 test('history：同步落盘与进行中的异步落盘不会互相覆盖', async () => {

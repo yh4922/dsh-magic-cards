@@ -22,6 +22,8 @@ export const CREDENTIAL_SCOPE = 'dsh-magic-cards'
 export const REDACTED = '***'
 // 太短的值不做替换：把结果里所有的「1」都换成 *** 只会毁掉数据，而这么短的值本来也算不上密钥
 const SCRUB_MIN_CHARS = 4
+// 脱敏时最多下探的层数；再深的子树整体换成占位符
+const SCRUB_MAX_DEPTH = 32
 
 const SECRET_PREFIX = 'secret.'
 const CREDENTIAL_METHODS = ['listRecords', 'readRecord', 'modifyRecord', 'deleteRecord']
@@ -59,7 +61,8 @@ export function scrubText (text, values) {
 }
 
 /**
- * 对任意 JSON 值里的字符串做 scrubText。没有可替换的密钥时原样返回，不拷贝
+ * 对任意 JSON 值里的字符串做 scrubText，对象的键名也一并处理（接口把请求头原样回显成 { "<令牌>": … } 这类形态时，密钥在键上）。
+ * 层级超过上限的子树整体换成占位符：看不过来的内容宁可不给，也不能原样放出去。没有可替换的密钥时原样返回，不拷贝
  * @param {unknown} value
  * @param {Iterable<string>} [values]
  * @returns {unknown}
@@ -69,11 +72,15 @@ export function scrubDeep (value, values) {
   if (list.length === 0) return value
   const walk = (node, depth) => {
     if (typeof node === 'string') return scrubText(node, list)
-    if (depth > 32 || node === null || typeof node !== 'object') return node
+    if (node === null || typeof node !== 'object') return node
+    if (depth > SCRUB_MAX_DEPTH) return REDACTED
     if (Array.isArray(node)) return node.map(item => walk(item, depth + 1))
     const out = {}
     for (const key of Object.keys(node)) {
-      if (key !== '__proto__') out[key] = walk(node[key], depth + 1)
+      if (key === '__proto__') continue
+      // 两个键脱敏后撞名时后一个盖掉前一个：都是占位符，丢一个不可惜
+      const name = scrubText(key, list)
+      if (name !== '__proto__') out[name] = walk(node[key], depth + 1)
     }
     return out
   }
@@ -375,6 +382,8 @@ export function createSecrets ({ file, devlog } = {}) {
     attachCredentials,
     on,
     backend: () => backend,
+    /** 关闭本地密钥文件：之后不再往里写（卸载时调用；credentials 后端不受影响） */
+    close: () => store.close(),
     /** 等排队中的写入与后端切换都结束（测试与卸载时用） */
     settled: () => chain
   }

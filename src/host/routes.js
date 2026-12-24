@@ -552,7 +552,8 @@ export function createApiDispatcher (rt) {
       const status = Number.isInteger(err?.status) ? err.status : ((known && STATUS_BY_CODE[err.code]) || 500)
       const code = known ? err.code : (status < 500 ? CODE_BAD_REQUEST : CODE_INTERNAL)
       if (status >= 500) {
-        try { rt.devlog?.write('api.error', { method: req.method, url: req.url, message: err?.stack || String(err) }) } catch {}
+        // 只记路径：查询串里可能带着会话 id、导出的卡片 id 之类不该进日志的内容
+        try { rt.devlog?.write('api.error', { method: req.method, url: String(req.url ?? '').split(/[?#]/)[0], message: err?.stack || String(err) }) } catch {}
       }
       const msg = status >= 500 ? `服务内部错误：${err?.message || String(err)}` : (err?.message || '请求不合法')
       try {

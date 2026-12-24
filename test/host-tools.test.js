@@ -218,9 +218,13 @@ test('tools：create 成功返回 id、标题、待授权与待填密钥，创�
   assert.equal(gated.ok, true, JSON.stringify(gated))
   assert.deepEqual(gated.pendingAuth.map(({ fingerprint, ...rest }) => rest), [
     { kind: 'command', where: 'sources.cmd', value: 'git status\nD:/repo' },
-    { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://example.com/hook' }
+    { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://example.com/hook' },
+    // 密钥会被发往哪里如实列出；AI 无法代为确认
+    { kind: 'secret', where: 'sources.main', key: 'token', target: 'https://api.example.com', value: '密钥「令牌」 → https://api.example.com' }
   ])
   assert.deepEqual(gated.secrets, ['token'])
+  assert.match(gated.note, /填写即视为确认/)
+  assert.equal(/项密钥的使用位置要用户本人在看板上确认/.test(gated.note), false, '密钥还没填时不另外要求确认：填写的那一刻就确认了')
   assert.match(gated.note, /2 项内容要用户本人在看板上授权/)
   assert.match(gated.note, /无法代为授权/)
   assert.match(gated.note, /密钥参数 token/)

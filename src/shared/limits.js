@@ -64,3 +64,13 @@ export const CARD_MAX_CHARS = 256 * 1024
 
 /** 告警条件的最大嵌套深度 */
 export const RULE_DEPTH_MAX = 4
+
+/** times 定时最多写多少个时刻 */
+export const TIMES_MAX = 24
+
+/** html / browser 数据源 extract 的键数上限与单个 CSS 选择器的长度上限 */
+export const EXTRACT_KEYS_MAX = 30
+export const SELECTOR_MAX = 300
+
+/** system 数据源一次最多查询的磁盘路径数 */
+export const DISK_PATHS_MAX = 8

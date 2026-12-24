@@ -201,5 +201,5 @@ export function createSettings ({ file, devlog, now = Date.now } = {}) {
     return true
   }
 
-  return { load, get, update, aiUsedToday, consumeAi, flushSync: () => store?.flushSync() ?? true }
+  return { load, get, update, aiUsedToday, consumeAi, flushSync: () => store?.flushSync() ?? true, close: () => store?.close() ?? true }
 }

@@ -49,6 +49,9 @@ export function createJsonFile ({ file, devlog, snapshot, throttleMs = 0, mode, 
   let dirty = false
   let timer = null
   let writes = 0
+  // 关闭之后一律不再写：插件被热重载时，新实例已经读走了这个文件并接着往里写，
+  // 旧实例里迟到的回调（还没结束的动作、定时器）若再落盘，就会拿旧内容盖掉新实例的改动
+  let closed = false
 
   /**
    * 读入并解析。文件不存在返回 null；损坏时记日志并返回 null（由调用方从空开始）
@@ -69,6 +72,7 @@ export function createJsonFile ({ file, devlog, snapshot, throttleMs = 0, mode, 
    * @returns {boolean} 是否写成功
    */
   function write (value) {
+    if (closed) return false
     if (timer !== null) {
       clearTimeout(timer)
       timer = null
@@ -87,6 +91,7 @@ export function createJsonFile ({ file, devlog, snapshot, throttleMs = 0, mode, 
 
   /** 标记有改动：按节流间隔落盘，间隔为 0 时立即写 */
   function touch () {
+    if (closed) return
     dirty = true
     if (!(throttleMs > 0)) {
       write()
@@ -106,6 +111,7 @@ export function createJsonFile ({ file, devlog, snapshot, throttleMs = 0, mode, 
    * @returns {boolean} 内存内容是否已在磁盘上
    */
   function flushSync () {
+    if (closed) return true
     if (!dirty) {
       if (timer !== null) {
         clearTimeout(timer)
@@ -116,5 +122,17 @@ export function createJsonFile ({ file, devlog, snapshot, throttleMs = 0, mode, 
     return write()
   }
 
-  return { file, read, write, touch, flushSync, stats: () => ({ writes, pending: dirty }) }
+  /**
+   * 做最后一次同步落盘，然后关闭：之后的 touch / write / flushSync 都不再碰磁盘（不置脏、不起定时器）。卸载时调用
+   * @returns {boolean} 关闭前内存内容是否已在磁盘上
+   */
+  function close () {
+    if (closed) return true
+    const saved = flushSync()
+    closed = true
+    dirty = false
+    return saved
+  }
+
+  return { file, read, write, touch, flushSync, close, stats: () => ({ writes, pending: dirty, closed }) }
 }

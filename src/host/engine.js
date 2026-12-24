@@ -282,10 +282,10 @@ export function createEngine ({ file, devlog, now = Date.now, getCard, run } = {
     while (chains.size > 0) await Promise.all([...chains.values()])
   }
 
-  /** 停止：不再求值，排队中的动作不再执行，状态同步落盘 */
+  /** 停止：不再求值，排队中的动作不再执行，状态同步落盘后关闭（之后不再写文件） */
   function dispose () {
     disposed = true
-    store?.flushSync()
+    store?.close()
   }
 
   return {
@@ -298,6 +298,8 @@ export function createEngine ({ file, devlog, now = Date.now, getCard, run } = {
     dispose,
     cardIds: () => [...states.keys()],
     stats: () => ({ ...counters, cards: states.size }),
-    flushSync: () => store?.flushSync() ?? true
+    flushSync: () => store?.flushSync() ?? true,
+    /** 最后一次落盘并关闭：之后的改动不再写文件（卸载时调用，见 jsonfile.js） */
+    close: () => store?.close() ?? true
   }
 }

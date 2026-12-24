@@ -27,6 +27,7 @@ import { registerRoutes } from './routes.js'
 import { createRuns } from './runs.js'
 import { createScheduler } from './scheduler.js'
 import { createSecrets } from './secrets.js'
+import { createSessionProjects } from './sessionmap.js'
 import { createSessionLauncher } from './sessions.js'
 import { createSettings, diagnosticsState } from './settings.js'
 import { registerSkill } from './skill.js'
@@ -156,14 +157,17 @@ export function apply (ctx, config) {
     })
     // 业务层创建时会把现有卡片同步给调度器，并订阅后续变更
     const cards = createCardService({ store, devlog, scheduler, authz, secrets, engine })
-    const hooks = createCardHooks({ exists: id => store.has(id), authz, secrets, engine, runs, notify, devlog })
+    const hooks = createCardHooks({ exists: id => store.has(id), authz, secrets, engine, runs, history, notify, devlog })
     cards.subscribe(hooks.handleChange)
     // 卡片文件损坏时这一轮是从空列表启动的，用户还可能把备份恢复回来：此时不能把密钥与授权当成孤儿清掉
     const sweepable = loaded.corrupt === null
     if (sweepable) hooks.sweep()
 
     // AI 建卡：工具定义与会话发起器现在就建好（HTTP 接口与自检都要用），向宿主注册则等对应的服务就绪
-    const tools = createTools({ cards, scheduler })
+    // 在某个项目里发起的建卡会话记在这张表里，创建工具据此给新卡片关联项目
+    const sessionProjects = createSessionProjects({ file: paths.sessionProjectsFile, devlog })
+    sessionProjects.load()
+    const tools = createTools({ cards, scheduler, sessionProjects })
     const sessions = createSessionLauncher({
       ctx,
       paths,
@@ -171,6 +175,7 @@ export function apply (ctx, config) {
       devlog,
       // 会话一建好就登记：它的 Agent 出现时按会话 id 就能认出来并挂上工具
       onSession: sessionId => m5.toolScope?.markSession(sessionId),
+      onProjectSession: (sessionId, projectId) => { sessionProjects.set(sessionId, projectId) },
       // 提问会话必须拿不到卡片工具。工具若是全局注册的就没法对单个会话关闭，此时抛错让它不自动发送
       onAskSession: sessionId => {
         if (m5.toolScope?.mode() === 'global') throw new Error('卡片工具为全局注册，无法对单个会话关闭')
@@ -201,7 +206,8 @@ export function apply (ctx, config) {
     ctx.effect(() => history.start(), 'magic-cards: history')
     // 卸载时把节流中的状态同步写完：热加载的新实例紧接着就会读这些文件
     ctx.effect(() => () => {
-      for (const item of [settings, authz, runs, notify, engine, airun]) { try { item.flushSync() } catch {} }
+      // 落盘之后随即关闭：旧实例里迟到的回调（还没结束的动作、定时器）不能再写这些文件，否则会盖掉新实例的改动
+      for (const item of [settings, authz, runs, notify, engine, airun, secrets, sessionProjects]) { try { item.close() } catch {} }
     }, 'magic-cards: state')
     // 密钥优先存进 DSH 的 credentials 服务；服务就绪前（或宿主没有它）用数据目录下的 secrets.json
     mountOptional(ctx, 'credentials', 'magic-cards: secrets', sub => {
@@ -249,8 +255,8 @@ export function apply (ctx, config) {
       }
     }, 'magic-cards: selftest')
     // 卸载时同步把还在合并窗口里的改动写完：热加载的新实例紧接着就会读文件，异步落盘来不及。
-    // flushSync 不抛错，失败原因已由存储层记入 dev.log
-    ctx.effect(() => () => { store.flushSync() }, 'magic-cards: store')
+    // close 先做一次不抛错的同步落盘（失败原因已由存储层记入 dev.log），之后旧实例不再写这个文件
+    ctx.effect(() => () => { store.close() }, 'magic-cards: store')
     ctx.effect(() => () => { devlog.write('host.dispose', { pid: process.pid }) }, 'magic-cards: lifecycle')
 
     const services = {}

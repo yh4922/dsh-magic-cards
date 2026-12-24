@@ -587,7 +587,8 @@ test('scheduler：闸门放行后才执行；闸门出错按未授权处理', as
 test('scheduler：缺密钥的数据源带 needsSecret，不计失败、不退避、不触发「连续失败」规则；填好后立即重跑并摘掉标记', async () => {
   const filled = new Map()
   const secrets = { has: (cardId, key) => filled.has(`${cardId}/${key}`), get: (cardId, key) => filled.get(`${cardId}/${key}`) }
-  const { clock, scheduler, count, calls, events } = setup({ secrets })
+  const authz = createAuthz()
+  const { clock, scheduler, count, calls, events } = setup({ secrets, authz })
   const item = card(
     [
       { type: 'http', config: { url: 'https://api.test/v1', headers: { authorization: 'Bearer {{secret.token}}' } } },
@@ -598,6 +599,8 @@ test('scheduler：缺密钥的数据源带 needsSecret，不计失败、不退�
       rules: [{ id: 'down', when: { failures: { source: 'main', count: 1 } }, actions: [{ type: 'notify', title: '接口挂了' }] }]
     }
   )
+  // 密钥发往哪里已经确认过（实际使用中，用户填写密钥的那一刻就一并确认了）：这里只看「缺密钥」这一件事
+  authz.grant(item, 'all')
   // 与宿主入口同样的接法：带 skipped 的结果只进运行记录，不送规则引擎
   const fired = []
   const results = []
@@ -759,7 +762,7 @@ test('scheduler：结果过大或无法序列化时算失败', async () => {
   scheduler.dispose()
 })
 
-test('scheduler：按声明记录历史，事件只带本次新增的点；删卡片时清历史', async () => {
+test('scheduler：按声明记录历史，事件只带本次新增的点；删卡片时不清历史（留给宽限期后的清理）', async () => {
   const dir = path.join(tmpRoot, 'history-1')
   fs.mkdirSync(dir, { recursive: true })
   const values = [{ price: '12.5', stock: 3, nested: { v: 1 } }, { price: 'N/A', stock: 4, nested: { v: 2 } }, { price: 14, stock: null, nested: { v: 3 } }, { price: 15, stock: 6, nested: {} }]
@@ -795,8 +798,10 @@ test('scheduler：按声明记录历史，事件只带本次新增的点；删�
   // 改掉历史字段后，旧序列被清掉
   scheduler.handleChange({ reason: 'update', cards: [{ ...item, sources: [{ ...item.sources[0], history: { field: 'price', max: 3 } }] }] })
   assert.deepEqual(Object.keys(history.get(item.id)), ['main.price'])
+  // 删卡片时调度器不清历史：删除后有几秒的撤销机会，历史由卡片变更的后续处理在宽限期过后清理
   scheduler.handleChange({ reason: 'remove', ids: [item.id] })
-  assert.deepEqual(history.get(item.id), {})
+  assert.deepEqual(Object.keys(history.get(item.id)), ['main.price'])
+  assert.deepEqual(scheduler.getRuntime(item.id), { data: {}, status: {}, history: {}, pendingAuth: [] }, '任务已经没了')
   scheduler.dispose()
 })
 

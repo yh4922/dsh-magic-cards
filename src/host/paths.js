@@ -23,9 +23,11 @@ export function resolveDshHome (env = process.env) {
 /**
  * 计算插件用到的全部路径（只计算，不创建）
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string, settingsFile: string, secretsFile: string, authzFile: string, rulesStateFile: string, notificationsFile: string, runsFile: string, aiCacheFile: string, aiRunDir: string, diagnosticsFlagFile: string }}
+ * @returns {{ home: string, dataDir: string, logsDir: string, devLogFile: string, cardsFile: string, historyFile: string, workspaceDir: string, askDir: string, settingsFile: string, secretsFile: string, authzFile: string, rulesStateFile: string, notificationsFile: string, runsFile: string, sessionProjectsFile: string, aiCacheFile: string, aiRunDir: string, diagnosticsFlagFile: string }}
  *   workspaceDir 是建卡 / 改卡会话的专用工作目录，发起会话时才创建；secretsFile 只在宿主没有凭据服务时才会用到；
- *   aiRunDir 是后台 AI 刷新会话的工作目录，特意放在 workspaceDir 之外（那里面的会话会被挂上卡片工具）；
+ *   askDir 是「带着卡片数据提问」的会话的工作目录，aiRunDir 是后台 AI 刷新会话的工作目录，
+ *   两者都特意放在 workspaceDir 之外（那里面的会话会被挂上卡片工具，而这两类会话带着抓取来的外部内容）；
+ *   sessionProjectsFile 记着「建卡会话 → 所属项目」；
  *   diagnosticsFlagFile 存在时强制开启开发期诊断，不必改设置文件
  */
 export function resolvePaths (env = process.env) {
@@ -40,12 +42,14 @@ export function resolvePaths (env = process.env) {
     cardsFile: path.join(dataDir, 'cards.json'),
     historyFile: path.join(dataDir, 'history.json'),
     workspaceDir: path.join(dataDir, 'workspace'),
+    askDir: path.join(dataDir, 'ask'),
     settingsFile: path.join(dataDir, 'settings.json'),
     secretsFile: path.join(dataDir, 'secrets.json'),
     authzFile: path.join(dataDir, 'authz.json'),
     rulesStateFile: path.join(dataDir, 'rules-state.json'),
     notificationsFile: path.join(dataDir, 'notifications.json'),
     runsFile: path.join(dataDir, 'runs.json'),
+    sessionProjectsFile: path.join(dataDir, 'session-projects.json'),
     aiCacheFile: path.join(dataDir, 'ai-cache.json'),
     aiRunDir: path.join(dataDir, 'ai-run'),
     diagnosticsFlagFile: path.join(dataDir, 'dev-diagnostics.on')

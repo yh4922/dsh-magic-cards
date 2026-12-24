@@ -32,6 +32,7 @@ const example = () => ({
   icon: 'globe',
   tags: ['监控'],
   projectId: null,
+  boardId: 'default',
   skin: 'plain',
   color: 'c3',
   layout: { x: 8, y: 3, w: 3, h: 3 },
@@ -117,6 +118,7 @@ test('normalizeCard：空输入补全全部默认值', () => {
     icon: null,
     tags: [],
     projectId: null,
+    boardId: 'default',
     skin: 'plain',
     color: 'c1',
     layout: { x: 1, y: 1, w: 3, h: 2 },
@@ -147,7 +149,7 @@ test('normalizeCard：文档示例归一化后保持不变并通过校验，且�
   assert.deepEqual(normalizeCard(card, { now: NOW + 1000 }), card, '归一化是幂等的')
 })
 
-test('normalizeCard：标题与标签整理、丢弃未知顶层字段', () => {
+test('normalizeCard：标题与标签整理、保留 boardId、丢弃未知顶层字段', () => {
   const card = normalizeCard({
     title: '  价格  ',
     tags: [' 监控 ', '', '监控', '  ', '工作', 7, null],
@@ -164,7 +166,7 @@ test('normalizeCard：标题与标签整理、丢弃未知顶层字段', () => {
   assert.equal(card.projectId, 'ws_1')
   assert.equal(card.showTitle, true, '非布尔值回到默认')
   assert.equal(card.pinned, true)
-  assert.equal('boardId' in card, false)
+  assert.equal(card.boardId, 'b1', '预留的多看板字段归一化时保留')
   assert.equal('__secret' in card, false)
 })
 
@@ -379,7 +381,9 @@ test('sensitiveItems：命令、文件、Webhook、邮件四种来源', () => {
     { kind: 'webhook', where: 'rules.r1.actions.1', value: 'https://hooks.example/{{secret.key}}' },
     { kind: 'email', where: 'rules.r1.actions.2', value: 'a@example.com,b@example.com' },
     { kind: 'email', where: 'rules.r2.actions.0', value: 'ops@example.com' },
-    { kind: 'command', where: 'rules.r2.actions.1', value: 'restart.cmd' }
+    { kind: 'command', where: 'rules.r2.actions.1', value: 'restart.cmd' },
+    // 密钥发往哪个源也要确认：排在其余各项之后，带键与目标
+    { kind: 'secret', where: 'rules.r1.actions.1', key: 'key', target: 'https://hooks.example', value: '密钥「key」 → https://hooks.example' }
   ])
   assert.deepEqual(card.rules[0].actions[2].to, ['b@example.com', 'a@example.com'], '排序不改动规格本身')
 })

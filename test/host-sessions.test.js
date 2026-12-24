@@ -19,7 +19,7 @@ import { createApiDispatcher } from '../src/host/routes.js'
 import { startSelfTest } from '../src/host/selftest.js'
 import { PROMPT_MAX, SPEC_INLINE_MAX, TEMPLATES, WORKSPACE_TITLE, buildDraft, createSessionLauncher, listTemplates } from '../src/host/sessions.js'
 import { createCardStore } from '../src/host/store.js'
-import { createTools } from '../src/host/tools.js'
+import { createTools, isInsideDir } from '../src/host/tools.js'
 
 // 这个文件会真的装配宿主入口：明确关掉系统通知，测试进程里绝不能弹出来
 process.env.MCX_DISABLE_DESKTOP = '1'
@@ -156,6 +156,7 @@ test('buildDraft：修改时附上卡片 id、标题与当前规格；没说改�
 test('launchCardSession：提问会话先关掉卡片工具再发消息，关不掉就不发', async () => {
   const { dir, cards, devlog } = setupCards()
   const workspaceDir = path.join(dir, 'workspace')
+  const askDir = path.join(dir, 'ask')
   const input = { kind: 'ask', prompt: '分析一下这次异常', title: '服务可用性', data: { main: { status: 'down' } } }
 
   // 正常：排除发生在建会话之后、发消息之前；不会被登记成建卡会话
@@ -164,7 +165,7 @@ test('launchCardSession：提问会话先关掉卡片工具再发消息，关不
   const marked = []
   const launcher = createSessionLauncher({
     ctx: ok.ctx,
-    paths: { workspaceDir },
+    paths: { workspaceDir, askDir },
     cards,
     devlog,
     onSession: id => marked.push(id),
@@ -173,7 +174,11 @@ test('launchCardSession：提问会话先关掉卡片工具再发消息，关不
   const sent = await launcher.launchCardSession(input)
   assert.equal(sent.sent, true)
   assert.equal(sent.draft.startsWith('/magic-cards'), false, '提问会话不加载建卡 skill')
-  assert.deepEqual(order, ['exclude:s_new:workspace.create,session.create'], '此时消息还没发出')
+  assert.deepEqual(order, ['exclude:s_new:session.create'], '此时消息还没发出；提问会话不登记工作区')
+  // 提问会话建在专用目录之外：卡片工具是按「工作目录在专用目录里」挂载的，重载后内存里的排除名单没了，目录这条规则还在
+  assert.deepEqual(ok.calls.find(call => call[0] === 'session.create')[1], { cwd: askDir })
+  assert.deepEqual([sent.cwd, sent.workspaceId, fs.existsSync(askDir)], [askDir, null, true])
+  assert.equal(isInsideDir(askDir, workspaceDir), false)
   assert.deepEqual(marked, [])
   assert.equal(ok.calls.at(-1)[0], 'session.prompt')
 

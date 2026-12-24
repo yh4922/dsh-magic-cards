@@ -560,5 +560,5 @@ export function createAiRunner ({
     for (const controller of [...active]) { try { controller.abort() } catch {} }
   }
 
-  return { run, availability, dispose, flushSync: () => store?.flushSync() ?? true, stats: () => ({ busy, waiting: waiting.length, cached: cache.size }) }
+  return { run, availability, dispose, flushSync: () => store?.flushSync() ?? true, close: () => store?.close() ?? true, stats: () => ({ busy, waiting: waiting.length, cached: cache.size }) }
 }

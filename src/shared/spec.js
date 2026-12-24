@@ -8,16 +8,19 @@ import { clampItem } from './layout.js'
 import {
   CARD_MAX_CHARS,
   CARD_MAX_H,
+  EXTRACT_KEYS_MAX,
   GRID_COLS,
   HISTORY_DEFAULT,
   HISTORY_MAX,
   HTML_MAX_CHARS,
   MIN_INTERVAL_SEC,
+  SELECTOR_MAX,
   TITLE_MAX,
   VIEW_CHILDREN_MAX
 } from './limits.js'
 import { validateCondition } from './rules.js'
 import { validateSchedule } from './schedule.js'
+import { collectRefs, expandParams } from './template.js'
 import { cloneJson, isPlainObject } from './util.js'
 
 export const CARD_VERSION = 1
@@ -31,10 +34,34 @@ export const WIDGET_TYPES = [
   'metrics', 'caption', 'spacer'
 ]
 export const ACTION_TYPES = ['detail', 'link', 'session', 'notify', 'webhook', 'email', 'command']
+// 页面端动作要有人在页面前才有意义：规则在后台触发时没人看得到，所以规则里不提供
+const CLIENT_ACTION_TYPES = ['detail', 'link']
+/** 告警规则里可用的动作类型 */
+export const RULE_ACTION_TYPES = ACTION_TYPES.filter(type => !CLIENT_ACTION_TYPES.includes(type))
+/** 缺省看板的 id。多看板还没做，字段先留着，卡片都落在这一块上 */
+export const DEFAULT_BOARD_ID = 'default'
+/** ai 数据源没写定时时的缺省：每天 09:00。AI 刷新要花模型额度，缺省成「仅手动」的话摘要卡片建好就再也不更新 */
+export const AI_DEFAULT_SCHEDULE = Object.freeze({ mode: 'times', times: Object.freeze([Object.freeze({ days: 'daily', at: '09:00' })]) })
+
+/** 「密钥用在哪里」这一类授权的种类名 */
+export const SECRET_KIND = 'secret'
+/** 密钥用在本机命令里时的目标 */
+export const SECRET_LOCAL_TARGET = 'local-command'
+const REQUEST_FIELDS = Object.freeze(['url', 'headers', 'body'])
+/**
+ * 允许出现 {{secret.x}} 的位置：数据源按类型列出 config 里的字段，动作按类型列出动作上的字段。
+ * 只放行「发请求」与「执行命令」这两类：它们都有明确的目标（发到哪个源 / 本机命令）可以让用户确认；
+ * 其余位置（通知正文、邮件、提问会话、AI 提示词、浏览器地址……）的内容会被显示、转发或交给模型，密钥不该出现在那里
+ */
+export const SECRET_FIELDS = Object.freeze({
+  source: Object.freeze({ http: REQUEST_FIELDS, html: REQUEST_FIELDS, rss: REQUEST_FIELDS, command: Object.freeze(['command']) }),
+  action: Object.freeze({ webhook: REQUEST_FIELDS, command: Object.freeze(['command']) })
+})
 
 const ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789'
 // 卡片与规则的 id 会被宿主用作存储键，只放行不会引起路径问题的字符
 const CARD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const BOARD_ID_RE = /^[A-Za-z0-9_-]{1,40}$/
 const RULE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/
 const SOURCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/
 // 参数 key 要出现在 {{params.key}} 里，不能带点号、空白或花括号
@@ -104,7 +131,7 @@ function normalizeSource (source) {
   if (typeof copy.id === 'string') copy.id = copy.id.trim() || 'main'
   else copy.id = copy.id ?? 'main'
   copy.config = copy.config ?? {}
-  copy.schedule = copy.schedule ?? { mode: 'manual' }
+  copy.schedule = copy.schedule ?? (copy.type === 'ai' ? cloneJson(AI_DEFAULT_SCHEDULE) : { mode: 'manual' })
   if (isPlainObject(copy.history) && (copy.history.max === undefined || copy.history.max === null)) {
     copy.history.max = HISTORY_DEFAULT
   }
@@ -176,6 +203,8 @@ export function normalizeCard (input, { now = Date.now() } = {}) {
     icon: isNonEmptyString(source.icon) ? source.icon.trim() : null,
     tags: normalizeTags(source.tags),
     projectId: isNonEmptyString(source.projectId) ? source.projectId.trim() : null,
+    // 预留给多看板：目前所有逻辑都不看它，只保证字段在、取值合法
+    boardId: typeof source.boardId === 'string' ? (source.boardId.trim() || DEFAULT_BOARD_ID) : (source.boardId ?? DEFAULT_BOARD_ID),
     skin: source.skin ?? 'plain',
     color: source.color ?? 'c1',
     layout: clampItem({ x: layout.x, y: layout.y, w: layout.w, h: layout.h }, GRID_COLS),
@@ -322,6 +351,8 @@ function validateSources (sources, add) {
       if (cwd !== undefined && cwd !== null && typeof cwd !== 'string') add(`${path}.config.cwd`, 'cwd 必须是字符串')
     } else if (source.type === 'file') {
       if (!isNonEmptyString(source.config.path)) add(`${path}.config.path`, 'file 数据源必须填写 path')
+    } else if (source.type === 'html' || source.type === 'browser') {
+      validateExtract(source.config.extract, `${path}.config.extract`, add)
     }
     for (const message of validateSchedule(source.schedule, typeOk ? source.type : undefined)) {
       add(`${path}.schedule`, message)
@@ -337,6 +368,24 @@ function validateSources (sources, add) {
     }
   })
   return ids
+}
+
+/**
+ * 校验网页提取规则的规模：键数与选择器长度都有上限。
+ * 选择器来自规格（可能是 AI 写的），在用户的浏览器或解析器里执行，超长的选择器只会是误用或有意拖慢
+ * @param {unknown} extract
+ * @param {string} path
+ * @param {(path: string, message: string) => void} add
+ */
+function validateExtract (extract, path, add) {
+  if (!isPlainObject(extract)) return
+  const keys = Object.keys(extract)
+  if (keys.length > EXTRACT_KEYS_MAX) add(path, `extract 最多 ${EXTRACT_KEYS_MAX} 项`)
+  for (const key of keys) {
+    const rule = extract[key]
+    const selector = typeof rule === 'string' ? rule : (isPlainObject(rule) ? rule.selector : undefined)
+    if (typeof selector === 'string' && selector.length > SELECTOR_MAX) add(`${path}.${key}`, `选择器不能超过 ${SELECTOR_MAX} 个字符`)
+  }
 }
 
 /**
@@ -417,11 +466,207 @@ function validateRules (rules, sourceIds, add) {
       }
     }
     if (!Array.isArray(rule.actions) || rule.actions.length === 0) add(`${path}.actions`, '规则至少要有一个动作')
-    else rule.actions.forEach((action, i) => validateAction(action, `${path}.actions.${i}`, add))
+    else {
+      rule.actions.forEach((action, i) => {
+        if (isPlainObject(action) && CLIENT_ACTION_TYPES.includes(action.type)) {
+          add(`${path}.actions.${i}.type`, `告警规则的动作不能是 ${action.type}：它要有人在页面前才有意义，规则在后台触发时会被忽略。可用的类型是 ${RULE_ACTION_TYPES.join('、')}`)
+        } else {
+          validateAction(action, `${path}.actions.${i}`, add)
+        }
+      })
+    }
     if (typeof rule.cooldownMin !== 'number' || !Number.isFinite(rule.cooldownMin) || rule.cooldownMin < 0) {
       add(`${path}.cooldownMin`, '冷却时间必须是不小于 0 的数字（分钟）')
     }
   })
+}
+
+// 与 shared/template.js 的引用写法一致，只用来把剩下的引用换成占位符
+const REF_RE = /\{\{\s*[^{}\s]+\s*\}\}/g
+const SECRET_PREFIX = 'secret.'
+
+/**
+ * 一段内容里引用了哪些密钥参数（{{secret.键}} 里的键；{{secret.键.x}} 也算引用了这个键）
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function secretKeysIn (value) {
+  const keys = []
+  for (const ref of collectRefs(value)) {
+    if (!ref.startsWith(SECRET_PREFIX)) continue
+    const key = ref.slice(SECRET_PREFIX.length).split('.')[0]
+    if (key && !keys.includes(key)) keys.push(key)
+  }
+  return keys
+}
+
+/** 是否出现了密钥引用（含无字段的 {{secret}}） */
+const hasSecretRef = value => collectRefs(value).some(ref => ref === 'secret' || ref.startsWith(SECRET_PREFIX))
+
+/**
+ * 一个地址（已展开参数）会把请求发到哪个源（协议 + 主机 + 端口）。
+ * 地址里还留着的引用（密钥、数据源的数据）只允许出现在路径、查询串这些不影响源的位置：
+ * 把它们换成两种不同的占位符各解析一次，两次得到的源必须相同，否则说明源本身取决于运行时才知道的值
+ * @param {unknown} url
+ * @returns {string | null} 形如 https://api.example.com；无法确定时为 null
+ */
+export function pinnedOrigin (url) {
+  if (typeof url !== 'string' || url.trim() === '') return null
+  const originWith = placeholder => {
+    try {
+      const parsed = new URL(url.trim().replace(REF_RE, placeholder))
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null
+    } catch {
+      return null
+    }
+  }
+  const first = originWith('x')
+  return first !== null && first === originWith('y1') ? first : null
+}
+
+/**
+ * 一处配置（数据源的 config，或一个动作）里密钥的用法：用了哪些密钥、发往哪个目标、有没有用在不允许的位置。
+ * 先展开参数再看：参数值也是规格的一部分，展开之后的内容才是真正会被执行的内容。
+ * 校验、授权清单、执行前的闸门都调用这一个函数，三处对「密钥用在哪里」的判断不会各说各话。
+ * @param {'source' | 'action'} scope
+ * @param {unknown} type 数据源或动作的类型
+ * @param {unknown} target 数据源的 config，或动作对象
+ * @param {Record<string, unknown>} [params] 卡片的 params.values
+ * @returns {{ keys: string[], target: string | null, errors: Array<{ field: string, message: string }> }}
+ *   target 为源字符串或 'local-command'；没用到密钥、或目标无法确定时为 null。errors 非空时这一处不能带着密钥执行
+ */
+export function secretUsage (scope, type, target, params) {
+  const out = { keys: [], target: null, errors: [] }
+  if (!isPlainObject(target)) return out
+  const expanded = expandParams(target, isPlainObject(params) ? params : {})
+  if (!isPlainObject(expanded)) return out
+  const table = SECRET_FIELDS[scope] ?? {}
+  const allowed = typeof type === 'string' && Object.hasOwn(table, type) ? table[type] : null
+  const noun = scope === 'source' ? '数据源' : '动作'
+  for (const field of Object.keys(expanded)) {
+    if (!hasSecretRef(expanded[field])) continue
+    if (allowed === null) {
+      out.errors.push({ field, message: `${String(type)} ${noun}里不能引用 {{secret.…}}：密钥只能用在 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令里` })
+    } else if (!allowed.includes(field)) {
+      out.errors.push({ field, message: `${String(type)} ${noun}的 ${field} 里不能引用 {{secret.…}}：密钥只能用在 ${allowed.join('、')} 里` })
+    } else {
+      for (const key of secretKeysIn(expanded[field])) {
+        if (!out.keys.includes(key)) out.keys.push(key)
+      }
+    }
+  }
+  if (out.keys.length === 0) return out
+  if (type === 'command') {
+    out.target = SECRET_LOCAL_TARGET
+  } else {
+    out.target = pinnedOrigin(expanded.url)
+    if (out.target === null) {
+      out.errors.push({ field: 'url', message: '这里用到了密钥，地址的协议、主机与端口必须写死或来自参数（{{params.x}}），不能来自密钥或数据源的数据：用户要确认的正是「密钥会被发到哪里」。密钥只能放在路径、查询串、请求头或请求体里' })
+    }
+  }
+  return out
+}
+
+/**
+ * 遍历卡片里所有可能用到密钥的地方（数据源、点击事件、规则动作、按钮动作），顺序与授权清单一致
+ * @param {any} card
+ * @param {(site: { scope: 'source' | 'action', type: unknown, target: unknown, where: string, path: string }) => void} visit
+ *   where 是授权用的定位（按 id），path 是校验报错用的路径（按下标）
+ */
+function eachSecretSite (card, visit) {
+  const sources = Array.isArray(card.sources) ? card.sources : []
+  sources.forEach((source, index) => {
+    if (!isPlainObject(source)) return
+    visit({ scope: 'source', type: source.type, target: source.config, where: `sources.${isNonEmptyString(source.id) ? source.id : index}`, path: `sources.${index}.config` })
+  })
+  const action = (item, where, path) => {
+    if (isPlainObject(item)) visit({ scope: 'action', type: item.type, target: item, where, path })
+  }
+  action(card.onClick, 'onClick', 'onClick')
+  const rules = Array.isArray(card.rules) ? card.rules : []
+  rules.forEach((rule, index) => {
+    if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
+    const base = `rules.${isNonEmptyString(rule.id) ? rule.id : index}`
+    rule.actions.forEach((item, i) => action(item, `${base}.actions.${i}`, `rules.${index}.actions.${i}`))
+  })
+  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
+  children.forEach((child, index) => {
+    if (isPlainObject(child) && child.type === 'button') action(child.action, `view.children.${index}.action`, `view.children.${index}.action`)
+  })
+}
+
+/**
+ * 「密钥 → 目标」这一项授权给用户看的文本
+ * @param {string} label 参数的名称，没起名称时用键名
+ * @param {string} target 源字符串或 'local-command'
+ * @returns {string}
+ */
+export function secretUseText (label, target) {
+  return `密钥「${label}」 → ${target === SECRET_LOCAL_TARGET ? '本机命令' : target}`
+}
+
+/**
+ * 卡片里每个密钥被用到了哪些目标。同一密钥用于同一目标的多个位置合并成一项，where 取第一个位置。
+ * 用法不合规的位置（校验会拦住；老数据里可能有）不出现在这里，那些位置执行时也拿不到密钥。
+ * @param {unknown} card
+ * @returns {Array<{ key: string, target: string, where: string, label: string }>}
+ */
+export function secretUses (card) {
+  const out = []
+  if (!isPlainObject(card)) return out
+  const params = isPlainObject(card.params) ? card.params : {}
+  const labels = new Map()
+  for (const item of Array.isArray(params.schema) ? params.schema : []) {
+    if (isPlainObject(item) && typeof item.key === 'string' && isNonEmptyString(item.label)) labels.set(item.key, item.label.trim())
+  }
+  const seen = new Set()
+  eachSecretSite(card, site => {
+    const usage = secretUsage(site.scope, site.type, site.target, params.values)
+    if (usage.errors.length > 0 || usage.target === null) return
+    for (const key of usage.keys) {
+      const id = `${key}\n${usage.target}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      out.push({ key, target: usage.target, where: site.where, label: labels.get(key) ?? key })
+    }
+  })
+  return out
+}
+
+/**
+ * 校验模板引用：密钥只能出现在允许的位置；无字段的 {{params}} / {{secret}} / {{card}} 一律不接受。
+ * @param {any} card
+ * @param {Set<string>} sourceIds
+ * @param {(path: string, message: string) => void} add
+ */
+function validateRefs (card, sourceIds, add) {
+  const values = isPlainObject(card.params) ? card.params.values : undefined
+  eachSecretSite(card, site => {
+    for (const error of secretUsage(site.scope, site.type, site.target, values).errors) add(`${site.path}.${error.field}`, error.message)
+  })
+  // 其余位置：把数据源的 config 与各处动作摘掉之后，剩下的任何地方都不该出现密钥引用
+  const view = card.view
+  const rest = {
+    ...card,
+    sources: Array.isArray(card.sources) ? card.sources.map(source => (isPlainObject(source) ? { ...source, config: undefined } : source)) : card.sources,
+    onClick: undefined,
+    rules: Array.isArray(card.rules) ? card.rules.map(rule => (isPlainObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
+    view: isPlainObject(view) && Array.isArray(view.children)
+      ? { ...view, children: view.children.map(child => (isPlainObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+      : view
+  }
+  for (const key of Object.keys(rest)) {
+    if (hasSecretRef(rest[key])) add(key, '这里不能引用 {{secret.…}}：密钥只在宿主端发请求、执行命令时使用，只能写在 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令里')
+  }
+  // 无字段的引用会被渲染成整个对象（{{params}} 就是全部参数）：授权时看到的是字面，执行时却成了另一样东西。
+  // 自定义页面的正文不查 params / card：那里是任意的 HTML 与脚本，而且页面自有一道授权
+  const bare = ['params', 'secret']
+  if (!sourceIds.has('card')) bare.push('card')
+  for (const key of Object.keys(card)) {
+    const value = key === 'view' && isPlainObject(view) && view.type === 'html' ? { ...view, html: undefined } : card[key]
+    const hit = collectRefs(value).find(ref => bare.includes(ref))
+    if (hit !== undefined) add(key, `不能写无字段的 {{${hit}}}：引用必须带字段，如 {{${hit}.${hit === 'card' ? 'title' : '键'}}}`)
+  }
 }
 
 /**
@@ -443,6 +688,8 @@ export function validateCard (card) {
   if (card.icon !== null && card.icon !== undefined && typeof card.icon !== 'string') add('icon', '图标必须是字符串或 null')
   if (!Array.isArray(card.tags) || !card.tags.every(isNonEmptyString)) add('tags', '标签必须是非空字符串组成的数组')
   if (card.projectId !== null && card.projectId !== undefined && typeof card.projectId !== 'string') add('projectId', '关联项目必须是字符串或 null')
+  // 归一化会补上缺省值；直接拿未归一化的规格来校验时，缺这个字段不算错
+  if (card.boardId !== undefined && (typeof card.boardId !== 'string' || !BOARD_ID_RE.test(card.boardId))) add('boardId', '看板 id 只能由字母、数字、下划线、连字符组成，最长 40 个字符')
   if (!SKINS.includes(card.skin)) add('skin', `皮肤必须是 ${SKINS.join('、')} 之一`)
   if (!COLORS.includes(card.color)) add('color', `颜色必须是 ${COLORS.join('、')} 之一`)
   validateLayout(card.layout, add)
@@ -451,6 +698,11 @@ export function validateCard (card) {
   validateView(card.view, add)
   validateAction(card.onClick, 'onClick', add)
   validateRules(card.rules, sourceIds, add)
+  try {
+    validateRefs(card, sourceIds, add)
+  } catch {
+    // 结构太离谱（环引用等）时上面的检查已经报过错，这里不能再抛
+  }
   let size = 0
   try {
     size = JSON.stringify(card).length
@@ -513,10 +765,11 @@ function collectAction (action, where, out) {
 }
 
 /**
- * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、自定义 HTML 视图。
- * value 取规格里的原文，不展开模板。自定义页面排在最后，定位固定为 view，value 是页面全文。
+ * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、密钥的使用目标、自定义 HTML 视图。
+ * value 取规格里的原文，不展开模板（密钥项例外：目标要展开参数才知道，value 是「密钥 → 目标」的说明文本，另带 key 与 target）。
+ * 密钥项排在其余各项之后、自定义页面之前；自定义页面排在最后，定位固定为 view，value 是页面全文。
  * @param {unknown} card
- * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'html', where: string, value: string }>}
+ * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'secret' | 'html', where: string, value: string, key?: string, target?: string }>}
  */
 export function sensitiveItems (card) {
   const out = []
@@ -545,6 +798,10 @@ export function sensitiveItems (card) {
   children.forEach((child, index) => {
     if (isPlainObject(child) && child.type === 'button') collectAction(child.action, `view.children.${index}.action`, out)
   })
+  // 密钥发到哪里要用户确认：AI 改卡后把已填的密钥指向另一台主机，就是一项新的待授权
+  for (const use of secretUses(card)) {
+    out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target) })
+  }
   // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示
   if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
     out.push({ kind: 'html', where: 'view', value: card.view.html })

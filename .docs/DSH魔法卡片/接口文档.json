@@ -510,7 +510,7 @@
           "卡片"
         ],
         "summary": "手动刷新",
-        "description": "立即执行数据源并等执行结束。不受最小间隔限制，仍过授权闸门；同一数据源 2 秒内最多一次。请求体可省略。",
+        "description": "立即执行数据源并等执行结束。不受最小间隔限制，仍过授权闸门。同一数据源两次手动刷新之间有节流：ai 60 秒、browser 30 秒、其余 2 秒。被节流的数据源这一次不执行、也不算失败：照常返回 200、code 0，data 里除 runtime 外另带 throttled: true、retryAfterSec、throttledSources 与 message（没有数据源被节流时不带这四个字段）。请求体可省略。",
         "parameters": [
           {
             "name": "id",
@@ -552,7 +552,7 @@
                       "type": "object",
                       "properties": {
                         "data": {
-                          "$ref": "#/components/schemas/RuntimeOnly"
+                          "$ref": "#/components/schemas/RefreshResult"
                         }
                       }
                     }
@@ -920,7 +920,7 @@
           "密钥"
         ],
         "summary": "填写密钥参数",
-        "description": "引用了它的数据源立即重跑。真实值不会出现在任何响应里。",
+        "description": "引用了它的数据源立即重跑。真实值不会出现在任何响应里。用户填写密钥即视为确认它此刻的全部用法：宿主同时为这个键当前的 secret 授权项（密钥 → 使用目标）授权，返回的 runtime.authorized 里可以看到；之后规格变化让它发往新的目标，才会再次出现在 pendingAuth 里。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2601,7 +2601,7 @@
               }
             },
             "additionalProperties": true,
-            "description": "定时，见 卡片规格.md 第 6 节"
+            "description": "定时，见 卡片规格.md 第 6 节。不写时 ai 缺省每天 09:00，其他类型缺省 manual；times 最多 24 个时刻，相邻两次的间距不得小于该类型的最小间隔"
           },
           "history": {
             "type": "object",
@@ -2646,7 +2646,7 @@
             "items": {
               "$ref": "#/components/schemas/Action"
             },
-            "description": "至少一个"
+            "description": "至少一个；只能是 session、notify、webhook、email、command（detail 与 link 校验失败，错误路径为 rules.<下标>.actions.<下标>.type）"
           },
           "cooldownMin": {
             "type": "number",
@@ -2687,6 +2687,11 @@
             "type": "string",
             "description": "关联的项目（工作区 id）",
             "nullable": true
+          },
+          "boardId": {
+            "type": "string",
+            "description": "所属看板，为多看板预留：1–40 个字符，只含字母、数字、下划线、连字符；缺省 default。目前其余逻辑不使用它",
+            "default": "default"
           },
           "skin": {
             "type": "string",
@@ -2862,7 +2867,7 @@
           },
           "error": {
             "type": "string",
-            "description": "失败、跳过、待授权或缺密钥的原因"
+            "description": "失败、跳过、待授权、密钥使用位置待确认或缺密钥的原因"
           },
           "failures": {
             "type": "integer",
@@ -2874,7 +2879,7 @@
           },
           "pending": {
             "type": "boolean",
-            "description": "待授权"
+            "description": "待授权：error 为「待授权」时是命令 / 文件本身未授权；error 为「密钥「参数名称」的使用位置待确认」时是密钥要发往的目标未确认（不展开密钥、不执行，不算失败）"
           },
           "needsSecret": {
             "type": "string",
@@ -2904,16 +2909,26 @@
               "file",
               "webhook",
               "email",
+              "secret",
               "html"
-            ]
+            ],
+            "description": "secret 为「密钥的使用目标」：同一个密钥用于同一个目标的多个位置合并为一项"
           },
           "where": {
             "type": "string",
-            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view"
+            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view。secret 项的定位是第一个用到它的位置，同一个定位上可能同时有别的授权项，区分要看 fingerprint"
+          },
+          "key": {
+            "type": "string",
+            "description": "仅 secret 项：密钥参数的键"
+          },
+          "target": {
+            "type": "string",
+            "description": "仅 secret 项：使用目标。发请求时为地址的源（协议 + 主机 + 端口，如 https://api.example.com），用在命令里时为 local-command"
           },
           "value": {
             "type": "string",
-            "description": "展开参数后的实际内容"
+            "description": "展开参数后的实际内容；secret 项为说明文本「密钥「参数名称」 → 目标」（目标为本机命令时写作「本机命令」）"
           },
           "fingerprint": {
             "type": "string",
@@ -3763,6 +3778,37 @@
           "cards",
           "skipped"
         ]
+      },
+      "RefreshResult": {
+        "type": "object",
+        "properties": {
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "throttled": {
+            "type": "boolean",
+            "description": "有数据源因刷新太频繁被节流时为 true；没有时不带这个字段"
+          },
+          "retryAfterSec": {
+            "type": "integer",
+            "description": "还要等多少秒才能再次刷新（向上取整，至少 1；多个数据源被节流时取最长的）"
+          },
+          "throttledSources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "被节流的数据源 id"
+          },
+          "message": {
+            "type": "string",
+            "description": "给用户看的说明，如「刷新得太频繁，请 50 秒后再试」"
+          }
+        },
+        "required": [
+          "runtime"
+        ],
+        "description": "手动刷新的结果。整卡刷新时，未被节流的数据源照常执行"
       }
     },
     "responses": {

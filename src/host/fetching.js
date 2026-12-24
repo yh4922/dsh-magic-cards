@@ -1,5 +1,5 @@
 /*
- * @Description: 抓取类数据源共用的 HTTP 请求：只放行 http / https、超时、响应体上限、按声明的字符集解码
+ * @Description: 抓取类数据源共用的 HTTP 请求：只放行 http / https、手动跟随重定向（跨源时不带自定义请求头与请求体，带密钥的请求不跨源）、超时、响应体上限、按声明的字符集解码
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/host/fetching.js
@@ -9,8 +9,11 @@ import { isPlainObject } from '../shared/util.js'
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 export const DEFAULT_TIMEOUT_MS = 15000
 export const MAX_TIMEOUT_MS = 30000
+/** 最多跟随的重定向次数 */
+export const MAX_REDIRECTS = 5
 
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']
+const REDIRECT_STATUS = [301, 302, 303, 307, 308]
 // 不少站点会拒绝没有浏览器特征的请求，给一个通用的默认值，卡片里可以覆盖
 const DEFAULT_HEADERS = {
   'user-agent': 'Mozilla/5.0 (compatible; DSH-Magic-Cards/1.0)',
@@ -92,17 +95,27 @@ function decodeBody (bytes, charset) {
   }
 }
 
+/** 不需要再包一层「请求失败：」的错误：原因本身已经是说给用户听的话 */
+function plainError (message) {
+  const err = new Error(message)
+  err.plain = true
+  return err
+}
+
 /**
  * 发起请求并把响应体读成文本。超时、取消、超限都抛带中文原因的 Error。
- * @param {{ url: unknown, method?: unknown, headers?: unknown, body?: unknown, timeoutMs?: unknown, signal?: AbortSignal, maxBytes?: number }} options
+ * 重定向由这里自己跟（最多 MAX_REDIRECTS 次，只跳 http / https）：交给 fetch 自动跟的话，卡片里配置的请求头（往往带着令牌）
+ * 会被原样带到跳转后的另一个站点。跳到不同的源时，自定义请求头与请求体一律不带、方法降为 GET；
+ * 请求里用到了密钥（secretBound）时干脆不跨源——密钥只发往用户确认过的那个源。
+ * @param {{ url: unknown, method?: unknown, headers?: unknown, body?: unknown, timeoutMs?: unknown, signal?: AbortSignal, maxBytes?: number, secretBound?: boolean }} options
  * @returns {Promise<{ status: number, headers: Record<string, string>, contentType: string, text: string, url: string }>}
  */
-export async function fetchText ({ url, method, headers, body, timeoutMs, signal, maxBytes = MAX_RESPONSE_BYTES }) {
+export async function fetchText ({ url, method, headers, body, timeoutMs, signal, maxBytes = MAX_RESPONSE_BYTES, secretBound = false }) {
   const target = checkUrl(url)
-  const verb = typeof method === 'string' && method.trim() !== '' ? method.trim().toUpperCase() : 'GET'
+  let verb = typeof method === 'string' && method.trim() !== '' ? method.trim().toUpperCase() : 'GET'
   if (!METHODS.includes(verb)) throw new Error(`不支持的请求方法：${verb}`)
   const limit = clampInt(timeoutMs, { min: 100, max: MAX_TIMEOUT_MS, fallback: DEFAULT_TIMEOUT_MS })
-  const requestHeaders = cleanHeaders(headers)
+  let requestHeaders = cleanHeaders(headers)
 
   let payload
   if (verb !== 'GET' && verb !== 'HEAD' && body !== undefined && body !== null) {
@@ -124,7 +137,32 @@ export async function fetchText ({ url, method, headers, body, timeoutMs, signal
   else signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
-    const res = await fetch(target, { method: verb, headers: requestHeaders, body: payload, signal: guard.signal, redirect: 'follow' })
+    let current = target
+    let res
+    for (let hops = 0; ; hops++) {
+      res = await fetch(current, { method: verb, headers: requestHeaders, body: payload, signal: guard.signal, redirect: 'manual' })
+      const location = REDIRECT_STATUS.includes(res.status) ? res.headers.get('location') : null
+      if (!location) break
+      // 这个响应不要了：不读完也得放掉，连接才能回收
+      try { await res.body?.cancel() } catch {}
+      if (hops >= MAX_REDIRECTS) throw plainError(`重定向超过 ${MAX_REDIRECTS} 次`)
+      let next
+      try { next = new URL(location, current) } catch { throw plainError('重定向的目标地址不合法') }
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') throw plainError('重定向到了 http / https 以外的地址，已停止')
+      if (next.origin !== current.origin) {
+        if (secretBound) throw plainError(`这个请求带着密钥，对方却要跳转到另一个站点（${next.origin}），已停止：密钥只发往用户确认过的地址`)
+        // 换了站点：卡片里配置的请求头与请求体是给原站点的，一样都不带过去
+        requestHeaders = cleanHeaders(undefined)
+        payload = undefined
+        if (verb !== 'HEAD') verb = 'GET'
+      } else if (verb !== 'GET' && verb !== 'HEAD' && (res.status === 303 || ((res.status === 301 || res.status === 302) && verb === 'POST'))) {
+        // 同源也按规范降级：303 一律改 GET，301 / 302 把 POST 改成 GET，请求体不再发
+        verb = 'GET'
+        payload = undefined
+        delete requestHeaders['content-type']
+      }
+      current = next
+    }
     if (Number(res.headers.get('content-length')) > maxBytes) abortWith(`响应体超过 ${Math.round(maxBytes / 1024)}KB 上限`)
     const chunks = []
     let total = 0
@@ -146,10 +184,11 @@ export async function fetchText ({ url, method, headers, body, timeoutMs, signal
     const contentType = res.headers.get('content-type') || ''
     const outHeaders = {}
     res.headers.forEach((value, key) => { outHeaders[key] = value })
-    return { status: res.status, headers: outHeaders, contentType, text: decodeBody(bytes, detectCharset(contentType, bytes)), url: res.url || target.href }
+    return { status: res.status, headers: outHeaders, contentType, text: decodeBody(bytes, detectCharset(contentType, bytes)), url: current.href }
   } catch (err) {
     // 中止时 fetch 抛的是 AbortError，真正的原因记在 reason 里
     if (reason) throw new Error(reason)
+    if (err?.plain === true) throw new Error(err.message)
     const detail = err?.cause?.code || err?.cause?.message || err?.message || String(err)
     throw new Error(`请求失败：${detail}`)
   } finally {

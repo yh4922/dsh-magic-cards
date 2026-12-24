@@ -110,11 +110,14 @@ function savedResult (entry, verb) {
   const notes = [`卡片已${verb}，可在左侧「魔法卡片」看板查看。数据源在后台取数，用 ${TOOL_PREFIX}get 可以看到运行状态。`]
   // 授权与填密钥只能由用户本人在看板上完成，这里没有、也不会有对应的工具：如实告诉模型，免得它去找别的办法
   const html = pendingAuth.some(item => item?.kind === 'html')
-  const others = pendingAuth.filter(item => item?.kind !== 'html')
+  // 密钥的使用位置：密钥还没填的，用户去填的那一刻就等于确认了；已经填过的（多半是这次修改换了目标）要用户另外确认一次
+  const secretUses = pendingAuth.filter(item => item?.kind === 'secret' && !secrets.includes(item.key))
+  const others = pendingAuth.filter(item => item?.kind !== 'html' && item?.kind !== 'secret')
   if (others.length > 0) notes.push(`有 ${others.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里这些项的 value 原文告诉用户。`)
+  if (secretUses.length > 0) notes.push(`有 ${secretUses.length} 项密钥的使用位置要用户本人在看板上确认（你无法代为确认）：${secretUses.map(item => item.value).join('；')}。确认之前，用到这些密钥的数据源与动作不会执行，请如实告诉用户密钥会被用在哪里。`)
   // 自定义页面的全文很长，不必复述，但必须说清它现在还不会显示
   if (html) notes.push('这张卡片用的是自定义 HTML 视图：要用户本人在看板上确认一次之后才会显示（你无法代为确认），请明确告诉用户；页面内容每次改动都要重新确认。')
-  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）。`)
+  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）；填写时会列出它将被用在哪里，填写即视为确认。`)
   return { ok: true, id: card.id, title: card.title, layout: card.layout, pendingAuth, secrets, note: notes.join('') }
 }
 
@@ -140,11 +143,30 @@ function runtimeSummary (runtime) {
 }
 
 /**
+ * 这次工具调用发生在哪个会话里。
+ * 按会话挂载时由挂载处绑定（bound.sessionId，最可靠）；全局注册时没有绑定，只能从宿主传来的执行上下文里碰运气——
+ * 那个对象的形状没有明文约定，所以几种常见的写法都试一下，取不到就是 null
+ * @param {any} exec 宿主传给 execute 的第二个参数
+ * @param {{ sessionId?: string }} [bound] 挂载时绑定的信息
+ * @returns {string | null}
+ */
+export function sessionIdOf (exec, bound) {
+  const candidates = [bound?.sessionId]
+  try { candidates.push(exec?.sessionId, exec?.session?.id, exec?.agent?.id, exec?.agentId) } catch {}
+  for (const value of candidates) {
+    if (typeof value === 'string' && value !== '') return value
+  }
+  return null
+}
+
+/**
  * 创建全部工具定义（与注册分离：自检和单元测试直接调用 execute）。
  * 定义是普通对象而不是宿主包里的 defineTool 产物：本地链接安装时宿主的包从插件目录解析不到，
  * 而 tools 服务接受符合 ToolDefinition 形状的普通对象。
- * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, scheduler?: { testRun: Function } }} rt
- * @returns {Array<{ name: string, description: string, parameters: object, output: object, execute: (args: any, exec?: any) => Promise<any> }>}
+ * @param {{ cards: ReturnType<typeof import('./cards.js').createCardService>, scheduler?: { testRun: Function }, sessionProjects?: { get: (sessionId: string) => string | null } }} rt
+ *   sessionProjects 记着「建卡会话 → 所属项目」，创建工具据此给没写 projectId 的规格补上
+ * @returns {Array<{ name: string, description: string, parameters: object, output: object, execute: (args: any, exec?: any, bound?: { sessionId?: string }) => Promise<any> }>}
+ *   execute 的第三个参数由按会话挂载时绑定（见 registerTools），宿主自己不会传
  */
 export function createTools (rt) {
   const { cards } = rt
@@ -155,9 +177,9 @@ export function createTools (rt) {
     description,
     parameters: { type: 'object', additionalProperties: false, ...parameters },
     output,
-    async execute (args, exec) {
+    async execute (args, exec, bound) {
       try {
-        return await run(isPlainObject(args) ? args : {}, exec)
+        return await run(isPlainObject(args) ? args : {}, exec, bound)
       } catch (err) {
         return fromError(err)
       }
@@ -217,9 +239,15 @@ export function createTools (rt) {
       properties: {
         card: { type: 'object', description: `卡片规格，字段见 ${TOOL_PREFIX}reference 的 card 主题。id、创建时间等由宿主生成，不用写。密钥只能声明成 secret 类型的参数并用 {{secret.参数key}} 引用，写明文会被拒绝` }
       }
-    }, jsonOutput('{ ok, id, title, layout, pendingAuth, secrets, note } 或 { ok: false, error, message, errors? }'), async args => {
+    }, jsonOutput('{ ok, id, title, layout, pendingAuth, secrets, note } 或 { ok: false, error, message, errors? }'), async (args, exec, bound) => {
       if (!isPlainObject(args.card)) return fail('bad-request', 'card 必须是卡片规格对象')
       const spec = stripHostFields(args.card)
+      // 这个会话是从某个项目里发起的：规格里没提 projectId 就替它关联上。明确写了的（包括写成 null：不关联）不动
+      if (!Object.hasOwn(spec, 'projectId')) {
+        let projectId = null
+        try { projectId = rt.sessionProjects?.get(sessionIdOf(exec, bound)) ?? null } catch {}
+        if (projectId) spec.projectId = projectId
+      }
       return secretGate(spec) ?? savedResult(cards.create(spec, { createdBy: 'ai' }), '创建')
     }),
 
@@ -298,7 +326,9 @@ export function isInsideDir (dir, root) {
 
 /**
  * 把工具注册进宿主。
- * scope 为 session（缺省）时只注册到「魔法卡片会话」的 Agent 上：工作目录在专用目录里的会话，以及由本插件发起、经 markSession 登记的会话。
+ * scope 为 session（缺省）时只注册到「魔法卡片会话」的 Agent 上：工作目录在建卡专用目录里的会话，以及由本插件发起、经 markSession 登记的会话。
+ * 按目录的判断只认建卡专用目录（workspaceDir）：提问会话与后台 AI 刷新会话都建在它之外，插件重载后补挂时也不会误挂上；
+ * excludeSession 是第二道，只在内存里，挡的是按会话 id 登记这条路。
  * 这样用户的其他会话不会平白多出 7 个工具的上下文开销。按会话注册所需的宿主能力不齐、或注册时出错，就退回全局注册，保证功能可用。
  * @param {any} ctx 能取到 tools 服务的上下文
  * @param {{ tools: ReturnType<typeof createTools>, devlog?: { write: Function }, workspaceDir: string, scope?: 'session' | 'global' }} options
@@ -313,10 +343,10 @@ export function registerTools (ctx, { tools, devlog, workspaceDir, scope = 'sess
   }
 
   /** 一次注册全部工具；中途失败就把已注册的撤掉，不留半套 */
-  const registerAll = target => {
+  const registerAll = (target, defs = tools) => {
     const offs = []
     try {
-      for (const def of tools) offs.push(target.register(def))
+      for (const def of defs) offs.push(target.register(def))
     } catch (err) {
       for (const off of offs.reverse()) { try { off?.() } catch {} }
       throw err
@@ -372,8 +402,11 @@ export function registerTools (ctx, { tools, devlog, workspaceDir, scope = 'sess
     }
     const target = pick('tools')
     if (!target || typeof target.register !== 'function') throw new Error('取不到 Agent 上下文里的 tools 服务')
+    // 挂在这个 Agent 上的工具知道自己在哪个会话里（创建卡片时要据此关联项目）
+    const bound = { sessionId: id }
+    const defs = tools.map(def => ({ ...def, execute: (args, exec) => def.execute(args, exec, bound) }))
     const setup = () => {
-      const off = registerAll(target)
+      const off = registerAll(target, defs)
       let offPrompt = null
       try {
         const prompt = pick('systemPrompt')

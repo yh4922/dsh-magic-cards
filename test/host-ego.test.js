@@ -111,7 +111,7 @@ test('ego：默认位置、任务空间命名与配置校验', () => {
     [{ url: 'https://a.cn', extract: { a: { selector: '' } } }, /缺少 selector/],
     [{ url: 'https://a.cn', extract: { a: { selector: 'x', attr: 5 } } }, /attr/],
     [{ url: 'https://a.cn', extract: { a: 'b' }, waitFor: 7 }, /waitFor/],
-    [{ url: 'https://a.cn', extract: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`k${i}`, 'p'])) }, /最多 50 项/]
+    [{ url: 'https://a.cn', extract: Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`k${i}`, 'p'])) }, /最多 30 项/]
   ]) assert.throws(() => normalizeScrapeConfig(config), pattern, JSON.stringify(config))
 })
 

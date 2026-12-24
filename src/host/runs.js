@@ -137,5 +137,5 @@ export function createRuns ({ file, devlog, now = Date.now, keep = RUNS_KEEP } =
     return had
   }
 
-  return { load, recordSource, recordAction, list, dropCard, cardIds: () => [...cards.keys()], flushSync: () => store?.flushSync() ?? true }
+  return { load, recordSource, recordAction, list, dropCard, cardIds: () => [...cards.keys()], flushSync: () => store?.flushSync() ?? true, close: () => store?.close() ?? true }
 }

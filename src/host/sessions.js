@@ -1,5 +1,5 @@
 /*
- * @Description: 发起建卡 / 改卡会话（首条消息以 /magic-cards 开头）与「带着卡片数据提问」的会话，在专用工作目录里创建并投递；宿主做不到时把草稿原样交还页面
+ * @Description: 发起建卡 / 改卡会话（首条消息以 /magic-cards 开头，建在专用工作目录里）与「带着卡片数据提问」的会话（建在专用目录之外的独立目录里，拿不到卡片工具）；宿主做不到时把草稿原样交还页面
  * @Author: Yohann
  * @Date: 2026-12-24 18:40:00
  * @FilePath: /src/host/sessions.js
@@ -181,14 +181,20 @@ function buildAskDraft (input, { cards }) {
 
 /**
  * 创建会话发起器
- * @param {{ ctx: any, paths: { workspaceDir: string }, cards?: object, devlog?: { write: Function }, onSession?: (sessionId: string) => void }} deps
- *   ctx 用来按需取宿主的可选服务；onSession 在会话建好后立刻调用（用来给这个会话挂上卡片工具）
+ * @param {{ ctx: any, paths: { workspaceDir: string, askDir?: string }, cards?: object, devlog?: { write: Function }, onSession?: (sessionId: string) => void, onAskSession?: (sessionId: string) => void, onProjectSession?: (sessionId: string, projectId: string) => void }} deps
+ *   ctx 用来按需取宿主的可选服务；onSession 在建卡 / 改卡会话建好后立刻调用（用来给这个会话挂上卡片工具）；
+ *   onAskSession 在提问会话建好后调用（用来把它排除在卡片工具之外）；
+ *   onProjectSession 在「带着项目发起的建卡会话」建好后调用（记下会话属于哪个项目，之后在这个会话里建的卡片自动关联过去）
  */
-export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, onAskSession }) {
+export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, onAskSession, onProjectSession }) {
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   const messageOf = err => String(err?.message ?? err).slice(0, 300)
   const service = name => { try { return ctx?.get?.(name) } catch { return undefined } }
-  const cwd = paths.workspaceDir
+  const workspaceDir = paths.workspaceDir
+  // 提问会话的目录必须在专用目录之外：卡片工具是按「工作目录在专用目录里」挂载的，
+  // 那条规则在插件重载后仍然成立，而「排除某个会话」只记在内存里、重载就丢了。
+  // 没给 askDir（老的调用方式）时退回专用目录，此时仍靠 onAskSession 的排除挡着
+  const askDir = typeof paths.askDir === 'string' && paths.askDir !== '' ? paths.askDir : workspaceDir
 
   /** 项目（工作区）的标题，只用来让首条消息读起来更明白 */
   const projectTitle = id => {
@@ -205,7 +211,7 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
     const registry = service('workspaceRegistry')
     if (!registry || typeof registry.create !== 'function') return null
     try {
-      const workspace = await registry.create(cwd, WORKSPACE_TITLE)
+      const workspace = await registry.create(workspaceDir, WORKSPACE_TITLE)
       return typeof workspace?.id === 'string' && workspace.id ? workspace.id : null
     } catch (err) {
       log('session.workspace.failed', { message: messageOf(err) })
@@ -221,6 +227,8 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
    */
   async function launchCardSession (input) {
     const draft = buildDraft(input, { cards, projectTitle })
+    const ask = input.kind === 'ask'
+    const cwd = ask ? askDir : workspaceDir
     const result = { sessionId: null, sent: false, draft, cwd, workspaceId: null }
     const giveUp = reason => {
       log('session.launch', { kind: input.kind, sessionId: result.sessionId, sent: false, reason })
@@ -231,7 +239,8 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
     } catch (err) {
       return giveUp(`工作目录创建失败：${messageOf(err)}`)
     }
-    result.workspaceId = await ensureWorkspace()
+    // 提问会话不登记工作区：它不属于「魔法卡片」名下的建卡会话，而且按工作区建会话会落回专用目录
+    result.workspaceId = ask ? null : await ensureWorkspace()
     const controller = service('sessionController')
     if (!controller || typeof controller.create !== 'function' || typeof controller.prompt !== 'function') {
       return giveUp('当前 DSH 未提供会话服务')
@@ -250,12 +259,17 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
     } catch (err) {
       return giveUp(`创建会话失败：${messageOf(err)}`)
     }
-    // 提问会话带着抓取来的外部内容，不能有卡片工具：它和建卡会话同在专用目录下，会被按目录挂上，所以要显式排除。
-    // 排除必须先于发消息——排除不掉就不发，宁可让用户自己发，也不让外部内容碰到卡片工具
-    if (input.kind === 'ask') {
+    // 提问会话带着抓取来的外部内容，不能有卡片工具。它建在专用目录之外，按目录不会被挂上；这里的显式排除是第二道，
+    // 挡的是「按会话 id 登记」与全局注册这两条路。排除必须先于发消息——排除不掉就不发，宁可让用户自己发，也不让外部内容碰到卡片工具
+    if (ask) {
       try { onAskSession?.(result.sessionId) } catch (err) { return giveUp(`无法为提问会话关闭卡片工具：${messageOf(err)}`) }
     } else {
       try { onSession?.(result.sessionId) } catch (err) { log('session.mark.failed', { message: messageOf(err) }) }
+      // 在某个项目里新建卡片：记下这个会话属于哪个项目。模型忘了在规格里写 projectId 时，创建工具会按这张表补上
+      const projectId = input.kind === 'create' && typeof input.projectId === 'string' ? input.projectId.trim() : ''
+      if (projectId) {
+        try { onProjectSession?.(result.sessionId, projectId) } catch (err) { log('session.project.failed', { message: messageOf(err) }) }
+      }
     }
     try {
       const ack = await controller.prompt({
@@ -272,5 +286,5 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
     return { ...result, sent: true }
   }
 
-  return { launchCardSession, workspaceDir: cwd }
+  return { launchCardSession, workspaceDir, askDir }
 }

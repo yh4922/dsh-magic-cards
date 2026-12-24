@@ -1,13 +1,14 @@
 /*
- * @Description: 动作注册表与统一执行入口：模板展开、授权闸门、密钥检查、规则触发的防风暴、结果脱敏与运行记录。点击事件、告警规则、手动试跑共用
+ * @Description: 动作注册表与统一执行入口：模板展开、授权闸门、密钥检查（是否填写、使用位置是否已确认）、规则触发的防风暴、结果脱敏与运行记录。点击事件、告警规则、手动试跑共用
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/actions/index.js
  */
-import { renderDeep } from '../../shared/template.js'
+import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage } from '../../shared/spec.js'
+import { expandParams, expandSecrets, renderDeep } from '../../shared/template.js'
 import { deepEqual, isPlainObject } from '../../shared/util.js'
 import { GATED_ACTION_TYPES, locate } from '../authz.js'
-import { scrubDeep, scrubText, secretRefs, SMTP_PASSWORD } from '../secrets.js'
+import { scrubDeep, scrubText, SMTP_PASSWORD } from '../secrets.js'
 import command from './command.js'
 import detail from './detail.js'
 import email from './email.js'
@@ -27,6 +28,13 @@ export const STORM_WINDOW_MS = 60000
 const PENDING_TEXT = '这项能力还没有授权，请先在看板上确认'
 const STORM_TITLE = '触发过于频繁，已暂停一分钟'
 const ERROR_MAX = 500
+
+/** 密钥参数给用户看的名字：设置里显示的是参数的名称，报错里也用它；没起名称的参数才报键名 */
+function labelOf (card, key) {
+  const schema = Array.isArray(card?.params?.schema) ? card.params.schema : []
+  const def = schema.find(item => isPlainObject(item) && item.key === key)
+  return typeof def?.label === 'string' && def.label.trim() !== '' ? def.label.trim() : key
+}
 
 /**
  * 创建动作执行器
@@ -96,6 +104,8 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
     const base = { cardId: isPlainObject(card) ? card.id : '', trigger, ruleId, where, type: String(type ?? '') }
     /** 记入运行记录并返回。附加字段（响应体、命令输出）只返回给调用方，不进记录 */
     const finish = result => {
+      // 卸载之后才结束的执行不再记：新实例已经读走了运行记录文件，旧实例再写只会把它盖回去
+      if (disposed) return result
       try { runs?.recordAction({ ...base, ok: result.ok === true, pending: result.pending, skipped: result.skipped, message: result.message }) } catch {}
       return result
     }
@@ -106,14 +116,20 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
 
     const params = isPlainObject(card.params?.values) ? card.params.values : {}
     const sourceData = isPlainObject(data) ? data : {}
-    const keys = secretRefs(action)
+    // 密钥只在允许的位置（webhook 的地址 / 请求头 / 请求体、command 的命令）才取出来；别处即使写了引用也拿不到值
+    const usage = secretUsage('action', type, action, params)
+    const keys = usage.keys
     const secret = {}
     for (const key of keys) secret[key] = secrets?.get(card.id, key)
     // 抹掉结果里的密钥值：这张卡片的全部密钥，加上 SMTP 密码
     const hidden = [...(secrets?.values(card.id) ?? []), secrets?.get(null, SMTP_PASSWORD)].filter(Boolean)
-    // card 放在最前：万一有数据源也叫 card，以数据为准，与页面端渲染视图时一致
-    const fullScope = { card: { id: card.id, title: card.title ?? '' }, ...sourceData, params, secret }
-    const trustedScope = { params, secret }
+    // 展开分两步，第一步与授权指纹共用 expandParams：指纹算的是这一步之后的内容，执行的也必须从这一步的结果出发。
+    // 第二步再放进数据与密钥。card 放在最前：万一有数据源也叫 card，以数据为准，与页面端渲染视图时一致
+    const restScope = { card: { id: card.id, title: card.title ?? '' }, ...sourceData, secret }
+    const expand = value => expandParams(value, params)
+    const full = value => renderDeep(expand(value), restScope)
+    // 「可信」的展开：参数之后只再展开密钥，其余引用一个字节都不动——真正执行的内容与用户确认过的只差密钥的真实值
+    const trusted = value => expandSecrets(expand(value), secret)
     const env = {
       action,
       card,
@@ -121,14 +137,27 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
       ruleId,
       data: sourceData,
       deps,
-      full: value => renderDeep(value, fullScope),
-      trusted: value => renderDeep(value, trustedScope),
+      full,
+      trusted,
+      // 分步的展开，给需要在两步之间做检查的动作用（webhook 要在展开参数之后、放进数据之前钉住地址的源）。
+      // 第一步只能做一次：参数值里若恰好写着 {{params.y}}，再展开一遍得到的就不是授权时看到的内容了
+      expand,
+      fillRest: expanded => renderDeep(expanded, restScope),
+      fillSecrets: expanded => expandSecrets(expanded, secret),
       requireTrusted: (value, label) => {
-        const texts = Array.isArray(value) ? value : [value]
+        // 按展开参数之后的内容查：参数值里夹带的数据引用同样不行
+        const expanded = expand(value)
+        const texts = Array.isArray(expanded) ? expanded : [expanded]
         const bad = texts.flatMap(untrustedRoots)[0]
         if (bad !== undefined) throw new Error(`${label}只能写死或引用参数（{{params.x}}），不能引用 {{${bad}.…}}：它决定了执行什么、发给谁，必须与授权时看到的内容一致`)
-        return renderDeep(value, trustedScope)
+        return expandSecrets(expanded, secret)
       }
+    }
+
+    // 密钥写在了不允许的位置（校验会拦住，只有老数据才会走到这里）：不展开、不执行
+    if (usage.errors.length > 0) {
+      const result = { ok: false, message: usage.errors[0].message }
+      return mod.client ? result : finish(result)
     }
 
     if (mod.client) {
@@ -153,7 +182,17 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
       if (!allowed) return finish({ ok: false, pending: true, message: PENDING_TEXT })
     }
     const missing = keys.find(key => typeof secret[key] !== 'string' || secret[key] === '')
-    if (missing !== undefined) return finish({ ok: false, message: `密钥「${missing}」未设置` })
+    if (missing !== undefined) return finish({ ok: false, message: `密钥「${labelOf(card, missing)}」未设置` })
+    if (keys.length > 0 && !bypassAuth) {
+      // 密钥发到哪里要用户确认过：AI 改卡后把已填的密钥指向另一台主机，在用户点头之前不能带着它发请求
+      let waiting = keys[0]
+      try { waiting = keys.find(key => authz?.isAllowed(card, { kind: SECRET_KIND, key, target: usage.target }) !== true) } catch {}
+      if (waiting !== undefined) return finish({ ok: false, pending: true, message: `密钥「${labelOf(card, waiting)}」的使用位置待确认` })
+    }
+    // 最后一道：密钥的真实值若改变了地址的源（比如值里带着 @ 或 /），请求就不是发往用户确认过的地方了
+    if (keys.length > 0 && usage.target !== SECRET_LOCAL_TARGET && pinnedOrigin(trusted(action.url)) !== usage.target) {
+      return finish({ ok: false, message: '展开密钥后，请求地址的协议、主机或端口与用户确认过的不一致，已拒绝执行' })
+    }
     // 防风暴放在两道检查之后：只有真的要执行的才占名额，待授权的动作被反复触发不该引发「已暂停」
     if (trigger === 'rule' && stormBlocked()) return finish({ ok: false, skipped: true, message: '触发过于频繁，本次已丢弃' })
 

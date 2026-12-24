@@ -1,5 +1,5 @@
 /*
- * @Description: command 动作：经系统 shell 执行用户授权过的本机命令。卡片数据不拼进命令行，而是经环境变量交给命令
+ * @Description: command 动作：经系统 shell 执行用户授权过的本机命令。卡片数据不拼进命令行、也不放进环境变量，而是以 JSON 写入命令的标准输入
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/actions/command.js
@@ -12,8 +12,26 @@ export const COMMAND_TIMEOUT_DEFAULT = 10000
 export const COMMAND_TIMEOUT_MAX = 60000
 /** 返回给页面的输出上限（字符） */
 export const COMMAND_OUTPUT_MAX = 4096
-// Windows 上单个环境变量最长 32767 个字符，留足余量
-const ENV_DATA_MAX = 16000
+/** 页面与文档里说明「命令怎么拿到卡片数据」用的文字 */
+export const COMMAND_STDIN_HINT = '数据以 JSON 形式从标准输入传入：{ card: { id, title }, data, trigger, ruleId }，data 为各数据源的当前数据'
+
+/**
+ * 写进命令标准输入的内容。
+ * 不用环境变量：Windows 的 cmd 会先把命令行里的 %VAR% 替换成变量的值再解析，
+ * 来自网页、接口或卡片标题的内容一旦进了环境变量，就能借一条写着 %VAR% 的已授权命令拼出别的命令来。
+ * 标准输入只是数据，shell 不会去解释它
+ * @param {{ card: any, data: unknown, trigger: string, ruleId?: string }} input
+ * @returns {string} 一行 JSON
+ */
+export function buildStdin ({ card, data, trigger, ruleId }) {
+  const base = { card: { id: String(card?.id ?? ''), title: String(card?.title ?? '') }, data: data ?? {}, trigger, ruleId: ruleId ?? null }
+  try {
+    return JSON.stringify(base)
+  } catch {
+    // 数据序列化不了（理论上不会：数据都来自 JSON）时照样把其余信息交给命令
+    return JSON.stringify({ ...base, data: {} })
+  }
+}
 
 export default {
   type: 'command',
@@ -24,7 +42,7 @@ export default {
       { key: 'cwd', type: 'string', required: false, description: '工作目录' },
       { key: 'timeoutMs', type: 'number', required: false, description: '超时毫秒数，缺省 10000，上限 60000' }
     ],
-    env: 'MCX_CARD_ID、MCX_CARD_TITLE、MCX_TRIGGER、MCX_RULE_ID、MCX_DATA（各数据源当前数据的 JSON，过大时不提供并设 MCX_DATA_TRUNCATED=1）'
+    stdin: COMMAND_STDIN_HINT
   },
   /**
    * @param {{ action: any, card: any, trigger: string, ruleId?: string, data: object, requireTrusted: (value: unknown, label: string) => any, deps: { exec?: typeof execCapture }, signal?: AbortSignal }} env
@@ -38,14 +56,8 @@ export default {
     const cwd = typeof cwdRaw === 'string' && cwdRaw.trim() !== '' ? cwdRaw.trim() : undefined
     const timeoutMs = clampInt(action.timeoutMs, { min: 100, max: COMMAND_TIMEOUT_MAX, fallback: COMMAND_TIMEOUT_DEFAULT })
 
-    const env = { MCX_CARD_ID: String(card.id ?? ''), MCX_CARD_TITLE: String(card.title ?? ''), MCX_TRIGGER: trigger, MCX_RULE_ID: ruleId ?? '' }
-    let json = ''
-    try { json = JSON.stringify(data ?? {}) } catch {}
-    if (json.length <= ENV_DATA_MAX) env.MCX_DATA = json
-    else env.MCX_DATA_TRUNCATED = '1'
-
     const exec = deps.exec ?? execCapture
-    const result = await exec({ file: command, shell: true, cwd, env, timeoutMs, signal })
+    const result = await exec({ file: command, shell: true, cwd, input: buildStdin({ card, data, trigger, ruleId }), timeoutMs, signal })
     const output = clip(decodeOutput(result.stdout).replace(/\r\n/g, '\n').trim(), COMMAND_OUTPUT_MAX)
     if (result.aborted) return { ok: false, message: '命令已取消', output }
     if (result.timedOut) return { ok: false, message: `命令执行超时（${timeoutMs} 毫秒）`, output }

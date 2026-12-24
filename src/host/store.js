@@ -93,6 +93,8 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
   // 是否有异步写入正在进行，以及同步落盘发生过几次：两者配合，防止较旧的异步快照盖掉同步写入的内容
   let writing = false
   let syncEpoch = 0
+  // 卸载时的最终落盘之后置位：热重载的新实例已经接手这个文件，旧实例里迟到的写入不能再落盘
+  let closed = false
 
   /**
    * 把读不了的原文件挪到一边保留，供用户手工恢复
@@ -177,7 +179,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
 
   /** 把当前内存快照写到磁盘。永不抛错：失败时保留 dirty 等待重试 */
   async function persist () {
-    if (!dirty) return
+    if (!dirty || closed) return
     // 先清标记再取快照：写盘期间发生的新修改会重新置脏，由下一轮写入
     dirty = false
     writing = true
@@ -195,7 +197,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
         await handle.close()
       }
       // 写盘期间发生过同步落盘：磁盘上已是更新的内容，这份较旧的快照不能再盖上去
-      if (epoch !== syncEpoch) {
+      if (epoch !== syncEpoch || closed) {
         try { await fsp.rm(tmp, { force: true }) } catch {}
         return
       }
@@ -241,6 +243,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
    * 拖拽时会连续不断地改布局，顺延的话拖多久就多久不落盘。
    */
   function touch () {
+    if (closed) return
     dirty = true
     failures = 0
     if (timer && retrying) {
@@ -355,6 +358,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
    * @returns {boolean} 内存内容是否已全部写到磁盘；失败不抛错，原因见 dev.log
    */
   function flushSync () {
+    if (closed) return true
     if (timer) {
       clearTimeout(timer)
       timer = null
@@ -387,6 +391,22 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
   }
 
   /**
+   * 做最后一次同步落盘，然后关闭：之后的任何改动都只停留在内存里，不再写文件。插件卸载时调用
+   * @returns {boolean} 关闭前内存内容是否已全部写到磁盘
+   */
+  function close () {
+    if (closed) return true
+    const saved = flushSync()
+    closed = true
+    dirty = false
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    return saved
+  }
+
+  /**
    * 写入统计，供测试与诊断
    * @returns {{ writes: number, pending: boolean, lastError: string | null }}
    */
@@ -407,6 +427,7 @@ export function createCardStore ({ file, devlog, debounceMs = WRITE_DEBOUNCE_MS 
     updateLayouts,
     flush,
     flushSync,
+    close,
     stats
   }
 }

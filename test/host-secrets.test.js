@@ -264,10 +264,11 @@ function setupScheduler () {
   secrets.load()
   const events = []
   const results = []
-  const scheduler = createScheduler({ registry, secrets, authz: createAuthz(), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
+  const authz = createAuthz()
+  const scheduler = createScheduler({ registry, secrets, authz, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
   scheduler.on(event => events.push(event))
   scheduler.onResult(result => results.push(result))
-  return { clock, calls, impl, secrets, scheduler, events, results }
+  return { clock, calls, impl, secrets, scheduler, events, results, authz }
 }
 
 const withSecret = (over = {}) => normalizeCard({
@@ -276,15 +277,23 @@ const withSecret = (over = {}) => normalizeCard({
   params: { schema: [{ key: 'token', type: 'secret' }, { key: 'host', type: 'text' }], values: { host: 'api.example.com' } },
   sources: [
     { id: 'main', type: 'http', config: { url: 'https://{{params.host}}/v1', headers: { authorization: 'Bearer {{secret.token}}' } }, schedule: { mode: 'interval', every: 10, unit: 's' } },
-    { id: 'plain', type: 'http', config: { url: 'https://{{params.host}}/open' }, schedule: { mode: 'interval', every: 10, unit: 's' } },
-    { id: 'note', type: 'static', config: { value: { text: '令牌是 {{secret.token}}' } } }
+    { id: 'plain', type: 'http', config: { url: 'https://{{params.host}}/open' }, schedule: { mode: 'interval', every: 10, unit: 's' } }
   ],
   ...over
 })
 
-test('secrets + scheduler：引用的密钥未设置时数据源不执行，填好后立即重跑并展开；清除后回到未设置', async () => {
-  const { clock, calls, secrets, scheduler, events, results } = setupScheduler()
+/** 老数据里可能有的形态：静态内容里写着密钥引用（现在的校验不放行，这里绕过校验直接交给调度器） */
+const withLegacyNote = () => {
   const card = withSecret()
+  card.sources.push({ id: 'note', type: 'static', config: { value: { text: '令牌是 {{secret.token}}' } }, schedule: { mode: 'manual' } })
+  return card
+}
+
+test('secrets + scheduler：引用的密钥未设置时数据源不执行，填好后立即重跑并展开；清除后回到未设置', async () => {
+  const { clock, calls, secrets, scheduler, events, results, authz } = setupScheduler()
+  const card = withLegacyNote()
+  // 密钥的使用位置已经确认过（经业务层填写密钥时会一并确认，见下面的专门测试）：这里只看「有没有填」
+  authz.grant(card, 'all')
   scheduler.applyCard(card)
   await clock.advance(30000)
   assert.deepEqual([...new Set(calls.map(call => call.config.url))], ['https://api.example.com/open'], '没引用密钥的数据源照常执行，引用了的一次都没执行')
@@ -328,8 +337,9 @@ test('secrets + scheduler：引用的密钥未设置时数据源不执行，填�
 })
 
 test('secrets + scheduler：结果与错误信息里回显的密钥值在推给页面之前抹掉', async () => {
-  const { clock, impl, secrets, scheduler, events } = setupScheduler()
+  const { clock, impl, secrets, scheduler, events, authz } = setupScheduler()
   const card = withSecret()
+  authz.grant(card, 'all')
   await secrets.set(card.id, 'token', SECRET)
   impl.http = config => (config.headers ? Promise.resolve({ echo: config.headers.authorization, list: [SECRET, 'ok'] }) : Promise.resolve({ n: 1 }))
   scheduler.applyCard(card)
