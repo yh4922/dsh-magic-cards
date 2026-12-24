@@ -1,9 +1,10 @@
 /*
- * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行、运行记录
+ * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行、运行记录（成功 / 失败 / 已跳过 / 待授权 / 不可用）
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/detailModel.js
  */
+import { statusKind } from '../board/model.js'
 import { t } from '../i18n.js'
 import { round, toText, toTime } from '../widgets/calc.js'
 
@@ -172,8 +173,9 @@ export function mainMetric (children) {
  * 各数据源的状态行：类型、定时、上次运行的结果与时间
  * @param {any} card
  * @param {any} runtime
- * @returns {Array<{ id: string, type: string, typeText: string, schedule: string, state: 'ok' | 'err' | 'off', ran: boolean, at: number | null, text: string }>}
- * ran 为假表示这个数据源还没有任何运行记录
+ * @returns {Array<{ id: string, type: string, typeText: string, schedule: string, kind: 'never' | 'pending' | 'unavailable' | 'skipped' | 'err' | 'ok', state: 'ok' | 'err' | 'off', label: string, reason: string, ran: boolean, at: number | null, text: string }>}
+ * kind 是上次运行的结论，label 是它的名称（成功 / 失败 / 已跳过 / 待授权 / 不可用 / 尚未运行），reason 是宿主给的原因；
+ * text 是连名称带原因的一句话；ran 为假表示这个数据源还没有任何运行记录
  */
 export function sourceRows (card, runtime) {
   const status = isObject(runtime?.status) ? runtime.status : {}
@@ -181,25 +183,37 @@ export function sourceRows (card, runtime) {
     const id = toText(source.id)
     const last = isObject(status[id]) ? status[id] : null
     const type = toText(source.type)
+    const kind = statusKind(last)
+    const reason = last ? toText(last.error) : ''
     let state = 'off'
     let text = t('runNever')
-    if (last) {
+    let label = t('runNever')
+    if (kind === 'pending') {
       // pending 的数据源还没出结果：宿主给了原因（如「待授权」）就用它，否则是正在运行
-      if (last.pending === true) text = toText(last.error) || t('runPending')
-      else if (last.ok === false) {
-        state = 'err'
-        text = toText(last.error) || t('runFailed')
-      } else {
-        state = 'ok'
-        text = t('runOk')
-      }
+      text = reason || t('runPending')
+      label = reason ? t('pendingAuth') : t('runPending')
+    } else if (kind === 'unavailable' || kind === 'skipped') {
+      // 被跳过、用不了都不是失败：没有真的去抓，上次成功的数据还留着
+      label = t(kind === 'skipped' ? 'runSkipped' : 'unavailable')
+      text = reason ? t(kind === 'skipped' ? 'runSkippedWhy' : 'runUnavailableWhy', { reason }) : label
+    } else if (kind === 'err') {
+      state = 'err'
+      text = reason || t('runFailed')
+      label = t('runFailed')
+    } else if (kind === 'ok') {
+      state = 'ok'
+      text = label = t('runOk')
     }
     return {
       id,
       type,
       typeText: t(`srcType_${type}`) === `srcType_${type}` ? type : t(`srcType_${type}`),
       schedule: describeSchedule(source.schedule),
+      kind,
       state,
+      label,
+      // 待授权的原因就是「待授权」三个字，和名称重复，不再说一遍
+      reason: kind === 'pending' ? '' : reason,
       ran: last !== null,
       at: last ? toTime(last.at) : null,
       text
@@ -280,26 +294,36 @@ export function elapsedText (ms) {
 }
 
 /**
- * 运行记录的展示行。数据源执行与动作执行分开标注；失败、跳过、待授权都带上原因
+ * 运行记录的展示行。数据源执行与动作执行分开标注；失败、跳过、不可用、待授权都带上原因
  * @param {unknown} list GET /cards/:id/runs 的 list（新的在前）
- * @returns {Array<{ key: string, kind: 'source' | 'action', at: number | null, state: 'ok' | 'err' | 'off', label: string, text: string, elapsed: string, count: number }>}
- * state：ok 成功、err 失败、off 跳过或待授权（没有真的执行）
+ * @returns {Array<{ key: string, kind: 'source' | 'action', result: 'ok' | 'err' | 'skipped' | 'pending' | 'unavailable', at: number | null, state: 'ok' | 'err' | 'warn' | 'off', label: string, text: string, elapsed: string, count: number }>}
+ * result 是这次运行的结论；state 是状态点的样式：ok 成功、err 失败、warn 待授权、off 跳过或不可用（没有真的执行）
  */
 export function runRows (list) {
   return (Array.isArray(list) ? list : []).filter(isObject).map((run, index) => {
     const isAction = run.kind === 'action'
-    const skipped = toText(run.skipped)
+    // skipped 可以是原因文字，也可以只是一个 true
+    const skipped = typeof run.skipped === 'string' ? run.skipped : ''
     const reason = toText(run.message) || toText(run.error)
     let state = 'ok'
+    let result = 'ok'
     let text
     if (run.pending === true) {
-      state = 'off'
+      state = 'warn'
+      result = 'pending'
       text = t('runAuthPending')
+    } else if (run.unavailable === true) {
+      // 不可用的记录同时带着 skipped（原因在里面）：先于「已跳过」判断
+      state = 'off'
+      result = 'unavailable'
+      text = skipped || reason ? t('runUnavailableWhy', { reason: skipped || reason }) : t('unavailable')
     } else if (skipped || run.skipped === true) {
       state = 'off'
+      result = 'skipped'
       text = skipped ? t('runSkippedWhy', { reason: skipped }) : t('runSkipped')
     } else if (run.ok === false) {
       state = 'err'
+      result = 'err'
       text = reason || t('runFailed')
     } else {
       text = reason || t('runOk')
@@ -319,6 +343,7 @@ export function runRows (list) {
     return {
       key: `${index}:${toText(run.at)}`,
       kind: isAction ? 'action' : 'source',
+      result,
       at,
       state,
       label,

@@ -187,7 +187,7 @@ test('待授权的卡片：虚线样式、可点的标签、菜单里的「查�
   const html = boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'menu', id: 'c_ops', anchor: { x: 20, y: 20 }, bounds: { w: 1000, h: 700 } } })
   assert.match(html, /<article class="mc-card is-pending is-menu"/)
   assert.ok(html.includes('<button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权</button>'))
-  const labels = [...overlayOf(html).matchAll(/role="menuitem"><svg.*?<\/svg>([^<]+)<\/div>/g)].map(match => match[1])
+  const labels = [...overlayOf(html).matchAll(/role="menuitem"[^>]*><svg.*?<\/svg>([^<]+)(?:<svg class="mc-i s12 mc-arrow".*?<\/svg>)?<\/div>/g)].map(match => match[1])
   assert.deepEqual(labels.slice(0, 2), ['查看并授权（4）', '立即刷新'])
   assert.equal(count(overlayOf(html), 'role="separator"'), 3)
   const calm = overlayOf(boardWith(opsCard(), runtimeOf(), { overlay: { kind: 'menu', id: 'c_ops', anchor: { x: 20, y: 20 }, bounds: { w: 1000, h: 700 } } }))

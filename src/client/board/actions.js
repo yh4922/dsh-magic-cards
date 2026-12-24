@@ -1,5 +1,5 @@
 /*
- * @Description: 看板上的各种操作：点击卡片与执行动作、授权与撤销、密钥、通知、刷新、复制、置顶、隐藏、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
+ * @Description: 看板上的各种操作：点击卡片与执行动作、授权与撤销、密钥、通知、刷新、复制、置顶、隐藏、关联项目、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/board/actions.js
@@ -12,11 +12,11 @@ import { t } from '../i18n.js'
 import { notifyStore } from '../notify.js'
 import { pendingItems, revokeBody } from '../overlays/authModel.js'
 import { normalizeTemplates, sessionBody } from '../overlays/sessionModel.js'
-import { toErrorState, visibleLayouts } from '../store.js'
+import { isTempView, toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
 import { diffLayouts } from './drag.js'
-import { clickAction, clickOutcome } from './model.js'
+import { cardFlags, clickAction, clickOutcome, hasAiSource } from './model.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -136,6 +136,11 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
    * @returns {Promise<boolean>} 是否有卡片被移动
    */
   async function arrange () {
+    // 排版改的是全部未隐藏卡片保存的位置；在按标签 / 按项目的临时视图里做，被筛掉的卡片会被看不见的改动挪走
+    if (isTempView(store.getState())) {
+      toast(t('dragFiltered'))
+      return false
+    }
     const items = visibleLayouts(store.getState().list)
     const changes = diffLayouts(items, autoArrange(items))
     if (changes.length === 0) {
@@ -457,17 +462,25 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 立即刷新
+   * 立即刷新。含 AI 刷新数据源的卡片每次刷新都消耗模型额度，先弹一次确认
    * @param {string} id
+   * @param {{ confirmed?: boolean }} [options] confirmed 为真表示用户已经在确认框里点了「刷新」
    * @returns {Promise<boolean>}
    */
-  async function refresh (id) {
+  async function refresh (id, { confirmed = false } = {}) {
     const entry = store.getEntry(id)
     if (!entry) return false
+    if (!confirmed && hasAiSource(entry.card)) {
+      store.openOverlay({ kind: 'confirmRefresh', id })
+      return false
+    }
     try {
       const data = await api.refreshCard(id)
       if (data?.runtime) store.setRuntime(id, data.runtime)
-      toast(t('refreshedToast', { title: titleOf(entry.card) }))
+      // 没真的刷新（浏览器没开、今天的 AI 次数用完、数据源用不了）时照实说，不报「已刷新」
+      const flags = cardFlags(entry.card, data?.runtime, [])
+      const reason = flags.unavailable ?? flags.skipped
+      toast(reason === null ? t('refreshedToast', { title: titleOf(entry.card) }) : t('refreshSkipped', { reason: reason || t('runSkipped') }))
       return true
     } catch (err) {
       fail('menuRefresh', err)
@@ -545,6 +558,38 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
       store.upsertEntry(await api.updateCard(id, { hidden: false }))
     })
     return true
+  }
+
+  /**
+   * 关联到项目 / 取消关联
+   * @param {string} id
+   * @param {string | null} projectId null 表示不关联
+   * @returns {Promise<boolean>}
+   */
+  async function setProject (id, projectId) {
+    const next = typeof projectId === 'string' && projectId ? projectId : null
+    const entry = store.getEntry(id)
+    if (!entry) return false
+    if ((entry.card.projectId ?? null) === next) return true
+    const before = await patchOptimistic(id, { projectId: next }, 'menuProject')
+    if (!before) return false
+    const project = store.getState().projects.list.find(item => item.id === next)
+    toast(next === null ? t('projectClearedToast', { title: titleOf(before) }) : t('projectSetToast', { title: titleOf(before), name: project ? project.title : next }))
+    return true
+  }
+
+  /**
+   * 读取 AI 刷新今天的用量（设置抽屉里提示用）
+   * @returns {Promise<{ usedToday: number, dailyLimit: number } | null>} 读不到时为 null，界面就不显示用量
+   */
+  async function loadAiUsage () {
+    try {
+      const ai = (await api.getSettings())?.ai
+      const ok = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+      return isObject(ai) && ok(ai.usedToday) && ok(ai.dailyLimit) ? { usedToday: ai.usedToday, dailyLimit: ai.dailyLimit } : null
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -673,7 +718,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
    * 发起一个 AI 建卡 / 改卡的会话并跳过去。
    * 宿主建好会话并发出首条消息时只需跳转；宿主没能发出时，尽量把首条消息填进输入框，
    * 实在不行就把原文交还给对话框，由用户自己复制
-   * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string }} input
+   * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string, projectId?: string | null }} input
    * @returns {Promise<{ ok: true } | { ok: false, message?: string, manual?: { notice: string, reason: string, draft: string, sessionId: string | null, canOpen: boolean } }>}
    * ok 为真时对话框可以关了；message 是没能创建会话的原因；manual 表示需要用户手动发送（notice 是文案键）
    */
@@ -764,6 +809,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     duplicate,
     togglePin,
     setHidden,
+    setProject,
+    loadAiUsage,
     requestDelete,
     confirmDelete,
     commitLayout,

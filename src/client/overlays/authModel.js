@@ -8,7 +8,9 @@ import { t } from '../i18n.js'
 import { toText } from '../widgets/calc.js'
 import { describeSchedule, durationText } from './detailModel.js'
 
-export const AUTH_KINDS = Object.freeze(['command', 'file', 'webhook', 'email'])
+export const AUTH_KINDS = Object.freeze(['command', 'file', 'webhook', 'email', 'html'])
+/** 自定义 HTML 视图在授权项里的位置 */
+export const HTML_WHERE = 'view'
 /** 需要人工授权才会执行的动作类型 */
 export const AUTH_ACTION_TYPES = Object.freeze(['webhook', 'email', 'command'])
 
@@ -60,13 +62,29 @@ export function authByWhere (runtime) {
 }
 
 /**
+ * 这张卡片的自定义内容有没有被用户授权。没授权就不创建沙箱 iframe，也不往里送数据。
+ * 只认宿主明确列在 authorized 里的那一项：字段缺失（宿主版本较旧、接口不可用）、同一位置又出现在待授权里（内容刚变）、
+ * 授权的原文和现在的 html 对不上，都按未授权处理
+ * @param {any} card
+ * @param {any} runtime
+ * @returns {boolean}
+ */
+export function isHtmlGranted (card, runtime) {
+  const html = card?.view?.html
+  if (typeof html !== 'string') return false
+  if (pendingItems(runtime).some(item => item.where === HTML_WHERE)) return false
+  return grantedItems(runtime).some(item => item.kind === 'html' && item.where === HTML_WHERE && (item.value === '' || item.value === html))
+}
+
+/**
  * 位置拆开：是哪个数据源、哪条规则的第几个动作、点击事件，还是卡片上的哪个按钮
  * @param {string} where 如 sources.main、onClick、rules.r1.actions.0、view.children.2.action
- * @returns {{ scope: 'source', sourceId: string } | { scope: 'click' } | { scope: 'rule', ruleId: string, index: number } | { scope: 'button', index: number } | { scope: 'other' }}
+ * @returns {{ scope: 'source', sourceId: string } | { scope: 'click' } | { scope: 'view' } | { scope: 'rule', ruleId: string, index: number } | { scope: 'button', index: number } | { scope: 'other' }}
  */
 export function parseWhere (where) {
   const raw = text(where)
   if (raw === 'onClick') return { scope: 'click' }
+  if (raw === HTML_WHERE) return { scope: 'view' }
   const source = /^sources\.(.+)$/.exec(raw)
   if (source) return { scope: 'source', sourceId: source[1] }
   const rule = /^rules\.(.+)\.actions\.(\d+)$/.exec(raw)
@@ -85,6 +103,7 @@ export function parseWhere (where) {
 export function describeWhere (where, card) {
   const at = parseWhere(where)
   if (at.scope === 'click') return t('whereClick')
+  if (at.scope === 'view') return t('whereView')
   if (at.scope === 'source') return t('whereSource', { id: at.sourceId })
   if (at.scope === 'rule') {
     const rules = Array.isArray(card?.rules) ? card.rules : []
@@ -131,8 +150,8 @@ export function specAt (where, card) {
  * 授权对话框里的一项：类型、位置说明、完整内容，以及从规格里补充的几行说明
  * @param {{ kind: string, where: string, value: string, fingerprint: string }} item
  * @param {any} card
- * @returns {{ key: string, kind: string, kindText: string, where: string, whereText: string, value: string, fingerprint: string, danger: boolean, details: Array<{ label: string, text: string, mono?: boolean }> }}
- * danger 为真的（本机命令）要给出醒目的风险提示
+ * @returns {{ key: string, kind: string, kindText: string, where: string, whereText: string, value: string, fingerprint: string, danger: boolean, risk: string | null, details: Array<{ label: string, text: string, mono?: boolean }> }}
+ * danger 为真的（本机命令）类型标签用红色；risk 是要醒目写出来的风险说明的文案键（本机命令、自定义内容才有）
  */
 export function authView (item, card) {
   const { source, action } = specAt(item.where, card)
@@ -154,6 +173,7 @@ export function authView (item, card) {
     value: item.value,
     fingerprint: item.fingerprint,
     danger: item.kind === 'command',
+    risk: item.kind === 'command' ? 'authCommandRisk' : (item.kind === 'html' ? 'authHtmlRisk' : null),
     details
   }
 }

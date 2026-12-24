@@ -235,7 +235,7 @@ test('看板：示例卡片的内容与设计稿一致', () => {
   assert.ok(price.includes('V72'), '最后一天降到最低价')
 
   const album = find('相册')
-  assert.match(album, /<img class="mc-photo" src="data:image\/svg\+xml,[^"]+" alt="湖面与远山的渐变占位图"/)
+  assert.match(album, /<img class="mc-photo mc-fade" src="data:image\/svg\+xml,[^"]+" alt="湖面与远山的渐变占位图" referrerPolicy="no-referrer" decoding="async" loading="lazy" draggable="false"\/>/)
   assert.ok(album.includes('<div class="mc-cap"><b>周末出游</b><span class="mc-tn">第 3 张，共 12 张</span><div class="mc-dots" aria-hidden="true"><i></i><i></i><i class="on"></i><i></i><i></i></div></div>'))
   assert.equal(album.includes('mc-cb'), false, '图片铺满卡片，没有内容区')
 
@@ -387,8 +387,9 @@ test('卡片：未知组件、残缺属性与 html 视图都不抛错', () => {
   assertClean(html)
 
   const sandbox = renderCard({ view: { type: 'html', html: '<script>alert(1)</script>' } })
-  assert.ok(sandbox.includes('自定义 HTML 将在后续版本支持'))
+  assert.ok(sandbox.includes('自定义内容待授权'), '没授权的自定义内容只有占位')
   assert.equal(sandbox.includes('<script>'), false)
+  assert.equal(sandbox.includes('<iframe'), false)
 
   for (const view of [null, undefined, 'x', { type: 'stack' }, { type: 'stack', children: 'x' }, { type: 'weird' }]) {
     assert.doesNotThrow(() => renderCard({ view }))
@@ -459,7 +460,7 @@ test('组件：照设计稿样张的结构输出', () => {
 
   const figure = renderWidget({ type: 'image', src: 'https://example.com/a.jpg', alt: '风景', caption: '周末出游', index: 3, total: 12 })
   // 服务端渲染会在最前面加一条图片预加载的 <link>，这里只比组件自己的输出
-  assert.ok(figure.endsWith('<figure class="mc-fig"><img src="https://example.com/a.jpg" alt="风景" draggable="false"/></figure><div class="mc-cf"><span class="mc-ell">周末出游 · 第 3 张，共 12 张</span></div>'))
+  assert.ok(figure.endsWith('<figure class="mc-fig"><img class="mc-fade" src="https://example.com/a.jpg" alt="风景" referrerPolicy="no-referrer" decoding="async" loading="lazy" draggable="false"/></figure><div class="mc-cf"><span class="mc-ell">周末出游 · 第 3 张，共 12 张</span></div>'))
 
   assert.equal(renderWidget({ type: 'button', label: '查看并授权' }), '<div class="mc-row"><span class="mc-sp"></span><button class="mc-btn sm" type="button" data-act="widget">查看并授权</button></div>')
   assert.equal(

@@ -1,24 +1,28 @@
 /*
- * @Description: 卡片设置抽屉：通用项与点击动作、外观与刷新、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除）、告警规则编辑、授权状态；保存时只提交改动过的字段
+ * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除）、告警规则编辑、授权状态；保存时只提交改动过的字段
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/SettingsDrawer.jsx
  */
 import { useEffect, useRef, useState } from 'react'
+import { MIN_INTERVAL_SEC } from '../../shared/limits.js'
 import { COLORS, SKINS } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
 import { describeError, titleOf } from '../board/actions.js'
+import { hasAiSource } from '../board/model.js'
 import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { toText } from '../widgets/calc.js'
 import { AuthDialog } from './AuthDialog.jsx'
-import { authByWhere } from './authModel.js'
+import { authByWhere, HTML_WHERE } from './authModel.js'
 import { FieldError, Segmented, Select, Swatches, Switch } from './controls.jsx'
-import { ConfirmDialog } from './Dialogs.jsx'
+import { durationText } from './detailModel.js'
+import { ConfirmDialog, useProjects } from './Dialogs.jsx'
 import { ActionFields, AuthMark, RuleEditor } from './RuleEditor.jsx'
 import { fieldOptions, sourceOptions } from './ruleModel.js'
 import { secretUsages } from './secretModel.js'
+import { projectSelectOptions } from './sessionModel.js'
 import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
 const NO_ERRORS = Object.freeze({ fields: {}, rest: [], message: null })
@@ -237,11 +241,22 @@ function ParamField ({ def, value, error, secretSet, secretUsages: usages, onCha
 
 /**
  * 卡片设置抽屉
- * @param {{ store: any, actions: any, id: string }} props
+ * @param {{ store: any, actions: any, id: string, initial?: { aiUsage?: { usedToday: number, dailyLimit: number } | null } }} props
+ * initial 是打开时的初始状态（渲染测试里直接摆出 AI 刷新的用量）
  */
-export function SettingsDrawer ({ store, actions, id }) {
+export function SettingsDrawer ({ store, actions, id, initial = {} }) {
   const entry = useCardEntry(store, id)
   const ref = useRef(null)
+  const projects = useProjects(store)
+  /** AI 刷新今天的用量；读不到就是 null，提示里不带用量 */
+  const [aiUsage, setAiUsage] = useState(initial.aiUsage ?? null)
+  const usesAi = hasAiSource(entry?.card)
+  useEffect(() => {
+    if (!usesAi) return undefined
+    let alive = true
+    Promise.resolve(actions.loadAiUsage?.()).then(usage => { if (alive && usage) setAiUsage(usage) }, () => {})
+    return () => { alive = false }
+  }, [actions, usesAi])
   /** 表单是相对哪一版规格填的：保存时只提交与它不同的字段 */
   const [base, setBase] = useState(() => entry?.card ?? null)
   const [form, setForm] = useState(() => specToForm(entry?.card))
@@ -441,8 +456,8 @@ export function SettingsDrawer ({ store, actions, id }) {
               </div>
               <div className='mc-f'>
                 <span>{t('fieldProject')}</span>
-                {/* 项目关联在会话内入口的里程碑接入，先只有「不关联」 */}
-                <Select label={t('fieldProject')} value='' options={[{ value: '', label: t('projectNone') }]} onChange={() => {}} disabled title={t('comingSoon', { name: t('fieldProject') })} />
+                {/* 项目列表读不到时只有「不关联」（已关联的会多一项「项目已移除」），其余设置照常可改 */}
+                <Select label={t('fieldProject')} value={form.projectId} options={projectSelectOptions(projects, form.projectId)} onChange={projectId => set({ projectId })} />
               </div>
             </div>
             <ActionFields form={form.click} onChange={click => set({ click })} errors={errors} prefix='click' label={t('fieldOnClick')} granted={clickSaved && auth.get('onClick')?.state === 'granted'} />
@@ -519,7 +534,22 @@ export function SettingsDrawer ({ store, actions, id }) {
                   onChange={patch => setSource(index, patch)}
                 />
               ))}
+            {usesAi && (
+              <p className='mc-sub mc-s12 mc-p0'>
+                {t('aiRefreshHint', { min: durationText(MIN_INTERVAL_SEC.ai) })}
+                {aiUsage && t('aiRefreshUsage', { used: aiUsage.usedToday, limit: aiUsage.dailyLimit })}
+              </p>
+            )}
           </div>
+          {base.view?.type === 'html' && (
+            <div className='mc-sec'>
+              <h3>{t('secHtml')}</h3>
+              <p className='mc-sub mc-s12 mc-p0'>{t('htmlNote')}</p>
+              {auth.has(HTML_WHERE) && <div className='mc-row'><AuthMark auth={auth.get(HTML_WHERE)} onAuth={openAuth} onRevoke={askRevoke} /></div>}
+              {/* 只读的源码：当纯文本显示，改内容走「让 AI 修改」 */}
+              <pre className='mc-raw' tabIndex={0} aria-label={t('htmlSource')}>{typeof base.view.html === 'string' ? base.view.html : ''}</pre>
+            </div>
+          )}
           {schema.length > 0 && (
             <div className='mc-sec'>
               <h3>{t('secParams')}{base.createdBy === 'ai' && <span className='mc-tag acc'>{t('paramsByAi')}</span>}</h3>

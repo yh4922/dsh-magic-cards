@@ -1,5 +1,5 @@
 /*
- * @Description: 看板的外部状态仓库（配合 useSyncExternalStore）：卡片列表、筛选、实时连接状态、拖拽预览、浮层与提示；按卡片 id 细粒度订阅
+ * @Description: 看板的外部状态仓库（配合 useSyncExternalStore）：卡片列表、标签与项目筛选、项目列表、实时连接状态、拖拽预览、浮层与提示；按卡片 id 细粒度订阅
  * @Author: Yohann
  * @Date: 2026-12-24 16:10:00
  * @FilePath: /src/client/store.js
@@ -17,8 +17,15 @@ export const FILTER_HIDDEN = Object.freeze({ kind: 'hidden', tag: null })
 
 /** 「锁定布局」开关在 localStorage 里的键名 */
 export const LOCK_KEY = 'mcx:layout-locked'
+/** 按项目筛选的选择在 localStorage 里的键名 */
+export const PROJECT_KEY = 'mcx:project-filter'
+
+/** 项目筛选：全部项目 / 未关联 / 某个项目。与标签、已隐藏筛选叠加 */
+export const PROJECT_ALL = Object.freeze({ kind: 'all', id: null })
+export const PROJECT_NONE = Object.freeze({ kind: 'none', id: null })
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const cardProject = card => (typeof card?.projectId === 'string' && card.projectId ? card.projectId : null)
 
 /**
  * 把宿主返回的运行时信息整理成固定形状
@@ -98,21 +105,124 @@ export function resolveFilter (filter, list) {
 }
 
 /**
+ * 整理 GET /projects 的结果
+ * @param {unknown} data
+ * @returns {Array<{ id: string, title: string, path: string }>} 没有标题的用路径的最后一段，再没有就用 id
+ */
+export function normalizeProjects (data) {
+  const seen = new Set()
+  const list = []
+  for (const item of Array.isArray(data?.list) ? data.list : []) {
+    if (!isObject(item) || typeof item.id !== 'string' || item.id === '' || seen.has(item.id)) continue
+    seen.add(item.id)
+    const path = typeof item.path === 'string' ? item.path : ''
+    const title = (typeof item.title === 'string' && item.title.trim()) || path.split(/[\\/]/).filter(Boolean).pop() || item.id
+    list.push({ id: item.id, title, path })
+  }
+  return list
+}
+
+/**
+ * 整理项目筛选的取值（来自界面或 localStorage）
+ * @param {unknown} project
+ * @returns {{ kind: 'all' | 'none' | 'id', id: string | null }}
+ */
+export function normalizeProjectFilter (project) {
+  if (project?.kind === 'none') return PROJECT_NONE
+  if (project?.kind === 'id' && typeof project.id === 'string' && project.id) return { kind: 'id', id: project.id }
+  return PROJECT_ALL
+}
+
+/**
+ * 按项目筛选卡片
+ * @param {Array<{ card: any }>} list
+ * @param {{ kind: string, id: string | null }} project
+ * @returns {Array<{ card: any }>} 「全部项目」时原样返回入参
+ */
+export function filterByProject (list, project) {
+  if (project?.kind === 'none') return list.filter(({ card }) => cardProject(card) === null)
+  if (project?.kind === 'id') return list.filter(({ card }) => cardProject(card) === project.id)
+  return list
+}
+
+/**
+ * 项目下拉里的数字与顺序。只统计未隐藏的卡片（与「全部」的口径一致）；有卡片关联的项目排前面，其余保持宿主给的顺序
+ * @param {Array<{ card: any }>} list
+ * @param {Array<{ id: string, title: string, path: string }>} projects
+ * @returns {{ all: number, none: number, items: Array<{ id: string, title: string, path: string, count: number }> }}
+ */
+export function projectOptions (list, projects) {
+  const counts = new Map()
+  let all = 0
+  let none = 0
+  for (const { card } of list) {
+    if (card.hidden === true) continue
+    all++
+    const id = cardProject(card)
+    if (id === null) none++
+    else counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  const items = projects.map(project => ({ ...project, count: counts.get(project.id) ?? 0 }))
+  return { all, none, items: [...items.filter(item => item.count > 0), ...items.filter(item => item.count === 0)] }
+}
+
+/**
+ * 筛选指向的项目已经不存在（项目被移除，也没有卡片还关联着它）时退回「全部项目」。
+ * 项目列表或卡片列表还没读到时不下结论，保留用户上次的选择
+ * @param {{ kind: string, id: string | null }} project
+ * @param {Array<{ card: any }>} list
+ * @param {{ status: string, list: Array<{ id: string }> }} projects
+ * @param {boolean} listReady 卡片列表是否已经读到
+ * @returns {{ kind: 'all' | 'none' | 'id', id: string | null }}
+ */
+export function resolveProject (project, list, projects, listReady) {
+  const next = normalizeProjectFilter(project)
+  if (next.kind !== 'id' || !listReady || projects?.status !== 'ready') return next
+  if (projects.list.some(item => item.id === next.id) || list.some(({ card }) => cardProject(card) === next.id)) return next
+  return PROJECT_ALL
+}
+
+/**
+ * 卡片标题旁的项目标记显示什么
+ * @param {unknown} projectId 卡片规格里的 projectId
+ * @param {{ status: string, list: Array<{ id: string, title: string }> } | undefined} projects
+ * @returns {{ name: string | null, gone: boolean }} name 是项目标题（没关联、或项目列表里找不到时为 null）；gone 表示项目列表已经读到、但里面没有这个项目
+ */
+export function projectMark (projectId, projects) {
+  if (typeof projectId !== 'string' || projectId === '') return { name: null, gone: false }
+  const found = (Array.isArray(projects?.list) ? projects.list : []).find(item => item.id === projectId)
+  if (found) return { name: found.title, gone: false }
+  return { name: null, gone: projects?.status === 'ready' }
+}
+
+/**
+ * 当前是不是临时排出来的视图（按标签、已隐藏、按项目）。临时视图里卡片的位置不是保存的位置，不能拖动、缩放和一键排版，
+ * 否则被筛掉的卡片会被看不见的改动挤乱
+ * @param {{ filter: { kind: string }, project?: { kind: string } }} state
+ * @returns {boolean}
+ */
+export function isTempView (state) {
+  return state?.filter?.kind !== 'all' || (state?.project?.kind ?? 'all') !== 'all'
+}
+
+/**
  * 当前筛选下要显示的卡片及其位置。
- * 「全部」按卡片保存的位置原样摆放；按标签或「已隐藏」只是临时视图，
+ * 「全部」按卡片保存的位置原样摆放；按标签、按项目或「已隐藏」只是临时视图，
  * 把选中的卡片重新紧凑排一遍（不保存），否则会留下被筛掉的卡片的空洞。
  * @param {Array<{ card: any, runtime: any }>} list
  * @param {{ kind: string, tag: string | null }} filter
+ * @param {{ kind: string, id: string | null }} [project] 项目筛选，缺省为全部项目
  * @returns {Array<{ card: any, runtime: any, layout: { x: number, y: number, w: number, h: number } }>}
  */
-export function selectEntries (list, filter) {
-  const active = resolveFilter(filter, list)
-  const picked = list.filter(({ card }) => {
+export function selectEntries (list, filter, project = PROJECT_ALL) {
+  const scoped = filterByProject(list, project)
+  const active = resolveFilter(filter, scoped)
+  const picked = scoped.filter(({ card }) => {
     if (active.kind === 'hidden') return card.hidden === true
     if (card.hidden === true) return false
     return active.kind === 'all' || (Array.isArray(card.tags) && card.tags.includes(active.tag))
   })
-  if (active.kind === 'all') return picked.map(entry => ({ ...entry, layout: { ...entry.card.layout } }))
+  if (!isTempView({ filter: active, project })) return picked.map(entry => ({ ...entry, layout: { ...entry.card.layout } }))
   const arranged = autoArrange(picked.map(({ card }) => ({ ...card.layout, id: card.id, pinned: card.pinned === true })))
   return picked.map((entry, index) => {
     const { x, y, w, h } = arranged[index]
@@ -217,9 +327,25 @@ function writeLocked (storage, locked) {
   } catch {}
 }
 
+/** 读上次的项目筛选，任何失败都当作「全部项目」 */
+function readProject (storage) {
+  try {
+    return normalizeProjectFilter(JSON.parse(storage?.getItem(PROJECT_KEY) ?? 'null'))
+  } catch {
+    return PROJECT_ALL
+  }
+}
+
+/** 记住项目筛选，写不进去不影响本次会话 */
+function writeProject (storage, project) {
+  try {
+    storage?.setItem(PROJECT_KEY, JSON.stringify(project))
+  } catch {}
+}
+
 /**
  * 创建看板状态仓库
- * @param {{ api?: { listCards: Function, createCard: Function }, initial?: object, samples?: () => object[], storage?: { getItem: Function, setItem: Function } | null }} [options]
+ * @param {{ api?: { listCards: Function, createCard: Function, listProjects?: Function }, initial?: object, samples?: () => object[], storage?: { getItem: Function, setItem: Function } | null }} [options]
  * api 与 samples 可替换，便于测试；initial 用于注入初始状态（渲染测试不走网络）；storage 缺省用浏览器的 localStorage
  */
 export function createBoardStore ({ api = defaultApi, initial, samples = sampleCards, storage = browserStorage() } = {}) {
@@ -230,6 +356,10 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     list: [],
     softLimit: CARD_SOFT_LIMIT,
     filter: FILTER_ALL,
+    /** 项目筛选，与 filter 叠加 */
+    project: readProject(storage),
+    /** DSH 的工作区列表：idle 还没读 / ready / error 读取失败（按没有项目处理，不报错） */
+    projects: { status: 'idle', list: [] },
     seed: { status: 'idle', done: 0, total: 0, error: null },
     /** 实时连接：idle 未启动 / connecting 首次连接中 / connected / reconnecting 断线重连中 / offline 运行环境不支持 */
     live: { status: 'idle', clientId: null, clockOffset: 0 },
@@ -267,6 +397,8 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
   let viewingSince = null
 
   const notify = set => { for (const listener of [...set]) listener() }
+  /** 标签筛选是在项目筛选的结果里做的：某个标签在当前项目下一张卡片都没有时也要退回「全部」 */
+  const resolveTag = (list, project = state.project, filter = state.filter) => resolveFilter(filter, filterByProject(list, project))
 
   /** 列表换过之后，找出条目对象变了（或被删了）的卡片并通知它们的订阅者 */
   function syncIndex (list) {
@@ -317,7 +449,8 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
       if (seq !== loadSeq) return false
       const protectedIds = new Set([...pendingLayout.keys(), ...Object.keys(state.draft?.items ?? {})])
       const list = mergeLoaded(data.list, state.list, protectedIds)
-      const patch = { status: 'ready', error: null, list, softLimit: data.softLimit, filter: resolveFilter(state.filter, list) }
+      const project = resolveProject(state.project, list, state.projects, true)
+      const patch = { status: 'ready', error: null, list, softLimit: data.softLimit, project, filter: resolveTag(list, project) }
       // 只在看板显示着、且不是首次加载时找：首次加载时所有卡片都是「新出现」的
       if (hadData && viewingSince !== null) {
         // 卡片的创建时间是宿主的时钟，挂载时间是本机的，用握手时算出的时钟差对齐
@@ -338,7 +471,35 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
    * @param {{ kind: 'all' | 'tag' | 'hidden', tag?: string | null }} filter
    */
   function setFilter (filter) {
-    setState({ filter: resolveFilter(filter, state.list) })
+    setState({ filter: resolveTag(state.list, state.project, filter) })
+  }
+
+  /**
+   * 切换项目筛选并记住。与标签、已隐藏筛选叠加
+   * @param {{ kind: 'all' | 'none' | 'id', id?: string | null }} project
+   */
+  function setProject (project) {
+    const next = resolveProject(project, state.list, state.projects, state.status === 'ready')
+    writeProject(storage, next)
+    setState({ project: next, filter: resolveTag(state.list, next) })
+  }
+
+  /**
+   * 拉取项目列表（DSH 的工作区）。失败按没有项目处理：相关入口只剩「不关联」，不报错
+   * @returns {Promise<boolean>} 是否成功
+   */
+  async function loadProjects () {
+    if (typeof api.listProjects !== 'function') return false
+    try {
+      const projects = { status: 'ready', list: normalizeProjects(await api.listProjects()) }
+      const project = resolveProject(state.project, state.list, projects, state.status === 'ready')
+      setState({ projects, project, filter: resolveTag(state.list, project) })
+      return true
+    } catch {
+      // 已经读到过的列表留着：一次失败的静默刷新不该让卡片上的项目名全变成「已移除」
+      if (state.projects.status !== 'ready') setState({ projects: { status: 'error', list: [] } })
+      return false
+    }
   }
 
   /**
@@ -379,7 +540,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     const list = exists
       ? state.list.map(item => (item.card.id === entry.card.id ? entry : item))
       : [...state.list, entry]
-    setState({ list, filter: resolveFilter(state.filter, list) })
+    setState({ list, filter: resolveTag(list) })
     return entry
   }
 
@@ -393,7 +554,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     const current = index.get(id)
     if (!current) return null
     const list = state.list.map(item => (item === current ? { ...current, card: { ...current.card, ...patch } } : item))
-    setState({ list, filter: resolveFilter(state.filter, list) })
+    setState({ list, filter: resolveTag(list) })
     return current.card
   }
 
@@ -406,7 +567,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     const current = index.get(id)
     if (!current) return null
     const list = state.list.filter(item => item !== current)
-    const patch = { list, filter: resolveFilter(state.filter, list) }
+    const patch = { list, filter: resolveTag(list) }
     // 这张卡片的浮层（详情、设置、菜单）跟着关掉，不留一个指向不存在的卡片的抽屉
     if (state.overlay?.id === id) patch.overlay = null
     setState(patch)
@@ -580,10 +741,13 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     if (!entry) return null
     const hidden = entry.card.hidden === true
     let filter = state.filter
+    // 当前的项目筛选下看不到它时回到「全部项目」
+    const project = filterByProject([entry], state.project).length > 0 ? state.project : PROJECT_ALL
+    if (project !== state.project) writeProject(storage, project)
     if (hidden) filter = FILTER_HIDDEN
     // 当前筛选（已隐藏、或某个它没有的标签）下看不到它时回到「全部」
     else if (filter.kind === 'hidden' || (filter.kind === 'tag' && !(Array.isArray(entry.card.tags) && entry.card.tags.includes(filter.tag)))) filter = FILTER_ALL
-    setState({ filter, spotlight: { id, seq: ++spotSeq } })
+    setState({ filter, project, spotlight: { id, seq: ++spotSeq } })
     return hidden ? 'hidden' : 'shown'
   }
 
@@ -622,6 +786,8 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     },
     load,
     setFilter,
+    setProject,
+    loadProjects,
     seedSamples,
     upsertEntry,
     patchCard,

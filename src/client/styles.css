@@ -595,3 +595,44 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 @media (prefers-reduced-motion: reduce) {
   .mcx .mc-card[data-busy] { transition: none; }
 }
+
+/* ---------- M7：自定义内容、相册、项目、状态 ---------- */
+/* 沙箱 iframe 撑满卡片内容区。color-scheme 与沙箱文档里设的一致，浏览器才会让 iframe 保持透明、露出卡片自己的底色 */
+.mcx .mc-frame { display: block; flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: transparent; color-scheme: light; }
+body[data-ds-dark-theme] .mcx .mc-frame { color-scheme: dark; }
+/* 拖拽期间指针经过 iframe 时事件会被它吃掉，拖到一半就断了 */
+.mcx .mc-grid[data-dragging] .mc-frame { pointer-events: none; }
+.mcx .mc-sand .mc-btn { margin-left: 4px; font-family: var(--dsh-font); }
+/* iframe 上不能按下拖动，指针在它上面时卡片也收不到悬停：没有标题栏的自定义内容卡片在内容上方留一条不被 iframe 盖住的把手 */
+.mcx .mc-hold { display: flex; align-items: center; justify-content: center; flex: none; height: 14px; margin: -7px 0 0; cursor: grab; }
+.mcx .mc-hold::before { content: ""; width: 28px; height: 4px; border-radius: 2px; background: var(--mc-track); transition: background .15s var(--mc-ease); }
+.mcx .mc-card:hover .mc-hold::before, .mcx .mc-hold:hover::before { background: var(--mc-sub); }
+.mcx .mc-una { position: relative; z-index: 1; display: flex; align-items: center; gap: 5px; flex: none; min-width: 0; margin-top: 6px; padding: 3px 8px; border-radius: 6px; background: var(--mc-faint); color: var(--mc-sub); font-size: 12px; white-space: nowrap; }
+.mcx .mc-card.sk-image > .mc-una { margin: 8px 12px 0; }
+.mcx .mc-proj.gone { color: var(--mc-sub); opacity: .6; }
+/* 相册：两张图叠着，新图加载完再淡入 */
+.mcx .mc-fig > img { position: absolute; inset: 0; }
+.mcx .mc-fade { opacity: 0; transition: opacity .6s var(--mc-ease); }
+.mcx .mc-fade.in { opacity: 1; }
+.mcx .mc-photo.mc-ph { display: flex; align-items: center; justify-content: center; padding: 0 12px; font-size: 12px; text-align: center; }
+.mcx .mc-nav { position: absolute; top: 50%; z-index: 1; display: none; margin-top: -12px; background: rgb(0 0 0 / .34); color: #fff; }
+.mcx .mc-nav:hover { background: rgb(0 0 0 / .5); color: #fff; }
+.mcx .mc-nav.prev { left: 8px; }
+.mcx .mc-nav.next { right: 8px; }
+.mcx .mc-nav.prev .mc-i { transform: rotate(90deg); }
+.mcx .mc-nav.next .mc-i { transform: rotate(-90deg); }
+.mcx .mc-card:hover .mc-nav, .mcx .mc-card.is-hover .mc-nav, .mcx .mc-nav:focus-visible { display: inline-flex; }
+.mcx .mc-card[data-dragging] .mc-nav { display: none; }
+.mcx .mc-cap .mc-row { margin-top: 6px; }
+/* 菜单：项目多的时候在看板里滚动；单选项的勾、行尾的数字与子菜单箭头 */
+.mcx .mc-menu { max-height: calc(100% - 16px); overflow-y: auto; }
+.mcx .mc-mi > .mc-ell { flex: 1 1 auto; white-space: nowrap; }
+.mcx .mc-mi > span.mc-i { visibility: hidden; }
+.mcx .mc-mi.off { color: var(--mc-sub); cursor: default; }
+.mcx .mc-mi.off:hover { background: transparent; }
+.mcx .mc-arrow { margin-left: auto; transform: rotate(-90deg); }
+.mcx .mc-chip.mc-pj { max-width: 220px; }
+.mcx .mc-chip.mc-pj > .mc-ell { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .mcx .mc-fade { transition: none; }
+}

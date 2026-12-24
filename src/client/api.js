@@ -264,3 +264,28 @@ export function clearSecret (id, key) {
 export function listRuns (id, options = {}) {
   return request(cardPath(id, '/runs'), { signal: options.signal })
 }
+
+/**
+ * 读取可以关联的项目（DSH 的工作区，不含插件自己的那个）
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ list: Array<{ id: string, title: string, path: string }> }>}
+ */
+export function listProjects (options = {}) {
+  return request('/projects', { signal: options.signal })
+}
+
+/**
+ * 读取插件设置。页面只用到其中的 AI 刷新用量：ai: { dailyLimit, usedToday }
+ * @returns {Promise<{ ai?: { dailyLimit: number, usedToday: number }, browser?: object }>}
+ */
+export function getSettings () {
+  return request('/settings')
+}
+
+/**
+ * 宿主的健康检查。diagnostics 为真才允许页面做开发期的探测与上报
+ * @returns {Promise<{ diagnostics?: boolean }>}
+ */
+export function getHealth () {
+  return request('/health')
+}

@@ -6,7 +6,6 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { boardHeight } from '../../shared/layout.js'
-import { request } from '../api.js'
 import { appLive } from '../app.js'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
 import { t, useLocaleTick } from '../i18n.js'
@@ -15,7 +14,7 @@ import { createLiveClient } from '../live.js'
 import { badgeText, notifyStore } from '../notify.js'
 import { Overlays } from '../overlays/Overlays.jsx'
 import { reportBoardMounted, reportCardsLoaded } from '../probe.js'
-import { boardStore, selectEntries, summarize } from '../store.js'
+import { boardStore, filterByProject, isTempView, projectOptions, selectEntries, summarize } from '../store.js'
 import { createBoardActions, describeError } from './actions.js'
 import { Filters } from './Filters.jsx'
 import { Grid } from './Grid.jsx'
@@ -96,7 +95,7 @@ export function BoardView ({ store, notify = notifyStore, live }) {
   const state = useSyncExternalStore(store.subscribeBoard, store.getBoardState, store.getBoardState)
   // 只订阅未读数：通知列表的变化（弹层自己订阅）不会让整个看板重渲染
   const unread = useSyncExternalStore(notify.subscribe, notify.getUnread, notify.getUnread)
-  const { status, list, filter, seed, error, locked, draft, overlay, toast, spotlight } = state
+  const { status, list, filter, project, projects, seed, error, locked, draft, overlay, toast, spotlight } = state
   const actions = useMemo(() => createBoardActions({ store, notify }), [store, notify])
   const tracker = useMemo(() => createViewTracker(), [])
   const pageRef = useRef(null)
@@ -108,9 +107,11 @@ export function BoardView ({ store, notify = notifyStore, live }) {
   }, [store])
 
   useEffect(() => {
-    // 开发期探测：看板挂载后把宿主健康信息记进 dev.log，失败不影响页面
-    request('/health').then(reportBoardMounted, () => {})
-  }, [])
+    // 项目列表每次挂载都拉一次（工作区可能在别处增删了）；读不到就按没有项目处理
+    Promise.resolve(store.loadProjects()).catch(() => {})
+    // 开发期探测：宿主开了诊断才会把健康信息记进 dev.log
+    reportBoardMounted()
+  }, [store])
 
   useEffect(() => {
     // 实时连接是应用级的，插件加载后就连着；看板挂载期间把它切成可见，并把视口内的卡片交给它上报
@@ -182,14 +183,18 @@ export function BoardView ({ store, notify = notifyStore, live }) {
   }, [store, actions])
 
   const summary = useMemo(() => summarize(list), [list])
+  // 筛选栏上标签的数字是在项目筛选的结果里数的：选了项目之后，标签旁边就是这个项目下的张数
+  const scoped = useMemo(() => summarize(filterByProject(list, project)), [list, project])
+  const options = useMemo(() => projectOptions(list, projects.list), [list, projects])
   // 缓存筛选结果：只有列表或筛选变了才重算，拖拽时的让位预览不会触发它
-  const entries = useMemo(() => selectEntries(list, filter), [list, filter])
+  const entries = useMemo(() => selectEntries(list, filter, project), [list, filter, project])
   const onFilter = useCallback(next => store.setFilter(next), [store])
+  const onProject = useCallback(anchor => store.openOverlay({ kind: 'projects', ...anchor }), [store])
   const onNew = useCallback(() => store.openOverlay({ kind: 'create' }), [store])
   const ready = status === 'ready'
   const hasCards = ready && list.length > 0
-  // 按标签 / 已隐藏是临时排出来的视图，位置不是保存的位置，在里面拖动没有意义
-  const canDrag = !locked && filter.kind === 'all'
+  // 按标签 / 按项目 / 已隐藏是临时排出来的视图，位置不是保存的位置：在里面拖动、排版会把被筛掉的卡片挤乱
+  const canDrag = !locked && !isTempView(state)
 
   let body
   if (status === 'error') {
@@ -267,7 +272,7 @@ export function BoardView ({ store, notify = notifyStore, live }) {
           onNew={onNew}
           lang={lang}
         />
-        {hasCards && <Filters summary={summary} filter={filter} live={state.live.status} onChange={onFilter} lang={lang} />}
+        {hasCards && <Filters summary={scoped} filter={filter} project={project} options={options} projectOpen={overlay?.kind === 'projects'} live={state.live.status} onChange={onFilter} onProject={onProject} lang={lang} />}
         {body}
       </div>
       <Overlays store={store} actions={actions} notify={notify} overlay={overlay} toast={toast} seeding={seed.status === 'running'} />

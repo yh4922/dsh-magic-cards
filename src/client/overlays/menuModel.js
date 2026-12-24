@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片菜单的数据与位置计算（纯函数）：菜单项、贴近指针或按钮摆放、超出看板边界时翻转、方向键移动
+ * @Description: 菜单的数据与位置计算（纯函数）：卡片菜单项、「关联项目」子菜单与项目筛选下拉的选项、贴近指针或按钮摆放、超出看板边界时翻转、方向键移动
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/menuModel.js
@@ -15,7 +15,7 @@ const MENU_CHROME = 12
  * 一张卡片的菜单项。置顶 / 隐藏两项随卡片当前状态换文案；有内容等着授权时最前面多一项「查看并授权（N）」
  * @param {any} card
  * @param {any} [runtime]
- * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, separator?: boolean }>} label 是文案键，params 是文案里的占位值
+ * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, separator?: boolean, more?: boolean }>} label 是文案键，params 是文案里的占位值；more 表示点了会进子菜单
  */
 export function menuItems (card, runtime) {
   const pinned = card?.pinned === true
@@ -27,7 +27,7 @@ export function menuItems (card, runtime) {
     { key: 'ai', icon: 'spark', label: 'menuAi' },
     { key: 'settings', icon: 'gear', label: 'menuSettings' },
     { key: 'duplicate', icon: 'copy', label: 'menuDuplicate' },
-    { key: 'project', icon: 'folder', label: 'menuProject' },
+    { key: 'project', icon: 'folder', label: 'menuProject', more: true },
     { key: 'sep1', separator: true },
     { key: 'pin', icon: 'pin', label: pinned ? 'menuUnpin' : 'menuPin' },
     { key: 'hide', icon: 'eyeoff', label: hidden ? 'restore' : 'menuHide' },
@@ -35,6 +35,54 @@ export function menuItems (card, runtime) {
     { key: 'sep2', separator: true },
     { key: 'delete', icon: 'trash', label: 'menuDelete', danger: true }
   ]
+}
+
+/** 项目在菜单里的键：前缀避免和 all / none / back 这些固定的键撞上 */
+const projectKey = id => `id:${id}`
+
+/**
+ * 「关联项目」子菜单：返回上一级、不关联、各个项目，当前关联的那一项打勾。
+ * 卡片关联的项目已经不在列表里时多一项「项目已移除」（只是说明，点了没有动作）
+ * @param {Array<{ id: string, title: string, path: string }>} projects
+ * @param {unknown} currentId 卡片规格里的 projectId
+ * @returns {Array<{ key: string, icon?: string, label?: string, text?: string, title?: string, checked?: boolean, disabled?: boolean, separator?: boolean }>}
+ * text 是直接显示的文字（项目标题），title 是悬停时显示的路径
+ */
+export function projectLinkItems (projects, currentId) {
+  const current = typeof currentId === 'string' && currentId ? currentId : null
+  const known = projects.some(project => project.id === current)
+  return [
+    { key: 'back', icon: 'back', label: 'menuProject' },
+    { key: 'sep', separator: true },
+    { key: 'none', label: 'projectNone', checked: current === null },
+    ...projects.map(project => ({ key: projectKey(project.id), text: project.title, title: project.path || undefined, checked: project.id === current })),
+    ...(current !== null && !known ? [{ key: 'gone', label: 'projectGone', checked: true, disabled: true }] : [])
+  ]
+}
+
+/**
+ * 筛选栏的项目下拉：全部项目、未关联、各个项目，带各自的卡片数，当前选中的打勾
+ * @param {{ all: number, none: number, items: Array<{ id: string, title: string, path: string, count: number }> }} options store.js 的 projectOptions 结果
+ * @param {{ kind: string, id: string | null }} project 当前的项目筛选
+ * @returns {Array<{ key: string, label?: string, text?: string, title?: string, count?: number, checked?: boolean, separator?: boolean }>}
+ */
+export function projectFilterItems (options, project) {
+  return [
+    { key: 'all', label: 'allProjects', count: options.all, checked: project.kind === 'all' },
+    { key: 'none', label: 'projectUnlinked', count: options.none, checked: project.kind === 'none' },
+    ...(options.items.length > 0 ? [{ key: 'sep', separator: true }] : []),
+    ...options.items.map(item => ({ key: projectKey(item.id), text: item.title, title: item.path || undefined, count: item.count, checked: project.kind === 'id' && project.id === item.id }))
+  ]
+}
+
+/**
+ * 菜单里选中的键对应哪个项目
+ * @param {string} key
+ * @returns {{ kind: 'all' | 'none' | 'id', id: string | null } | null} 不是项目相关的键时返回 null
+ */
+export function parseProjectKey (key) {
+  if (key === 'all' || key === 'none') return { kind: key, id: null }
+  return typeof key === 'string' && key.startsWith('id:') && key.length > 3 ? { kind: 'id', id: key.slice(3) } : null
 }
 
 /**
@@ -75,14 +123,14 @@ export function menuPosition ({ anchor, size, bounds, margin = 8 }) {
 }
 
 /**
- * 方向键移动后高亮哪一项（跳过分隔线，到头后回绕）
+ * 方向键移动后高亮哪一项（跳过分隔线和不可选的项，到头后回绕）
  * @param {ReturnType<typeof menuItems>} items
  * @param {number} current 当前高亮项的下标，-1 表示还没有
  * @param {'ArrowDown' | 'ArrowUp' | 'Home' | 'End'} key
  * @returns {number} 没有可选项时返回 -1
  */
 export function nextMenuIndex (items, current, key) {
-  const selectable = items.map((item, index) => (item.separator ? -1 : index)).filter(index => index !== -1)
+  const selectable = items.map((item, index) => (item.separator || item.disabled ? -1 : index)).filter(index => index !== -1)
   if (selectable.length === 0) return -1
   if (key === 'Home') return selectable[0]
   if (key === 'End') return selectable[selectable.length - 1]

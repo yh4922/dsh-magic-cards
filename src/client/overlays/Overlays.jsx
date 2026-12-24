@@ -6,9 +6,9 @@
  */
 import { notifyStore } from '../notify.js'
 import { AuthDialog } from './AuthDialog.jsx'
-import { CardMenu } from './CardMenu.jsx'
+import { CardMenu, ProjectMenu } from './CardMenu.jsx'
 import { DetailDrawer } from './DetailDrawer.jsx'
-import { CreateDialog, DeleteConfirm, ModifyDialog } from './Dialogs.jsx'
+import { CreateDialog, DeleteConfirm, ModifyDialog, RefreshConfirm } from './Dialogs.jsx'
 import { NotifyPopover } from './NotifyPopover.jsx'
 import { SettingsDrawer } from './SettingsDrawer.jsx'
 import { Toast } from './Toast.jsx'
@@ -21,7 +21,9 @@ import { Toast } from './Toast.jsx'
 export function Overlays ({ store, actions, notify = notifyStore, overlay, toast, seeding }) {
   let layer = null
   // key 带上卡片 id：从一张卡片的抽屉直接换到另一张时重新挂载，表单和页签不会串
-  if (overlay?.kind === 'menu') layer = <CardMenu key={`menu:${overlay.id}`} store={store} actions={actions} id={overlay.id} anchor={overlay.anchor} bounds={overlay.bounds} />
+  if (overlay?.kind === 'menu') layer = <CardMenu key={`menu:${overlay.id}`} store={store} actions={actions} id={overlay.id} anchor={overlay.anchor} bounds={overlay.bounds} initialSub={overlay.initial?.sub === true} />
+  else if (overlay?.kind === 'projects') layer = <ProjectMenu key='projects' store={store} anchor={overlay.anchor} bounds={overlay.bounds} />
+  else if (overlay?.kind === 'confirmRefresh') layer = <RefreshConfirm key={`refresh:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'detail') layer = <DetailDrawer key={`detail:${overlay.id}`} store={store} actions={actions} id={overlay.id} initialRuns={overlay.initial?.runs} />
   else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'confirmDelete') layer = <DeleteConfirm key={`delete:${overlay.id}`} store={store} actions={actions} id={overlay.id} />

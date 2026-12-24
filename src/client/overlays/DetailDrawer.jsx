@@ -20,6 +20,8 @@ import { AuthMark } from './RuleEditor.jsx'
 
 const TABS = ['runs', 'raw', 'sources']
 const TONES = ['ok', 'warn', 'err']
+/** 数据源上次状态的标签颜色：成功绿、失败红、待授权橙，已跳过 / 不可用 / 尚未运行用中性色（它们不是异常） */
+const KIND_TONE = { ok: ' ok', err: ' err', pending: ' warn' }
 
 /**
  * 历史趋势图：纵轴刻度、网格线、折线与填充、最新一个点，底下是起止时间
@@ -155,8 +157,8 @@ export function DetailDrawer ({ store, actions, id, initialTab = 'runs', initial
   const openAuth = () => setAsking({ kind: 'auth' })
   const askRevoke = item => setAsking({ kind: 'revoke', item })
   const records = runRows(runs.list)
-  // 点击事件与卡片按钮上需要授权的动作：数据源和规则各有地方标注，这两种单独列出来
-  const extraAuth = [...auth.values()].filter(mark => ['click', 'button'].includes(parseWhere(mark.item.where).scope))
+  // 点击事件、卡片按钮上需要授权的动作，以及自定义内容：数据源和规则各有地方标注，这几种单独列出来
+  const extraAuth = [...auth.values()].filter(mark => ['click', 'button', 'view'].includes(parseWhere(mark.item.where).scope))
   const link = cardLink(card, runtime)
   const at = latestAt(runtime)
   const raw = rawJson(runtime.data)
@@ -271,7 +273,11 @@ export function DetailDrawer ({ store, actions, id, initialTab = 'runs', initial
                       <dt>{t('srcType')}</dt><dd>{row.typeText}</dd>
                       <dt>{t('srcSchedule')}</dt><dd>{row.schedule}</dd>
                       <dt>{t('srcLast')}</dt>
-                      <dd className={row.state === 'err' ? 'mc-err' : undefined}>{row.text}{row.at !== null && <> · <Ago at={row.at} /></>}</dd>
+                      <dd className='mc-row wrap'>
+                        <span className={`mc-tag${KIND_TONE[row.kind] ?? ''}`}>{row.label}</span>
+                        {row.reason && <span className={row.state === 'err' ? 'mc-err' : undefined}>{row.reason}</span>}
+                        {row.at !== null && <span className='mc-sub mc-tn'><Ago at={row.at} /></span>}
+                      </dd>
                       {auth.has(`sources.${row.id}`) && (
                         <>
                           <dt>{t('srcAuth')}</dt>

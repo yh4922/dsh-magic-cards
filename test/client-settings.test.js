@@ -159,6 +159,7 @@ test('specToForm：把规格整理成表单值', () => {
   assert.deepEqual(form, {
     title: '显示器到手价',
     showTitle: true,
+    projectId: '',
     click: emptyActionForm('detail'),
     tags: ['监控'],
     skin: 'plain',

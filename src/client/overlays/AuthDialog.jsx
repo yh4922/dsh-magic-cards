@@ -1,5 +1,5 @@
 /*
- * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / 外发地址 / 邮件收件人及其完整内容，可逐项勾选后授权所选或全部授权
+ * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / 外发地址 / 邮件收件人 / 自定义内容及其完整内容，可逐项勾选后授权所选或全部授权
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/AuthDialog.jsx
@@ -91,7 +91,7 @@ export function AuthDialog ({ store, actions, id, onClose, initial = {} }) {
                   {view.details.map((row, index) => [<dt key={`t${index}`}>{row.label}</dt>, <dd key={`d${index}`} className={row.mono ? 'mc-mono' : undefined}>{row.text}</dd>])}
                 </dl>
               )}
-              {view.danger && <div className='mc-note' role='note'><Icon name='warn' /><span>{t('authCommandRisk')}</span></div>}
+              {view.risk && <div className='mc-note' role='note'><Icon name='warn' /><span>{t(view.risk)}</span></div>}
             </div>
           ))}
           <FieldError text={error} />

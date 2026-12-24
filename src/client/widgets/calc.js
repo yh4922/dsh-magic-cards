@@ -7,10 +7,17 @@
 
 const COLOR_RE = /^c[1-6]$/
 const SAFE_LINK_RE = /^https?:\/\//i
-const SAFE_IMAGE_RE = /^(https?:\/\/|blob:|data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,])/i
+const REMOTE_IMAGE_RE = /^(https:\/\/|data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,])/i
+/** 插件自己的接口前缀：相册图片由宿主从本机读出来，走这个前缀下的同源地址 */
+const API_IMAGE_PREFIX = '/api/dsh-magic-cards/'
+/** 路径里的 . 与 .. 段（含转义写法）和反斜杠：浏览器会把它们规整掉，地址就指到别的接口上去了 */
+const PATH_ESCAPE_RE = /(^|\/)(\.|%2e){1,2}(\/|$)|\\|%5c/i
 
 /** 可用性条最多画多少根：设计稿里是 16 根（78px 宽） */
 export const TICKS_MAX = 16
+/** 相册自动换图的间隔（秒）：缺省值与下限 */
+export const ALBUM_INTERVAL_SEC = 8
+export const ALBUM_INTERVAL_MIN_SEC = 3
 
 /**
  * 转成有限数字。接受数字和形如 "2,899"、" 37 " 的数字字符串，其余返回 null
@@ -101,12 +108,60 @@ export function safeHref (url) {
 }
 
 /**
- * 图片地址只放行 http(s)、blob 和图片类型的 data URL
+ * 图片地址只放行三种：插件自己的同源接口地址、图片类型的 data URL、https。
+ * 其余一律不渲染：http 是明文，blob: 和别的同源路径没有正当来源
  * @param {unknown} src
  * @returns {string | null}
  */
 export function safeImageSrc (src) {
-  return typeof src === 'string' && SAFE_IMAGE_RE.test(src.trim()) ? src.trim() : null
+  if (typeof src !== 'string') return null
+  const url = src.trim()
+  if (REMOTE_IMAGE_RE.test(url)) return url
+  if (!url.startsWith(API_IMAGE_PREFIX)) return null
+  return PATH_ESCAPE_RE.test(url.split(/[?#]/)[0]) ? null : url
+}
+
+/**
+ * 相册要轮播的图片。items 是数组时用它（每项 { url, name }，也接受直接写地址），地址不合格的丢掉；
+ * 没有 items 时退回单张的 src
+ * @param {{ items?: unknown, src?: unknown, alt?: unknown } | null | undefined} item 展开模板后的图片组件属性
+ * @returns {Array<{ src: string, name: string }>}
+ */
+export function albumSlides (item) {
+  const slides = []
+  if (Array.isArray(item?.items)) {
+    for (const entry of item.items) {
+      const isRow = entry !== null && typeof entry === 'object'
+      const src = safeImageSrc(isRow ? (entry.url ?? entry.src) : entry)
+      if (src) slides.push({ src, name: isRow ? toText(entry.name) : '' })
+    }
+    return slides
+  }
+  const src = safeImageSrc(item?.src)
+  return src ? [{ src, name: toText(item.alt) }] : []
+}
+
+/**
+ * 相册换图的间隔（毫秒）：缺省 8 秒，最短 3 秒
+ * @param {unknown} seconds
+ * @returns {number}
+ */
+export function albumIntervalMs (seconds) {
+  const value = toNumber(seconds)
+  return Math.max(ALBUM_INTERVAL_MIN_SEC, value === null ? ALBUM_INTERVAL_SEC : value) * 1000
+}
+
+/**
+ * 轮播到第几张（从 0 开始），两头回绕。张数变少（文件被删）时原来的位置可能越界，同样在这里收回来
+ * @param {number} index 当前位置
+ * @param {number} count 总张数
+ * @param {number} [step] 往后（正）或往前（负）走几张
+ * @returns {number} 没有图片时为 0
+ */
+export function slideIndex (index, count, step = 0) {
+  if (!Number.isInteger(count) || count < 1) return 0
+  const at = (Number.isInteger(index) ? index : 0) + (Number.isInteger(step) ? step : 0)
+  return ((at % count) + count) % count
 }
 
 /**

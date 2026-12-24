@@ -150,7 +150,7 @@ test('卡片菜单：项目齐全，按锚点定位，所属卡片高亮', () =>
   assertClean(html)
   const layer = overlayOf(html)
   assert.match(layer, /^<div class="mc-ov"><div class="mc-catch"><\/div><div class="mc-menu" role="menu" aria-label="更多操作" tabindex="-1" style="left:176px;top:316px">/)
-  const labels = [...layer.matchAll(/<div id="mcx-menu-\d+" class="mc-mi[^"]*" role="menuitem"><svg.*?<\/svg>([^<]+)<\/div>/g)].map(match => match[1])
+  const labels = [...layer.matchAll(/<div id="mcx-menu-\d+" class="mc-mi[^"]*" role="menuitem"[^>]*><svg.*?<\/svg>([^<]+)(?:<svg class="mc-i s12 mc-arrow".*?<\/svg>)?<\/div>/g)].map(match => match[1])
   assert.deepEqual(labels, ['立即刷新', '让 AI 修改', '设置', '复制一张', '关联项目', '置顶', '隐藏', '导出 JSON', '删除'])
   assert.equal(count(layer, '<div class="mc-msep" role="separator"></div>'), 2)
   assert.match(layer, /<div id="mcx-menu-10" class="mc-mi danger" role="menuitem">/)
@@ -213,7 +213,7 @@ test('详情抽屉：头部、主数值、趋势图、统计、页签、运行�
   assert.deepEqual(rows, [
     ['', '数据源 main · 成功', '3.2 秒'],
     ['', '桌面通知（规则 r1 触发） · 已发送通知', ''],
-    ['off', 'Webhook（规则 r1 触发） · 待授权，没有执行', ''],
+    ['warn', 'Webhook（规则 r1 触发） · 待授权，没有执行', ''],
     ['err', '数据源 rate · HTTP 502 ×3', '120 毫秒'],
     ['off', '数据源 main · 已跳过：浏览器未运行', ''],
     ['err', '执行命令（点击触发） · &lt;b&gt;退出码 1&lt;/b&gt;', '15 毫秒'],
@@ -279,8 +279,8 @@ test('详情抽屉：原始数据与数据源页签；没有历史、没有数�
   assert.equal(raw.includes('mc-list'), false)
 
   const sources = render('sources')
-  assert.ok(sources.includes('<dl class="mc-kv mc-srckv"><dt>标识</dt><dd class="mc-mono">main</dd><dt>类型</dt><dd>浏览器抓取</dd><dt>定时</dt><dd>每 6 小时</dd><dt>上次状态</dt><dd>成功 · '))
-  assert.ok(sources.includes('<dd class="mc-mono">rate</dd><dt>类型</dt><dd>HTTP 接口</dd><dt>定时</dt><dd>每天 09:00，每周一、周五 18:30</dd><dt>上次状态</dt><dd class="mc-err">HTTP 502 · '))
+  assert.ok(sources.includes('<dl class="mc-kv mc-srckv"><dt>标识</dt><dd class="mc-mono">main</dd><dt>类型</dt><dd>浏览器抓取</dd><dt>定时</dt><dd>每 6 小时</dd><dt>上次状态</dt><dd class="mc-row wrap"><span class="mc-tag ok">成功</span><span class="mc-sub mc-tn">'))
+  assert.ok(sources.includes('<dd class="mc-mono">rate</dd><dt>类型</dt><dd>HTTP 接口</dd><dt>定时</dt><dd>每天 09:00，每周一、周五 18:30</dd><dt>上次状态</dt><dd class="mc-row wrap"><span class="mc-tag err">失败</span><span class="mc-err">HTTP 502</span><span class="mc-sub mc-tn">'))
 
   const bare = normalizeCard({ id: 'c_note', title: '便签', view: { type: 'stack', children: [{ type: 'text', text: '记得交周报' }] } }, { now: NOW })
   const plainStore = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(bare)] }, storage: null })
@@ -314,7 +314,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
   assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="session">发起 AI 会话<\/option><option value="notify">桌面通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '七种动作都可以选')
   assert.equal(layer.includes('链接地址'), false, '点击动作是「打开详情」时不出地址输入框')
   assert.equal(layer.includes('保存后需要授权才会执行'), false)
-  assert.match(layer, /<select class="mc-in" aria-label="关联项目" title="关联项目（后续版本提供）" disabled=""><option value="" selected="">不关联<\/option><\/select>/)
+  assert.match(layer, /<select class="mc-in" aria-label="关联项目"><option value="" selected="">不关联<\/option><\/select>/, '没有项目列表时只有「不关联」')
   assert.deepEqual([...layer.matchAll(/<span class="mc-pill">([^<]+)<button class="mc-pillx" type="button" aria-label="移除标签「([^」]+)」"/g)].map(match => match[1]), ['监控', '购物'])
   assert.match(layer, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加<\/button>/)
 
@@ -417,13 +417,13 @@ test('设置抽屉：自定义尺寸、链接动作、间隔低于下限的就�
   assert.match(plain, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加<\/button>/)
 })
 
-test('新建卡片对话框：描述输入、关联项目占位、8 个模板、导入 JSON、开始创建与填充示例卡片', () => {
+test('新建卡片对话框：描述输入、关联项目、8 个模板、导入 JSON、开始创建与填充示例卡片', () => {
   const html = renderBoard({ overlay: { kind: 'create' } })
   assertClean(html)
   const layer = overlayOf(html)
   assert.match(layer, /^<div class="mc-ov"><div class="mc-scrim"><\/div><div class="mc-dialog" role="dialog" aria-modal="true" aria-label="新建卡片" tabindex="-1"><div class="mc-dh"><h2>新建卡片<\/h2><button class="mc-ibtn sm" type="button" aria-label="关闭" title="关闭">/)
   assert.match(layer, /<div class="mc-f"><span>想在卡片上看到什么<\/span><textarea class="mc-in" data-autofocus="" aria-label="想在卡片上看到什么" placeholder="例如：[^"]+"><\/textarea><\/div>/)
-  assert.match(layer, /<span class="mc-lbl">关联项目<\/span><select class="mc-in w160" aria-label="关联项目" title="关联项目（后续版本提供）" disabled="">/)
+  assert.match(layer, /<span class="mc-lbl">关联项目<\/span><select class="mc-in w160" aria-label="关联项目"><option value="" selected="">不关联<\/option><\/select>/)
   assert.deepEqual([...layer.matchAll(/<button class="mc-tpl" type="button" aria-pressed="false" title="[^"]+"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(match => match[1]), ['系统监控', '网页监控', '接口数据', '订阅源', '倒计时', 'AI 摘要', '本机命令', '便签'])
   assert.equal(ui.TEMPLATES.length, 8)
   assert.equal(layer.includes('暂未支持'), false)

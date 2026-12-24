@@ -6,7 +6,7 @@
  */
 import { COLORS, SKINS } from '../../shared/spec.js'
 import { renderDeep } from '../../shared/template.js'
-import { safeHref, toTime } from '../widgets/calc.js'
+import { safeHref, toText, toTime } from '../widgets/calc.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -45,6 +45,37 @@ export function renderChildren (card, runtime) {
 }
 
 /**
+ * 一个数据源最近一次运行的结论。判定顺序有讲究：待授权、不可用、已跳过在宿主那边都带着 ok: false，
+ * 但它们不是「失败」——没有真的去抓，上次成功的数据还留着
+ * @param {unknown} last runtime.status[数据源id]
+ * @returns {'never' | 'pending' | 'unavailable' | 'skipped' | 'err' | 'ok'} never 表示还没有运行记录
+ */
+export function statusKind (last) {
+  if (!isObject(last)) return 'never'
+  if (last.pending === true) return 'pending'
+  if (last.unavailable === true) return 'unavailable'
+  if (last.skipped === true) return 'skipped'
+  return last.ok === false ? 'err' : 'ok'
+}
+
+/**
+ * 各数据源里处于某种结论的那些，把原因收在一起（卡片上悬停可见）
+ * @param {any} runtime
+ * @param {'skipped' | 'unavailable'} kind
+ * @returns {string[]} 原因文字，去重；没有这种状态的数据源时为空数组
+ */
+export function statusReasons (runtime, kind) {
+  const status = isObject(runtime?.status) ? runtime.status : {}
+  const reasons = []
+  for (const key of Object.keys(status)) {
+    if (statusKind(status[key]) !== kind) continue
+    const reason = toText(status[key].error)
+    if (!reasons.includes(reason)) reasons.push(reason)
+  }
+  return reasons
+}
+
+/**
  * 需要在卡片上提示的异常数：状态列表里标为异常的项，加上最近一次抓取失败的数据源
  * @param {Array<Record<string, any>>} children renderChildren 的结果
  * @param {any} runtime
@@ -60,8 +91,8 @@ export function countAlerts (children, runtime) {
   }
   const status = isObject(runtime?.status) ? runtime.status : {}
   for (const key of Object.keys(status)) {
-    // 等着授权的数据源还没运行过，不算「异常」：卡片上已经有「待授权」的标记了
-    if (isObject(status[key]) && status[key].ok === false && status[key].pending !== true) count++
+    // 等着授权、被跳过、不可用的数据源都不算「异常」：卡片上各有各的标记，不该变红
+    if (statusKind(status[key]) === 'err') count++
   }
   return count
 }
@@ -86,10 +117,13 @@ export function latestAt (runtime) {
  * @param {any} card
  * @param {any} runtime
  * @param {Array<Record<string, any>>} children
- * @returns {{ skin: string, color: string, showTitle: boolean, hidden: boolean, pending: boolean, alerts: number, ai: boolean }}
+ * @returns {{ skin: string, color: string, showTitle: boolean, hidden: boolean, pending: boolean, alerts: number, ai: boolean, skipped: string | null, unavailable: string | null }}
+ * skipped / unavailable 是原因文字（可能是空串），没有这种状态时为 null
  */
 export function cardFlags (card, runtime, children) {
   const hidden = card?.hidden === true
+  const skipped = hidden ? [] : statusReasons(runtime, 'skipped')
+  const unavailable = hidden ? [] : statusReasons(runtime, 'unavailable')
   return {
     skin: SKINS.includes(card?.skin) ? card.skin : 'plain',
     color: COLORS.includes(card?.color) ? card.color : 'c1',
@@ -98,8 +132,19 @@ export function cardFlags (card, runtime, children) {
     pending: Array.isArray(runtime?.pendingAuth) && runtime.pendingAuth.length > 0,
     // 隐藏的卡片已停止刷新和告警，不再用红框提示
     alerts: hidden ? 0 : countAlerts(children, runtime),
-    ai: Array.isArray(card?.sources) && card.sources.some(source => isObject(source) && source.type === 'ai')
+    ai: hasAiSource(card),
+    skipped: skipped.length > 0 ? skipped.filter(Boolean).join('；') : null,
+    unavailable: unavailable.length > 0 ? unavailable.filter(Boolean).join('；') : null
   }
+}
+
+/**
+ * 这张卡片有没有 AI 刷新的数据源（每次刷新消耗模型额度，手动刷新前要确认）
+ * @param {any} card
+ * @returns {boolean}
+ */
+export function hasAiSource (card) {
+  return Array.isArray(card?.sources) && card.sources.some(source => isObject(source) && source.type === 'ai')
 }
 
 /**

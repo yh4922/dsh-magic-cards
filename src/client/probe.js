@@ -1,11 +1,11 @@
 /*
- * @Description: 开发期探测：把客户端运行环境信息上报到宿主 dev.log，任何失败都不影响页面
+ * @Description: 开发期探测：宿主打开诊断开关时，把客户端运行环境信息上报到宿主 dev.log；开关没开（或读不到）时什么都不做。任何失败都不影响页面
  * @Author: Yohann
  * @Date: 2026-12-24 15:05:00
  * @FilePath: /src/client/probe.js
  */
 import { version as reactVersion } from 'react'
-import { request } from './api.js'
+import { getHealth, request } from './api.js'
 import { hostBridge, safeGet } from './host.js'
 import { hostStreamBaseUrl, liveUrl } from './live.js'
 import { notifyStore } from './notify.js'
@@ -15,6 +15,38 @@ export { safeGet }
 
 /** 应用级连接最多等这么久出结果，到点还没连上就按当时的状态上报 */
 const M6_PROBE_TIMEOUT_MS = 5000
+
+/** 这次页面加载里问到的诊断开关：Promise<宿主的健康信息 | null>，null 表示没开 */
+let gate = null
+
+/**
+ * 宿主有没有打开诊断。只有 GET /health 明确返回 diagnostics: true 才算开；字段缺失、读取失败都按没开。
+ * 没开的时候，页面除了这一次读取之外不发任何探测请求、不上报任何东西
+ * @param {{ fresh?: boolean }} [options] fresh 为真时重新问一次（插件每次加载时），否则沿用这次加载里问到的结果
+ * @returns {Promise<object | null>} 开着时是宿主的健康信息，没开是 null；不会拒绝
+ */
+export function diagnostics ({ fresh = false } = {}) {
+  if (gate === null || fresh) {
+    try {
+      gate = getHealth().then(health => (health !== null && typeof health === 'object' && health.diagnostics === true ? health : null), () => null)
+    } catch {
+      gate = Promise.resolve(null)
+    }
+  }
+  return gate
+}
+
+/**
+ * 诊断开着才执行
+ * @param {(health: object) => void} run
+ * @param {{ fresh?: boolean }} [options]
+ */
+function whenOn (run, options) {
+  diagnostics(options).then(health => {
+    if (!health) return
+    try { run(health) } catch {}
+  })
+}
 
 /**
  * 尽力枚举 ctx 上能看到的服务名（最多 80 个）
@@ -43,12 +75,12 @@ function hello (payload) {
 }
 
 /**
- * 客户端 apply 成功注册槽位后上报一次
+ * 客户端 apply 成功注册槽位后上报一次（诊断开着才报）
  * @param {any} ctx
  * @param {string[]} slots 已注册的槽位名
  */
 export function reportClientApply (ctx, slots) {
-  try {
+  whenOn(() => {
     hello({
       event: 'client.apply',
       slots,
@@ -74,7 +106,7 @@ export function reportClientApply (ctx, slots) {
     )
     // 顺带让宿主检查一次开发期自检文件；接口不存在或失败都无所谓
     request('/dev/selftest', { body: {} }).catch(() => {})
-  } catch {}
+  }, { fresh: true })
 }
 
 /**
@@ -82,10 +114,24 @@ export function reportClientApply (ctx, slots) {
  * 宿主对 WebSocket 升级的鉴权只有在真实环境里才能确认：等连接连上（或确定连不上、或超时）后报一次，
  * 用的就是页面真正在用的那条连接，不再另开一条探测连接
  * @param {{ badge: string, live: string }} flags 入口记下的结果；角标槽位是异步注入的，上报时读到的是当时的值
- * @param {{ store?: { getState: Function, subscribe: Function }, notify?: { getState: Function }, timeoutMs?: number }} [parts] 测试时替换
+ * @param {{ store?: { getState: Function, subscribe: Function }, notify?: { getState: Function }, timeoutMs?: number, enabled?: boolean }} [parts] 测试时替换；
+ * enabled 给了布尔值就不去问宿主（true 立即开始观察，false 什么都不做），缺省按宿主的诊断开关
  * @returns {() => void} 取消还没发出的上报
  */
-export function watchM6 (flags, { store = boardStore, notify = notifyStore, timeoutMs = M6_PROBE_TIMEOUT_MS } = {}) {
+export function watchM6 (flags, { enabled, ...parts } = {}) {
+  if (enabled === true) return observeM6(flags, parts)
+  if (enabled === false) return () => {}
+  let cancelled = false
+  let cancel = () => {}
+  whenOn(() => { if (!cancelled) cancel = observeM6(flags, parts) })
+  return () => {
+    cancelled = true
+    cancel()
+  }
+}
+
+/** watchM6 的本体：诊断开着之后才会走到这里 */
+function observeM6 (flags, { store = boardStore, notify = notifyStore, timeoutMs = M6_PROBE_TIMEOUT_MS } = {}) {
   let done = false
   let timer = null
   let off = () => {}
@@ -134,19 +180,18 @@ export function watchM6 (flags, { store = boardStore, notify = notifyStore, time
 }
 
 /**
- * 看板挂载并拿到健康检查结果后上报一次
- * @param {unknown} health
+ * 看板挂载后上报一次宿主的健康信息（诊断开着才报）
  */
-export function reportBoardMounted (health) {
-  hello({ event: 'board.mounted', health })
+export function reportBoardMounted () {
+  whenOn(health => hello({ event: 'board.mounted', health }))
 }
 
 /**
- * 卡片列表加载结束后上报一次：真实宿主里的接口是否可用只能靠这条记录确认
+ * 卡片列表加载结束后上报一次（诊断开着才报）：真实宿主里的接口是否可用只能靠这条记录确认
  * @param {{ status?: string, list?: unknown[], error?: any }} state 看板仓库的当前状态
  */
 export function reportCardsLoaded (state) {
-  try {
+  whenOn(() => {
     const error = state?.error
     hello({
       event: 'cards.loaded',
@@ -154,5 +199,5 @@ export function reportCardsLoaded (state) {
       count: Array.isArray(state?.list) ? state.list.length : null,
       error: error ? { code: error.code ?? null, status: error.status ?? null, message: String(error.message ?? error).slice(0, 200) } : null
     })
-  } catch {}
+  })
 }

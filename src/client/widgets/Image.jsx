@@ -1,71 +1,174 @@
 /*
- * @Description: 图片组件：普通外观里占满剩余空间；图片外观的卡片里铺满整张卡片，文字压在底部渐变上
+ * @Description: 图片 / 相册组件：单张或多张轮播（交叉淡入、上一张 / 下一张）；普通外观里占满剩余空间，图片外观的卡片里铺满整张卡片，文字压在底部渐变上
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/widgets/Image.jsx
  */
+import { useEffect, useRef, useState } from 'react'
 import { t } from '../i18n.js'
-import { carouselDots, safeImageSrc, toNumber, toText } from './calc.js'
+import { Icon } from '../icons.jsx'
+import { albumIntervalMs, albumSlides, carouselDots, slideIndex, toNumber, toText } from './calc.js'
 
 /**
- * 图片下方 / 底部的说明文字：副标题缺省用「第 N 张，共 M 张」
- * @param {{ sub?: unknown, index?: unknown, total?: unknown }} item
- * @returns {string}
+ * 相册的轮播状态：多于一张时按间隔自动换下一张；页面不可见时停表（卡片离开视口时整个组件都卸载了，不用另管）
+ * @param {Record<string, any>} item 展开模板后的图片组件属性
+ * @returns {{ slides: Array<{ src: string, name: string }>, index: number, go: (step: number) => void }}
  */
-function subText (item) {
+function useAlbum (item) {
+  const slides = albumSlides(item)
+  const count = slides.length
+  const [at, setAt] = useState(0)
+  const ms = albumIntervalMs(item.interval)
+  useEffect(() => {
+    if (count < 2) return undefined
+    let timer = null
+    const sync = () => {
+      if (timer !== null) clearInterval(timer)
+      timer = document.visibilityState === 'hidden' ? null : setInterval(() => setAt(value => value + 1), ms)
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      if (timer !== null) clearInterval(timer)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [count, ms])
+  return { slides, index: slideIndex(at, count), go: step => setAt(value => slideIndex(value, count, step)) }
+}
+
+/**
+ * 当前这张图，底下垫着上一张：新图加载完才淡入，中间不会露出空白。加载失败显示占位，而不是破图标记
+ * @param {{ slide?: { src: string, name: string }, className?: string, fit?: unknown, alt?: string, empty: string }} props
+ * empty 是没有可显示的图片时的说明文字
+ */
+function Slides ({ slide, className, fit, alt, empty }) {
+  const src = slide?.src ?? null
+  /** 换图时记下上一张，垫在下面 */
+  const trail = useRef({ now: src, under: null })
+  if (trail.current.now !== src) trail.current = { now: src, under: trail.current.now }
+  const [loaded, setLoaded] = useState(null)
+  const [failed, setFailed] = useState(null)
+  const style = fit === 'contain' ? { objectFit: 'contain' } : undefined
+  const under = trail.current.under
+  const cls = name => (className ? `${className} ${name}` : name)
+  if (!src || failed === src) return <span className={cls('mc-ph')}>{src ? t('imageFailed') : empty}</span>
+  return (
+    <>
+      {under && under !== failed && <img key={under} className={className} style={style} src={under} alt='' referrerPolicy='no-referrer' decoding='async' draggable={false} />}
+      <img
+        key={src}
+        className={cls(loaded === src ? 'mc-fade in' : 'mc-fade')}
+        style={style}
+        src={src}
+        alt={alt ?? slide.name}
+        // 不带来源页地址；相册图片走宿主的同源接口，外链图片也不该知道看板的地址
+        referrerPolicy='no-referrer'
+        decoding='async'
+        loading='lazy'
+        draggable={false}
+        onLoad={() => setLoaded(src)}
+        onError={() => setFailed(src)}
+      />
+    </>
+  )
+}
+
+/**
+ * 上一张 / 下一张：悬停卡片时出现。是按钮，不会触发卡片的拖拽和点击
+ * @param {{ go: (step: number) => void }} props
+ */
+function Nav ({ go }) {
+  return (
+    <>
+      <button className='mc-ibtn sm mc-nav prev' type='button' aria-label={t('photoPrev')} title={t('photoPrev')} onClick={() => go(-1)}><Icon name='chev' /></button>
+      <button className='mc-ibtn sm mc-nav next' type='button' aria-label={t('photoNext')} title={t('photoNext')} onClick={() => go(1)}><Icon name='chev' /></button>
+    </>
+  )
+}
+
+/**
+ * 「第几张，共几张」。相册按轮播位置算；单张图片沿用规格里写的 index / total
+ * @param {Record<string, any>} item
+ * @param {number} index 轮播位置（从 0 开始）
+ * @param {number} count 相册张数
+ * @returns {{ index: number | null, total: number | null }}
+ */
+function position (item, index, count) {
+  if (count > 1) return { index: index + 1, total: count }
+  return { index: toNumber(item.index), total: toNumber(item.total) }
+}
+
+/** 说明文字：副标题缺省用「第 N 张，共 M 张」 */
+function subText (item, at) {
   const sub = toText(item.sub)
   if (sub) return sub
-  const index = toNumber(item.index)
-  const total = toNumber(item.total)
-  return index !== null && total !== null ? t('photoIndex', { index, total }) : ''
+  return at.index !== null && at.total !== null ? t('photoIndex', at) : ''
 }
 
 /**
- * 铺满卡片的底图（卡片外观为 image 时由卡片直接渲染，是卡片的直接子节点）
- * @param {{ item: { src?: string, alt?: string } }} props
+ * 没有图片可显示时的说明：数据源等着授权时引导去授权，否则说明原因
+ * @param {Record<string, any>} item
+ * @param {{ pending?: boolean } | undefined} ctx
+ * @returns {string}
  */
-export function CoverPhoto ({ item }) {
-  const src = safeImageSrc(item.src)
-  return src ? <img className='mc-photo' src={src} alt={toText(item.alt)} draggable={false} /> : null
+function emptyText (item, ctx) {
+  if (ctx?.pending) return t('albumNeedsAuth')
+  if (Array.isArray(item.items)) return t('albumEmpty')
+  return toText(item.alt) || t('imageBlocked')
 }
 
+/** 「查看并授权」按钮：点击由网格统一处理（data-act） */
+const authButton = () => <button className='mc-btn sm' type='button' data-act='auth'>{t('menuAuthPlain')}</button>
+
 /**
- * 压在底图渐变上的说明：标题、第几张、分页圆点。与底图分开渲染，是因为卡片要把其余组件插在两者之间
- * @param {{ item: { caption?: string, sub?: string, index?: number, total?: number } }} props
+ * 图片外观的卡片里铺满整张卡片的图片：底图、其余组件、压在渐变上的说明依次是卡片的直接子节点
+ * @param {{ item: Record<string, any>, ctx?: { pending?: boolean }, children?: any }} props
+ * children 是卡片里其余的组件，要插在底图和说明之间
  */
-export function CoverCaption ({ item }) {
+export function Cover ({ item, ctx, children }) {
+  const { slides, index, go } = useAlbum(item)
+  const at = position(item, index, slides.length)
   const caption = toText(item.caption)
-  const sub = subText(item)
-  const dots = carouselDots(item.index, item.total)
-  if (!caption && !sub && dots.count === 0) return null
+  const sub = subText(item, at)
+  const dots = carouselDots(at.index, at.total)
+  const needAuth = slides.length === 0 && ctx?.pending === true
   return (
-    <div className='mc-cap'>
-      {caption && <b>{caption}</b>}
-      {sub && <span className='mc-tn'>{sub}</span>}
-      {dots.count > 0 && (
-        <div className='mc-dots' aria-hidden='true'>
-          {Array.from({ length: dots.count }, (_, index) => <i key={index} className={index === dots.active ? 'on' : undefined} />)}
+    <>
+      <Slides slide={slides[index]} className='mc-photo' fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} />
+      {children}
+      {(caption || sub || dots.count > 0 || needAuth) && (
+        <div className='mc-cap'>
+          {caption && <b>{caption}</b>}
+          {sub && <span className='mc-tn'>{sub}</span>}
+          {needAuth && <div className='mc-row'>{authButton()}</div>}
+          {dots.count > 0 && (
+            <div className='mc-dots' aria-hidden='true'>
+              {Array.from({ length: dots.count }, (_, i) => <i key={i} className={i === dots.active ? 'on' : undefined} />)}
+            </div>
+          )}
         </div>
       )}
-    </div>
+      {slides.length > 1 && <Nav go={go} />}
+    </>
   )
 }
 
 /**
  * 图片（普通外观）
- * @param {{ item: { src?: string, alt?: string, caption?: string, sub?: string, index?: number, total?: number } }} props
+ * @param {{ item: Record<string, any>, ctx?: { pending?: boolean } }} props
+ * item：src 或 items（数组，每项 { url, name }）、interval（秒）、fit（cover | contain）、alt、caption、sub、index、total
  */
-export function Image ({ item }) {
-  const src = safeImageSrc(item.src)
-  const text = [toText(item.caption), subText(item)].filter(Boolean).join(' · ')
+export function Image ({ item, ctx }) {
+  const { slides, index, go } = useAlbum(item)
+  const text = [toText(item.caption), subText(item, position(item, index, slides.length))].filter(Boolean).join(' · ')
+  const needAuth = slides.length === 0 && ctx?.pending === true
   return (
     <>
       <figure className='mc-fig'>
-        {src
-          ? <img src={src} alt={toText(item.alt)} draggable={false} />
-          : <span>{toText(item.alt) || t('imageBlocked')}</span>}
+        <Slides slide={slides[index]} fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} />
+        {slides.length > 1 && <Nav go={go} />}
       </figure>
-      {text && <div className='mc-cf'><span className='mc-ell'>{text}</span></div>}
+      {(text || needAuth) && <div className='mc-cf'><span className='mc-ell'>{text}</span>{needAuth && <><span className='mc-sp' />{authButton()}</>}</div>}
     </>
   )
 }

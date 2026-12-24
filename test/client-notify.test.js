@@ -531,7 +531,7 @@ test('密钥：值只放在那一次请求体里，不进仓库状态、轻提�
   assert.deepEqual(await failing.setSecret('a', 'token', SECRET), { ok: false, message: '凭据服务不可用' })
 
   // 探测上报
-  const off = watchM6({ badge: 'registered', live: 'started' }, { store: { getState: () => ({ live: { status: 'offline', clientId: null } }), subscribe: () => () => {} }, notify })
+  const off = watchM6({ badge: 'registered', live: 'started' }, { store: { getState: () => ({ live: { status: 'offline', clientId: null } }), subscribe: () => () => {} }, notify, enabled: true })
   off()
   await tick()
   assert.equal(hellos.length, 1)
@@ -556,7 +556,7 @@ test('探测 probe.m6：报角标槽位与应用级连接的结果，只带通�
   const notify = setupNotify().store
   notify.applyNew(note('n1', { title: '不该出现在探测里的标题' }), 1)
   const flags = { badge: 'pending', live: 'started' }
-  watchM6(flags, { store, notify, timeoutMs: 60000 })
+  watchM6(flags, { store, notify, timeoutMs: 60000, enabled: true })
   assert.equal(hellos.length, 0, '连接还没有结论时先等着')
   // 角标槽位是异步注入的：上报时读到的是当时的值
   flags.badge = 'registered'
@@ -572,11 +572,11 @@ test('探测 probe.m6：报角标槽位与应用级连接的结果，只带通�
   assert.equal(JSON.stringify(hellos[0]).includes('不该出现'), false)
 
   // 一直连不上：到点按当时的状态报；取消后不再报
-  const cancel = watchM6({ badge: 'failed', live: 'failed' }, { store: { getState: () => ({ live: { status: 'connecting', clientId: null } }), subscribe: () => () => {} }, notify, timeoutMs: 10 })
+  const cancel = watchM6({ badge: 'failed', live: 'failed' }, { store: { getState: () => ({ live: { status: 'connecting', clientId: null } }), subscribe: () => () => {} }, notify, timeoutMs: 10, enabled: true })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.deepEqual([hellos[1].badgeSlot, hellos[1].appLive, hellos[1].connected], ['failed', 'failed', false])
   cancel()
-  const stop = watchM6({}, { store: { getState: () => ({ live: { status: 'connecting' } }), subscribe: () => () => {} }, notify, timeoutMs: 10 })
+  const stop = watchM6({}, { store: { getState: () => ({ live: { status: 'connecting' } }), subscribe: () => () => {} }, notify, timeoutMs: 10, enabled: true })
   stop()
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(hellos.length, 2)
@@ -676,7 +676,7 @@ test('操作：试跑动作与读取运行记录；运行记录的展示行', as
     ['source', 'err', '数据源 rate', 'HTTP 502', '', 4],
     ['source', 'off', '数据源 main', '已跳过：待授权', '', 1],
     ['action', 'ok', 'Webhook（规则 r1 触发）', 'HTTP 200', '85 毫秒', 1],
-    ['action', 'off', '执行命令（点击触发）', '待授权，没有执行', '', 1],
+    ['action', 'warn', '执行命令（点击触发）', '待授权，没有执行', '', 1],
     ['action', 'err', 'future（手动测试）', '失败', '', 1]
   ])
   assert.equal(rows[0].at, Date.parse('2026-12-24T04:00:00.000Z'))

@@ -90,15 +90,28 @@ export function pickTemplate (state, template) {
 }
 
 /**
- * 提交给宿主的请求体（POST /sessions）。描述去掉首尾空白，空的不带
- * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string }} input
- * @returns {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string }}
+ * 提交给宿主的请求体（POST /sessions）。描述去掉首尾空白，空的不带；关联项目只在新建时带
+ * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string, projectId?: string | null }} input
+ * @returns {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string }}
  */
-export function sessionBody ({ kind, prompt, template, cardId }) {
+export function sessionBody ({ kind, prompt, template, cardId, projectId }) {
   const body = { kind }
   if (kind === 'modify') body.cardId = cardId
   const words = text(prompt).trim()
   if (words) body.prompt = words
   if (kind === 'create' && template) body.template = template
+  if (kind === 'create' && typeof projectId === 'string' && projectId) body.projectId = projectId
   return body
+}
+
+/**
+ * 「关联项目」下拉的选项：不关联 + 各个项目；当前值不在列表里（项目已移除）时补一项，免得界面上显示成「不关联」、保存时却不是
+ * @param {Array<{ id: string, title: string }>} projects
+ * @param {string} current 当前选中的项目 id，空串表示不关联
+ * @returns {Array<{ value: string, label: string }>}
+ */
+export function projectSelectOptions (projects, current) {
+  const options = [{ value: '', label: t('projectNone') }, ...projects.map(project => ({ value: project.id, label: project.title }))]
+  if (current && !projects.some(project => project.id === current)) options.push({ value: current, label: t('projectGone') })
+  return options
 }

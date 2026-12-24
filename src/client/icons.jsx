@@ -75,6 +75,7 @@ const ICONS = {
   link: ['M14 5h5v5M19 5l-8 8M11 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-5'],
   grip: ['M20 13l-7 7M20 7L7 20'],
   chev: ['M6 9l6 6 6-6'],
+  back: ['M15 6l-6 6 6 6'],
   check: ['M5 12.5l4.5 4.5L19 7.5'],
   photo: [['rect', { x: 4, y: 5, width: 16, height: 14, rx: 2 }], 'M4.5 16l4-4.5 3.5 3.5 2.5-2.5 5 4.5M15.5 9.5h.01'],
   folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
@@ -98,10 +99,10 @@ export function hasIcon (name) {
 
 /**
  * 按名称渲染线条图标，尺寸与描边由样式类 .mc-i 决定，颜色跟随 currentColor
- * @param {{ name: string, size?: 12 | 14 | 16, className?: string, label?: string }} props
- * size 为边长（像素）；label 非空时图标带含义（如「已置顶」），否则对读屏隐藏
+ * @param {{ name: string, size?: 12 | 14 | 16, className?: string, label?: string, tip?: boolean }} props
+ * size 为边长（像素）；label 非空时图标带含义（如「已置顶」），否则对读屏隐藏；tip 为真时悬停也显示 label
  */
-export function Icon ({ name, size, className, label }) {
+export function Icon ({ name, size, className, label, tip }) {
   const shapes = ICONS[hasIcon(name) ? name : FALLBACK_ICON]
   const classes = ['mc-i']
   if (size === 14) classes.push('s14')
@@ -110,6 +111,7 @@ export function Icon ({ name, size, className, label }) {
   const a11y = label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }
   return (
     <svg className={classes.join(' ')} viewBox='0 0 24 24' {...a11y}>
+      {tip && label && <title>{label}</title>}
       {shapes.map((shape, index) => {
         if (typeof shape === 'string') return <path key={index} d={shape} />
         const [Tag, attrs] = shape

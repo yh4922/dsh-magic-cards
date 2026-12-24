@@ -212,8 +212,8 @@ function paramDefs (card) {
 /**
  * 卡片规格 → 设置表单的值
  * @param {any} card
- * @returns {{ title: string, showTitle: boolean, click: ReturnType<typeof actionToForm>, tags: string[], skin: string, color: string, w: number, h: number, sources: Array<{ id: string, type: string } & ReturnType<typeof scheduleToForm>>, params: Record<string, unknown>, rules: ReturnType<typeof rulesToForm> }}
- * click 是「点击卡片时」的动作表单，rules 是告警规则的表单（见 ruleModel.js）
+ * @returns {{ title: string, showTitle: boolean, projectId: string, click: ReturnType<typeof actionToForm>, tags: string[], skin: string, color: string, w: number, h: number, sources: Array<{ id: string, type: string } & ReturnType<typeof scheduleToForm>>, params: Record<string, unknown>, rules: ReturnType<typeof rulesToForm> }}
+ * projectId 是关联的项目，空串表示不关联；click 是「点击卡片时」的动作表单，rules 是告警规则的表单（见 ruleModel.js）
  */
 export function specToForm (card) {
   const values = isObject(card?.params?.values) ? card.params.values : {}
@@ -222,6 +222,7 @@ export function specToForm (card) {
   return {
     title: text(card?.title),
     showTitle: card?.showTitle !== false,
+    projectId: typeof card?.projectId === 'string' ? card.projectId : '',
     click: actionToForm(card?.onClick),
     tags: (Array.isArray(card?.tags) ? card.tags : []).filter(tag => typeof tag === 'string' && tag),
     skin: SKINS.includes(card?.skin) ? card.skin : 'plain',
@@ -307,6 +308,7 @@ export function formToPatch (card, form) {
   const title = form.title.trim()
   if (title !== base.title) patch.title = title
   if (form.showTitle !== base.showTitle) patch.showTitle = form.showTitle
+  if (form.projectId !== base.projectId) patch.projectId = form.projectId || null
   // 换了类型又换回来时，其他类型的输入框里可能留着内容，表单值不同但动作其实没变：以转换出来的动作为准
   if (!deepEqual(form.click, base.click)) {
     const onClick = formToAction(form.click, card?.onClick)

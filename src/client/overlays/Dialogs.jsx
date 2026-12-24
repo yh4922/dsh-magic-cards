@@ -1,16 +1,16 @@
 /*
- * @Description: 对话框：通用的小确认框（删除卡片、放弃未保存的改动、覆盖已写的描述）、「新建卡片」与「让 AI 修改」对话框
+ * @Description: 对话框：通用的小确认框（删除卡片、AI 刷新前确认、放弃未保存的改动、覆盖已写的描述）、「新建卡片」与「让 AI 修改」对话框
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/Dialogs.jsx
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { titleOf } from '../board/actions.js'
 import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { FieldError, Select } from './controls.jsx'
-import { applyTemplate, pickTemplate, TEMPLATES, viewTemplates } from './sessionModel.js'
+import { applyTemplate, pickTemplate, projectSelectOptions, TEMPLATES, viewTemplates } from './sessionModel.js'
 
 export { TEMPLATES }
 
@@ -65,6 +65,37 @@ export function DeleteConfirm ({ store, actions, id }) {
       onCancel={() => store.closeOverlay()}
     />
   )
+}
+
+/**
+ * 手动刷新含 AI 数据源的卡片前的确认：每次刷新都消耗模型额度，也占今天的次数
+ * @param {{ store: any, actions: any, id: string }} props
+ */
+export function RefreshConfirm ({ store, actions, id }) {
+  const entry = useCardEntry(store, id)
+  if (!entry) return null
+  return (
+    <ConfirmDialog
+      title={t('aiRefreshTitle', { title: titleOf(entry.card) })}
+      body={t('aiRefreshBody')}
+      confirmLabel={t('menuRefresh')}
+      onConfirm={() => {
+        store.closeOverlay()
+        actions.refresh(id, { confirmed: true })
+      }}
+      onCancel={() => store.closeOverlay()}
+    />
+  )
+}
+
+/**
+ * 订阅仓库里的项目列表
+ * @param {any} store
+ * @returns {Array<{ id: string, title: string, path: string }>}
+ */
+export function useProjects (store) {
+  const get = useCallback(() => store.getBoardState().projects, [store])
+  return useSyncExternalStore(store.subscribeBoard, get, get).list
 }
 
 /**
@@ -157,8 +188,8 @@ function ManualSend ({ actions, manual, onClose }) {
 
 /**
  * 新建卡片对话框：写一句描述（或点一个模板）后开一个 AI 会话；也可以导入 JSON、填充示例卡片
- * @param {{ store: any, actions: any, seeding: boolean, initial?: { text?: string, template?: string | null, busy?: boolean, error?: string | null, manual?: object | null } }} props
- * seeding 为真表示示例卡片正在写入；initial 是打开时的初始状态（带着描述打开，或渲染测试里直接摆出某个状态）
+ * @param {{ store: any, actions: any, seeding: boolean, initial?: { text?: string, template?: string | null, projectId?: string, busy?: boolean, error?: string | null, manual?: object | null } }} props
+ * seeding 为真表示示例卡片正在写入；initial 是打开时的初始状态（带着描述或项目打开，或渲染测试里直接摆出某个状态）
  */
 export function CreateDialog ({ store, actions, seeding, initial = {} }) {
   const ref = useRef(null)
@@ -170,6 +201,12 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
   const [remote, setRemote] = useState(null)
   /** 等用户确认是否覆盖描述的那个模板 */
   const [asking, setAsking] = useState(null)
+  const projects = useProjects(store)
+  /** 关联的项目，空串表示不关联。正按某个项目筛选时默认就关联它：在这个项目下新建的卡片多半属于它 */
+  const [projectId, setProjectId] = useState(() => {
+    const project = store.getBoardState().project
+    return initial.projectId ?? (project?.kind === 'id' ? project.id : '')
+  })
   const launch = useSessionLaunch(actions, () => store.closeOverlay(), initial)
   const { busy, error, manual } = launch
   useOverlayFocus(ref)
@@ -212,7 +249,7 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
       try { inputRef.current?.focus() } catch {}
       return
     }
-    launch.submit({ kind: 'create', prompt: draft.text, template: draft.template })
+    launch.submit({ kind: 'create', prompt: draft.text, template: draft.template, projectId })
   }
 
   async function onPick (event) {
@@ -275,7 +312,8 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
           </div>
           <div className='mc-row'>
             <span className='mc-lbl'>{t('fieldProject')}</span>
-            <Select label={t('fieldProject')} className='w160' value='' options={[{ value: '', label: t('projectNone') }]} onChange={() => {}} disabled title={t('comingSoon', { name: t('fieldProject') })} />
+            {/* 项目列表读不到时只有「不关联」，照样能建卡 */}
+            <Select label={t('fieldProject')} className='w160' value={projectId} options={projectSelectOptions(projects, projectId)} onChange={setProjectId} disabled={busy} />
             <span className='mc-sub mc-s12'>{t('createProjectHint')}</span>
           </div>
           <div className='mc-f'>

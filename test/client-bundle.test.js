@@ -18,8 +18,11 @@ const bundleFile = process.env.MCX_BUNDLE_FILE ? path.resolve(root, process.env.
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const skip = fs.existsSync(bundleFile) ? false : '尚未构建 lib/client.js，先执行 pnpm build'
 
-/** 在隔离的 vm 上下文里执行产物，返回注册信息与桩环境的观察记录 */
-function loadBundle () {
+/**
+ * 在隔离的 vm 上下文里执行产物，返回注册信息与桩环境的观察记录
+ * @param {{ health?: object }} [options] health 是 GET /health 返回的 data；缺省不带 diagnostics（宿主没开诊断）
+ */
+function loadBundle ({ health = { ok: true } } = {}) {
   const code = fs.readFileSync(bundleFile, 'utf8')
   const seen = { registered: null, styles: [], posts: [], timers: [], cleared: [] }
   const sandbox = {
@@ -42,7 +45,7 @@ function loadBundle () {
     clearInterval: id => { seen.cleared.push(id) },
     fetch: async (url, init) => {
       seen.posts.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined })
-      return { status: 200, json: async () => ({ code: 0, msg: 'success', data: { ok: true } }) }
+      return { status: 200, json: async () => ({ code: 0, msg: 'success', data: String(url).endsWith('/health') ? health : { ok: true } }) }
     }
   }
   vm.runInNewContext(code, sandbox, { filename: 'lib/client.js' })
@@ -60,15 +63,22 @@ test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React
   const requires = [...new Set([...code.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]))].sort()
   assert.deepEqual(requires, ['react', 'react/jsx-runtime'])
   assert.equal(code.includes('dangerouslySetInnerHTML'), false, '卡片内容不允许以 HTML 方式注入')
+  assert.equal(/\.innerHTML\s*=|insertAdjacentHTML|document\.write/.test(code), false, '页面自己不拼 HTML；自定义内容只经沙箱 iframe 的 srcdoc 进入')
+  // 沙箱：只有 allow-scripts 这一个令牌，CSP 原样带在产物里
+  assert.ok(code.includes('"allow-scripts"'))
+  for (const word of ['allow-same-origin', 'allow-forms', 'allow-popups', 'allow-top-navigation', 'allow-modals', 'allow-downloads', 'allow-pointer-lock']) {
+    assert.equal(code.includes(word), false, `产物中不应出现 ${word}`)
+  }
+  assert.ok(code.includes("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"))
   assert.equal(/@deepseek-ai\/dsh-client-/.test(code), false, '不引用宿主的界面组件包')
   assert.equal(/document\.body\.(append|appendChild|prepend|insertBefore)/.test(code), false, '浮层都画在看板根节点内，不往 body 上挂节点')
   assert.equal(/localStorage\.setItem\([^)]*(secret|password|value)/i.test(code), false, '密钥的值不写进 localStorage')
-  // 看板、组件库、各浮层、拖拽、实时连接、通知与授权、规则与动作的编辑表单、整套样式与中英文案加起来约 330KB；留一点余量，超过说明有不该打进来的东西
+  // 看板、组件库、各浮层、拖拽、实时连接、通知与授权、规则与动作的编辑表单、沙箱视图、相册与项目关联、整套样式与中英文案加起来约 375KB；超过上限说明有不该打进来的东西
   assert.ok(Buffer.byteLength(code) < 400 * 1024, '产物应在 400KB 以内')
 })
 
-test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角标三个槽位、注入并可移除样式、启动应用级连接、上报探测；ctx 异常时不抛错', { skip }, async () => {
-  const { seen } = loadBundle()
+test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角标三个槽位、注入并可移除样式、启动应用级连接、诊断开着时上报探测；ctx 异常时不抛错', { skip }, async () => {
+  const { seen } = loadBundle({ health: { ok: true, diagnostics: true } })
   const required = []
   // 工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用
   // memo 例外：它在模块加载时就包裹组件，桩里原样返回组件即可
@@ -141,14 +151,14 @@ test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角�
   assert.equal(typeof page.props.children.props.fallback, 'function')
 
   await new Promise(resolve => setTimeout(resolve, 10))
-  // 加载时除了上报 client.apply，还会探测宿主服务、卡片接口与调度统计，并把探测结果再上报回来
+  // 宿主开了诊断：加载时除了上报 client.apply，还会探测宿主服务、卡片接口与调度统计，并把探测结果再上报回来
   const hellos = seen.posts.filter(post => post.url === '/api/dsh-magic-cards/dev/client-hello')
   assert.ok(hellos.length >= 1)
   assert.equal(hellos[0].method, 'POST')
   const body = hellos[0].body
   assert.equal(body.event, 'client.apply')
   const probed = seen.posts.filter(post => post.url !== '/api/dsh-magic-cards/dev/client-hello').map(post => post.url).sort()
-  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/dev/selftest', '/api/dsh-magic-cards/notifications', '/api/dsh-magic-cards/stats'], '加载时就拉一次通知，角标不等看板打开')
+  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/dev/selftest', '/api/dsh-magic-cards/health', '/api/dsh-magic-cards/notifications', '/api/dsh-magic-cards/stats'], '诊断开关只问一次；加载时就拉一次通知，角标不等看板打开')
   assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.host', 'probe.m6', 'probe.stats'])
   const m6 = hellos.find(post => post.body.event === 'probe.m6').body
   assert.deepEqual([m6.badgeSlot, m6.appLive, m6.liveStatus, m6.connected, m6.via], ['registered', 'started', 'offline', false, 'location'], '角标槽位注册成功；这里没有 WebSocket，连接如实报未连接')
@@ -187,4 +197,33 @@ test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角�
     }
   }))
   assert.deepEqual(partial, ['main', 'sidebar.panellist'])
+})
+
+/** 用桩环境把产物的工厂与 apply 跑一遍，返回这期间发出的全部请求 */
+async function applyOnce (health) {
+  const { seen } = loadBundle({ health })
+  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', memo: component => component, useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
+  const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
+  const mod = seen.registered.factory(id => (id === 'react' ? react : jsxRuntime))
+  const registered = []
+  mod.apply({
+    get: () => undefined,
+    effect: callback => callback(),
+    locale: null,
+    slots: { inject (key, callback) { callback(); return () => {} }, register (options) { registered.push(options.name); return () => {} } }
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  return { posts: seen.posts, registered }
+}
+
+test('诊断开关：宿主没开（字段缺失、为假、不是布尔）时，产物加载后不做任何探测与上报', { skip }, async () => {
+  for (const health of [{ ok: true }, { ok: true, diagnostics: false }, { ok: true, diagnostics: 'true' }, { ok: true, diagnostics: 1 }, null]) {
+    const { posts, registered } = await applyOnce(health)
+    assert.deepEqual(registered, ['main', 'sidebar.panellist', 'sidebar.panellist.trailing'], '功能照常注册')
+    assert.deepEqual(posts.map(post => `${post.method} ${post.url}`).sort(), ['GET /api/dsh-magic-cards/health', 'GET /api/dsh-magic-cards/notifications'], `diagnostics=${JSON.stringify(health?.diagnostics)}：只读一次开关，外加角标要的通知列表`)
+    assert.equal(posts.some(post => /\/dev\//.test(post.url)), false, '没有 dev/client-hello 与 dev/selftest')
+  }
+  const on = await applyOnce({ ok: true, diagnostics: true })
+  assert.ok(on.posts.some(post => post.url === '/api/dsh-magic-cards/dev/client-hello'))
+  assert.ok(on.posts.some(post => post.url === '/api/dsh-magic-cards/dev/selftest'))
 })
