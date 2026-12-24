@@ -14,6 +14,7 @@
   },
   "files": [
     "src/host",
+    "src/shared",
     "lib/client.js",
     "cordis.patch.yml",
     "locale/*.json",
