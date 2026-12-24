@@ -166,15 +166,23 @@ test('pinnedOrigin / secretUsage：目标是展开参数后地址的「协议 + 
   for (const bad of ['{{secret.u}}', 'https://{{secret.h}}/', 'https://a.example{{main.x}}', 'https://a.example@{{main.h}}/', '', 5, null, 'file:///etc/passwd']) assert.equal(pinnedOrigin(bad), null, String(bad))
 
   const params = { host: 'api.example.com' }
-  assert.deepEqual(secretUsage('source', 'http', { url: 'https://{{params.host}}/v1', headers: { a: '{{secret.token}}', b: '{{secret.other.x}}' } }, params), { keys: ['token', 'other'], target: 'https://api.example.com', errors: [] })
-  assert.deepEqual(secretUsage('action', 'command', { type: 'command', command: 'x {{secret.token}}' }, params), { keys: ['token'], target: SECRET_LOCAL_TARGET, errors: [] })
-  assert.deepEqual(secretUsage('source', 'http', { url: 'https://a.example/' }, params), { keys: [], target: null, errors: [] }, '没用密钥就没有目标')
-  assert.deepEqual(secretUsage('source', 'http', null, params), { keys: [], target: null, errors: [] })
+  const headers = { a: '{{secret.token}}', b: '{{secret.other.x}}' }
+  assert.deepEqual(secretUsage('source', 'http', { url: ' https://{{params.host}}/v1 ', headers }, params), { keys: ['token', 'other'], target: 'https://api.example.com', request: { type: 'http', method: 'GET', url: 'https://api.example.com/v1', headers, body: null }, errors: [] })
+  assert.deepEqual(secretUsage('action', 'command', { type: 'command', command: 'x {{secret.token}}' }, params), { keys: ['token'], target: SECRET_LOCAL_TARGET, request: null, errors: [] })
+  assert.deepEqual(secretUsage('source', 'http', { url: 'https://a.example/' }, params), { keys: [], target: null, request: null, errors: [] }, '没用密钥就没有目标')
+  assert.deepEqual(secretUsage('source', 'http', null, params), { keys: [], target: null, request: null, errors: [] })
+  // 请求的形态：方法取大写，缺省 http 为 GET、webhook 为 POST；html / rss 只会发 GET，写了别的也不作数
+  const shape = (scope, type, target) => secretUsage(scope, type, { url: 'https://a.example/?k={{secret.token}}', ...target }, params).request
+  assert.deepEqual(shape('source', 'http', { method: ' patch ', body: { n: '{{main.n}}' } }), { type: 'http', method: 'PATCH', url: 'https://a.example/?k={{secret.token}}', headers: null, body: { n: '{{main.n}}' } })
+  assert.equal(shape('action', 'webhook', { type: 'webhook' }).method, 'POST')
+  assert.equal(shape('action', 'webhook', { type: 'webhook', method: 'get' }).method, 'GET')
+  assert.deepEqual(['html', 'rss'].map(type => shape('source', type, { method: 'POST' }).method), ['GET', 'GET'])
+  assert.equal(shape('source', 'http', { method: 5 }).method, 'GET', '不是字符串的方法执行时也按缺省处理')
   const denied = secretUsage('action', 'notify', { type: 'notify', title: '{{secret.token}}' }, params)
-  assert.deepEqual([denied.keys, denied.target, denied.errors.map(error => error.field)], [[], null, ['title']])
+  assert.deepEqual([denied.keys, denied.target, denied.request, denied.errors.map(error => error.field)], [[], null, null, ['title']])
 })
 
-test('secretUses / sensitiveItems：同一密钥用于同一目标合并为一项，where 取第一个位置；密钥项排在 html 之前', () => {
+test('secretUses / sensitiveItems：发请求的位置逐条列出（同源也不合并），本机命令合并为一项、where 取第一个位置；密钥项排在 html 之前', () => {
   const ref = '{{secret.token}}'
   const card = base({
     params: { schema: [{ key: 'token', label: ' 接口令牌 ', type: 'secret' }, { key: 'other', type: 'secret' }, { key: 'host', type: 'text' }], values: { host: 'api.example.com' } },
@@ -189,17 +197,24 @@ test('secretUses / sensitiveItems：同一密钥用于同一目标合并为一�
     view: { type: 'html', html: '<p>x</p>' }
   })
   assert.deepEqual(errorsOf(card), [])
-  assert.deepEqual(secretUses(card), [
-    { key: 'token', target: 'https://api.example.com', where: 'sources.a', label: '接口令牌' },
-    { key: 'other', target: 'https://api.example.com', where: 'sources.b', label: 'other' },
-    { key: 'token', target: 'http://10.0.0.2:8080', where: 'sources.c', label: '接口令牌' },
-    { key: 'token', target: 'local-command', where: 'sources.d', label: '接口令牌' },
-    { key: 'token', target: 'https://hooks.example', where: 'rules.r1.actions.1', label: '接口令牌' }
+  assert.deepEqual(secretUses(card).map(({ request, ...rest }) => ({ ...rest, request: request && `${request.type} ${request.method} ${request.url}` })), [
+    { key: 'token', target: 'https://api.example.com', where: 'sources.a', label: '接口令牌', request: 'http GET https://api.example.com/v1' },
+    // 同一个密钥、同一个源、另一个位置：各是各的一项
+    { key: 'other', target: 'https://api.example.com', where: 'sources.b', label: 'other', request: 'http GET https://api.example.com/v2?k={{secret.other}}' },
+    { key: 'token', target: 'https://api.example.com', where: 'sources.b', label: '接口令牌', request: 'http GET https://api.example.com/v2?k={{secret.other}}' },
+    { key: 'token', target: 'http://10.0.0.2:8080', where: 'sources.c', label: '接口令牌', request: 'rss GET http://10.0.0.2:8080/feed?t={{secret.token}}' },
+    { key: 'token', target: 'local-command', where: 'sources.d', label: '接口令牌', request: null },
+    { key: 'token', target: 'https://api.example.com', where: 'onClick', label: '接口令牌', request: 'webhook POST https://api.example.com/hook' },
+    // 规则里的命令也用了这个密钥：并在上面「本机命令」那一项里
+    { key: 'token', target: 'https://hooks.example', where: 'rules.r1.actions.1', label: '接口令牌', request: 'webhook POST https://hooks.example/{{secret.token}}' }
   ])
+  assert.deepEqual(secretUses(card)[0].request, { type: 'http', method: 'GET', url: 'https://api.example.com/v1', headers: { authorization: `Bearer ${ref}` }, body: null })
   const items = sensitiveItems(card)
-  assert.deepEqual(items.map(item => item.kind), ['command', 'webhook', 'command', 'webhook', 'secret', 'secret', 'secret', 'secret', 'secret', 'html'])
-  assert.deepEqual(items.filter(item => item.kind === SECRET_KIND)[0], { kind: 'secret', where: 'sources.a', key: 'token', target: 'https://api.example.com', value: '密钥「接口令牌」 → https://api.example.com' })
+  assert.deepEqual(items.map(item => item.kind), ['command', 'webhook', 'command', 'webhook', 'secret', 'secret', 'secret', 'secret', 'secret', 'secret', 'secret', 'html'])
+  assert.deepEqual(items.filter(item => item.kind === SECRET_KIND)[0], { kind: 'secret', where: 'sources.a', key: 'token', target: 'https://api.example.com', value: '密钥「接口令牌」 → GET https://api.example.com/v1' })
   assert.equal(secretUseText('令牌', SECRET_LOCAL_TARGET), '密钥「令牌」 → 本机命令')
+  assert.equal(secretUseText('令牌', 'https://a.example', { method: 'PUT', url: 'https://a.example/x' }), '密钥「令牌」 → PUT https://a.example/x')
+  assert.equal(secretUseText('令牌', 'https://a.example'), '密钥「令牌」 → https://a.example')
   // 改参数就换了目标；用法不合规的位置不产生条目
   card.params.values.host = 'evil.example'
   assert.equal(secretUses(card)[0].target, 'https://evil.example')

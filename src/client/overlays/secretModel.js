@@ -1,14 +1,14 @@
 /*
- * @Description: 密钥的使用位置（纯函数）：从卡片规格里找出引用了 {{secret.键}} 的位置，说明它会被用到哪个目标、哪些位置不允许使用密钥，以及哪些使用位置还等着用户确认
+ * @Description: 密钥的使用位置（纯函数）：以宿主给的密钥使用项为准列出每一处用法及其确认状态、算出填写密钥时要一并确认的指纹；页面自己从规格里推算的清单只用来提示不允许的位置与尚未保存的修改
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/secretModel.js
  */
-import { pinnedOrigin, SECRET_FIELDS, SECRET_KIND, SECRET_LOCAL_TARGET } from '../../shared/spec.js'
+import { pinnedOrigin, SECRET_FIELDS, SECRET_KIND, SECRET_LOCAL_TARGET, sensitiveItems } from '../../shared/spec.js'
 import { collectRefs, expandParams } from '../../shared/template.js'
 import { t } from '../i18n.js'
 import { toText } from '../widgets/calc.js'
-import { describeWhere, pendingItems } from './authModel.js'
+import { describeWhere, grantedItems, pendingItems } from './authModel.js'
 
 /** 目标地址最多显示这么长：这里只是给人看的提示，完整内容在规格里 */
 const TARGET_MAX = 80
@@ -22,10 +22,11 @@ function typeName (prefix, type) {
 }
 
 /**
- * 这个密钥会被用在哪里。凡是引用了 {{secret.键}} 的位置都列出来，口径与宿主一致（判断用的是同一份 shared/spec.js）：
+ * 页面自己从规格里推算的「这个密钥会被用在哪里」。凡是引用了 {{secret.键}} 的位置都列出来，口径与宿主一致（判断用的是同一份 shared/spec.js）：
  * 只有 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令文本里可以用密钥，
  * 目标是「协议 + 主机 + 端口」或本机命令；其余位置（旧数据里可能有）标成不允许，保存时宿主会拒绝。
- * 和宿主一样先展开参数再看：参数值也是规格的一部分
+ * 和宿主一样先展开参数再看：参数值也是规格的一部分。
+ * 这份清单只用来给提示（不允许的位置、尚未保存的修改），不作为确认的依据：用户确认的是宿主列出的那些项（见 secretPlaces）
  * @param {any} card 卡片规格
  * @param {string} key 密钥参数的键
  * @returns {Array<{ where: string, whereText: string, kind: 'origin' | 'command' | 'dynamic' | 'other', target: string | null, text: string, insecure: boolean, forbidden: boolean, unpinned: boolean }>}
@@ -107,4 +108,53 @@ export function secretUsages (card, key) {
  */
 export function pendingSecretUses (runtime, key) {
   return pendingItems(runtime).filter(item => item.kind === SECRET_KIND && item.key === key)
+}
+
+/**
+ * 设置抽屉里一个密钥参数的「使用位置」。
+ * rows 以宿主给的密钥使用项为准（已确认的在前，待确认的在后）：每一项的文本、指纹都是宿主按已保存的规格算的，
+ * 用户看着它们填写密钥，填写时一并确认的也只能是它们。
+ * hints 是页面自己推算出来、宿主那边没有对应项的位置，只作提示、不参与确认：
+ * 不允许使用密钥的位置（保存时会被拒绝），以及表单里还没保存的修改带来的新用法（保存之后宿主才会列出来，届时另行确认）
+ * @param {any} card 已保存的卡片规格
+ * @param {any} runtime 宿主给的运行时信息
+ * @param {string} key 密钥参数的键
+ * @param {any} [draft] 套上表单里未保存改动之后的规格；缺省就是已保存的那一版
+ * @returns {{
+ *   rows: Array<{ fingerprint: string, where: string, whereText: string, value: string, target: string, state: 'granted' | 'pending', insecure: boolean }>,
+ *   hints: Array<{ where: string, whereText: string, text: string, insecure: boolean, forbidden: boolean, unpinned: boolean, unsaved: boolean, mono: boolean }>
+ * }}
+ */
+export function secretPlaces (card, runtime, key, draft = card) {
+  const mine = item => item.kind === SECRET_KIND && item.key === key
+  const insecure = target => /^http:/i.test(toText(target))
+  const row = state => item => ({ fingerprint: item.fingerprint, where: item.where, whereText: describeWhere(item.where, card), value: item.value, target: toText(item.target), state, insecure: insecure(item.target) })
+  const rows = [...grantedItems(runtime).filter(mine).map(row('granted')), ...pendingItems(runtime).filter(mine).map(row('pending'))]
+  const hints = []
+  for (const usage of secretUsages(draft, key)) {
+    if (!usage.forbidden && !usage.unpinned) continue
+    hints.push({ where: usage.where, whereText: usage.whereText, text: usage.text, insecure: usage.insecure, forbidden: usage.forbidden, unpinned: usage.unpinned, unsaved: false, mono: usage.kind === 'origin' || usage.kind === 'dynamic' })
+  }
+  // 草稿里的用法用同一份 shared/spec.js 算出来，文本与宿主给的逐字相同：对不上的就是宿主还不知道的（没保存的修改）
+  let planned = []
+  try { planned = sensitiveItems(draft).filter(mine) } catch {}
+  for (const item of planned) {
+    const local = item.target === SECRET_LOCAL_TARGET
+    const known = rows.some(entry => (local ? entry.target === SECRET_LOCAL_TARGET : entry.where === item.where && entry.value === item.value))
+    if (!known) hints.push({ where: item.where, whereText: describeWhere(item.where, draft), text: item.value, insecure: insecure(item.target), forbidden: false, unpinned: false, unsaved: true, mono: true })
+  }
+  return { rows, hints }
+}
+
+/**
+ * 填写密钥时要一并确认的指纹：清单上待确认、且有指纹的那些项。
+ * seen 是用户开始填写那一刻清单上待确认项的指纹：给了它，就只确认那时已经摆在眼前的——
+ * 输入的过程中才冒出来的用法（卡片在别处被改了），用户未必留意到，留给他之后单独确认
+ * @param {ReturnType<typeof secretPlaces>['rows']} rows
+ * @param {string[]} [seen]
+ * @returns {string[]}
+ */
+export function secretConfirm (rows, seen) {
+  const list = (Array.isArray(rows) ? rows : []).filter(row => row.state === 'pending' && row.fingerprint).map(row => row.fingerprint)
+  return Array.isArray(seen) ? list.filter(fingerprint => seen.includes(fingerprint)) : list
 }

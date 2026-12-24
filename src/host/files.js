@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { renderDeep } from '../shared/template.js'
+import { expandParams } from '../shared/template.js'
 import { isPlainObject } from '../shared/util.js'
 import { IMAGE_MAX_BYTES, imageTypeOf, resolveFile } from './sources/file.js'
 
@@ -45,8 +45,10 @@ export async function findCardImage ({ card, sourceId, name, authz }) {
     if (!isPlainObject(card) || typeof sourceId !== 'string' || !isSafeImageName(name)) return null
     const source = (Array.isArray(card.sources) ? card.sources : []).find(item => isPlainObject(item) && item.id === sourceId)
     if (!source || source.type !== 'file' || !isPlainObject(source.config)) return null
-    // 与调度器执行时一样先展开参数：目录可以写成 {{params.dir}}
-    const config = renderDeep(source.config, { params: isPlainObject(card.params?.values) ? card.params.values : {} })
+    // 与授权指纹、调度器执行用的是同一个函数：只展开参数（目录可以写成 {{params.dir}}），其余引用保持字面。
+    // 换一种渲染（比如把数据引用变成空串）的话，这里读的目录就不是用户授权时看到的那一个了。
+    // 路径里还留着引用的由 resolveFile 拒绝
+    const config = expandParams(source.config, isPlainObject(card.params?.values) ? card.params.values : {})
     if (!isPlainObject(config) || config.mode !== 'images') return null
     if (authz?.isAllowed(card, { kind: 'file', where: `sources.${sourceId}` }) !== true) return null
     const dir = resolveFile(config.path)

@@ -399,7 +399,7 @@ test('动作表单：七种类型各自的字段；需要授权的类型就地�
   const trusted = '<small class="mc-hintline">只能写死，或用 {{params.参数}} 引用卡片参数；不能引用数据源的数据</small>'
   assert.equal(count(command, trusted), 2, '命令与工作目录：只能写死或引用参数')
   assert.ok(command.includes('</textarea><small class="mc-hintline">只能写死'), '提示紧跟在命令输入框下面')
-  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">命令和工作目录只能写死或引用参数 {{params.x}}；卡片数据以 JSON 形式从标准输入传入</p>'), '命令动作另说明数据从标准输入来')
+  assert.ok(command.includes('<span class="mc-lbl">把卡片数据从标准输入传给命令</span><span class="mc-sp"></span><span class="mc-sw sm" role="switch" aria-checked="false" aria-label="把卡片数据从标准输入传给命令" tabindex="0"></span></div><p class="mc-sub mc-s12 mc-p0">命令和工作目录只能写死或引用参数 {{params.x}}。卡片数据缺省不传给命令；'), '命令动作：数据缺省不传，开关下面另有一句说明')
   assert.equal(/MCX_|环境变量/.test(command), false, '宿主不再通过环境变量传数据，提示里不留变量名')
   assert.equal(command.includes('{{数据源.字段}}'), false, '命令动作没有哪个字段能引用数据源的数据，不出现那句提示')
   const hook = fields({ type: 'webhook', url: 'https://hooks.example.com/{{main.id}}' })

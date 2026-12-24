@@ -73,7 +73,7 @@ export function createCardHooks ({ exists, authz, secrets, engine, runs, history
       // 只在 AI 动手时提醒：用户自己在设置面板里改的，他就在看板前，待授权标记已经在眼前
       if (event.by !== 'ai') continue
       try {
-        // 密钥还没填的不算在「等待授权」里：用户去填写的那一刻就等于确认了它的用法，不需要另外点一次授权
+        // 密钥还没填的不算在「等待授权」里：用户去填写时页面会把这些用法逐条列出来，随填写一并确认，不需要另外提醒一次
         const count = authz?.takeNotice(card, item => !(item.kind === 'secret' && secrets?.has?.(card.id, item.key) !== true)) ?? 0
         if (count > 0) {
           notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址、邮件收件人、密钥的使用位置要你确认后才会执行，自定义页面要你确认后才会显示，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })

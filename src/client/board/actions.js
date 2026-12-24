@@ -383,15 +383,17 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 设置或更换一个密钥参数。值只经过这一次调用，不进仓库、不进提示、不进日志
+   * 设置或更换一个密钥参数。值只经过这一次调用，不进仓库、不进提示、不进日志。
+   * confirm 是设置抽屉里展示给用户的待确认密钥使用项的指纹，随这次填写一并确认；别处调用不带它，就只保存密钥
    * @param {string} id
    * @param {string} key 参数键
    * @param {string} value
+   * @param {string[]} [confirm]
    * @returns {Promise<{ ok: boolean, message?: string }>}
    */
-  async function setSecret (id, key, value) {
+  async function setSecret (id, key, value, confirm) {
     try {
-      const data = await api.setSecret(id, key, value)
+      const data = await api.setSecret(id, key, value, Array.isArray(confirm) ? confirm.filter(item => typeof item === 'string' && item !== '') : [])
       if (isObject(data?.runtime)) store.setRuntime(id, data.runtime)
       else store.setSecretFlag(id, key, true)
       toast(t('secretSavedToast'))

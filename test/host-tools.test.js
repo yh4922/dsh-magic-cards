@@ -219,8 +219,8 @@ test('tools：create 成功返回 id、标题、待授权与待填密钥，创�
   assert.deepEqual(gated.pendingAuth.map(({ fingerprint, ...rest }) => rest), [
     { kind: 'command', where: 'sources.cmd', value: 'git status\nD:/repo' },
     { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://example.com/hook' },
-    // 密钥会被发往哪里如实列出；AI 无法代为确认
-    { kind: 'secret', where: 'sources.main', key: 'token', target: 'https://api.example.com', value: '密钥「令牌」 → https://api.example.com' }
+    // 密钥会被用在哪一次请求里如实列出；AI 无法代为确认
+    { kind: 'secret', where: 'sources.main', key: 'token', target: 'https://api.example.com', value: '密钥「令牌」 → GET https://api.example.com/x' }
   ])
   assert.deepEqual(gated.secrets, ['token'])
   assert.match(gated.note, /填写即视为确认/)

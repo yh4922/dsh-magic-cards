@@ -43,7 +43,9 @@ export default {
       try { pinned = new URL(String(fillSecrets(maskUntrusted(String(template))))) } catch {}
       if (!pinned || pinned.origin !== url.origin) throw new Error(PIN_TEXT)
     }
-    const method = typeof action.method === 'string' && action.method.trim() !== '' ? action.method.trim().toUpperCase() : 'POST'
+    // 方法也从展开参数之后的内容取：带密钥的请求，用户确认的文本里写的就是这一步之后的方法
+    const rawMethod = expand(action.method)
+    const method = typeof rawMethod === 'string' && rawMethod.trim() !== '' ? rawMethod.trim().toUpperCase() : 'POST'
     if (!METHODS.includes(method)) throw new Error(`不支持的请求方法：${method}`)
     const timeoutMs = clampInt(action.timeoutMs, { min: 100, max: WEBHOOK_TIMEOUT_MAX, fallback: WEBHOOK_TIMEOUT_DEFAULT })
     const headers = cleanHeaders(full(action.headers))

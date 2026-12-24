@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/authModel.js
  */
-import { SECRET_KIND } from '../../shared/spec.js'
+import { SECRET_KIND, SECRET_LOCAL_TARGET } from '../../shared/spec.js'
 import { t } from '../i18n.js'
 import { toText } from '../widgets/calc.js'
 import { describeSchedule, durationText } from './detailModel.js'
@@ -18,6 +18,35 @@ export const AUTH_ACTION_TYPES = Object.freeze(['webhook', 'email', 'command'])
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = value => (typeof value === 'string' ? value : '')
+/** 授权对话框里请求头、请求体最多显示这么长：完整内容在规格里，这里只是让用户知道这次请求还带着什么 */
+const REQUEST_DETAIL_MAX = 600
+/** 会带着密钥发请求的类型里，请求体确实会发出去的那几种（html / rss 只发 GET） */
+const BODY_TYPES = ['http', 'webhook']
+
+/** 截短要显示的文本 */
+const clipText = value => (value.length > REQUEST_DETAIL_MAX ? `${value.slice(0, REQUEST_DETAIL_MAX)}…` : value)
+
+/**
+ * 一次请求里除了方法与地址之外还带着什么：请求头（一行一个）与请求体。
+ * 密钥使用的确认范围包括它们（宿主的指纹对整个请求计算），所以在确认对话框里一并摆出来
+ * @param {any} target 数据源的 config 或 webhook 动作
+ * @param {string} type 数据源或动作的类型
+ * @returns {Array<{ label: string, text: string, mono: boolean }>}
+ */
+function requestDetails (target, type) {
+  const rows = []
+  if (!isObject(target)) return rows
+  if (isObject(target.headers) && Object.keys(target.headers).length > 0) {
+    rows.push({ label: t('authHeaders'), text: clipText(Object.keys(target.headers).map(name => `${name}: ${toText(target.headers[name])}`).join('\n')), mono: true })
+  }
+  const body = target.body
+  if (BODY_TYPES.includes(type) && body !== undefined && body !== null && body !== '') {
+    let shown = ''
+    try { shown = typeof body === 'string' ? body : (JSON.stringify(body) ?? '') } catch {}
+    if (shown) rows.push({ label: t('authBody'), text: clipText(shown), mono: true })
+  }
+  return rows
+}
 
 /**
  * 把宿主给的一项授权内容整理成固定形状
@@ -178,6 +207,12 @@ export function authView (item, card) {
     if (cwd) details.push({ label: t('authCwd'), text: cwd, mono: true })
     const timeoutMs = source ? source.config?.timeoutMs : action?.timeoutMs
     if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) details.push({ label: t('authTimeout'), text: t('authTimeoutText', { text: durationText(timeoutMs / 1000) }) })
+    // 命令动作开了「从标准输入传数据」：命令会读到卡片数据，授权时要让用户知道
+    if (action?.stdin === 'data') details.push({ label: t('authStdin'), text: t('authStdinData') })
+  }
+  // 密钥用在一次请求里：方法与地址在正文里，请求头与请求体也在确认范围内
+  if (item.kind === SECRET_KIND && item.target !== SECRET_LOCAL_TARGET) {
+    details.push(...requestDetails(source ? source.config : action, source ? source.type : action?.type))
   }
   if (source) details.push({ label: t('authSchedule'), text: describeSchedule(source.schedule) })
   return {

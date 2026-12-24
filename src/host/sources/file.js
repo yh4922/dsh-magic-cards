@@ -30,13 +30,16 @@ const IMAGES_SCAN_MAX = 2000
 const NAME_ORDER = new Intl.Collator('en', { numeric: true })
 
 /**
- * 解析路径：支持以 ~ 开头表示用户目录，其余按绝对路径处理
+ * 解析路径：支持以 ~ 开头表示用户目录，其余按绝对路径处理。
+ * 交到这里的路径只展开过参数：还留着 {{…}} 说明规格里引用了数据源的数据或密钥，
+ * 那样的路径取决于运行时才知道的值，用户授权时看到的不是真正要读的位置——直接拒绝，不去碰文件系统
  * @param {unknown} raw
  * @returns {string}
  */
 export function resolveFile (raw) {
   if (typeof raw !== 'string' || raw.trim() === '') throw new Error('缺少 path')
   const text = raw.trim()
+  if (text.includes('{{')) throw new Error('path 里有未展开的引用（{{…}}）：文件路径只能写死或引用参数（{{params.x}}），不能引用数据源的数据或密钥')
   const expanded = text === '~' || text.startsWith('~/') || text.startsWith('~\\') ? path.join(os.homedir(), text.slice(1)) : text
   if (!path.isAbsolute(expanded)) throw new Error('path 必须是绝对路径')
   return path.resolve(expanded)

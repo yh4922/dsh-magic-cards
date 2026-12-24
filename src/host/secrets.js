@@ -45,19 +45,42 @@ export function secretRefs (value) {
 }
 
 /**
+ * 要从输出里抹掉的字符串：每个密钥的原值，外加它经 URL 编码后的样子（与原值不同时）——
+ * 密钥放在查询串里发出去，对方回显的地址、报错里带的地址都是编码过的。Base64 等其他编码不处理。
+ * 按长度从长到短排：一个密钥恰好是另一个的前缀时，先换掉短的会把长的切开，露出它的后半截
+ * @param {Iterable<string>} [values] 密钥的真实值
+ * @returns {string[]}
+ */
+function needlesOf (values) {
+  const needles = new Set()
+  for (const value of values ?? []) {
+    if (typeof value !== 'string' || value.length < SCRUB_MIN_CHARS) continue
+    needles.add(value)
+    // 值里有孤立的代理项时无法编码，那种值也不可能以编码的形态出现
+    try { needles.add(encodeURIComponent(value)) } catch {}
+  }
+  return [...needles].sort((a, b) => b.length - a.length)
+}
+
+/** 把文本里出现的每个待抹字符串换成占位符（needles 已按从长到短排好） */
+function replaceNeedles (text, needles) {
+  let out = text
+  for (const needle of needles) {
+    if (out.includes(needle)) out = out.split(needle).join(REDACTED)
+  }
+  return out
+}
+
+/**
  * 把文本里出现的密钥值换成占位符。用于错误信息、命令输出、Webhook 响应这些会被记录或显示的内容：
- * 接口把请求原样回显、或报错里带着完整地址时，密钥不该跟着出去
+ * 接口把请求原样回显、或报错里带着完整地址时，密钥不该跟着出去。
+ * 要截短的文本必须先经过这里再截短：先截短的话，跨在截断处的密钥只剩半截，就认不出来了
  * @param {unknown} text
  * @param {Iterable<string>} [values] 密钥的真实值
  * @returns {string}
  */
 export function scrubText (text, values) {
-  let out = String(text ?? '')
-  for (const value of values ?? []) {
-    if (typeof value !== 'string' || value.length < SCRUB_MIN_CHARS) continue
-    if (out.includes(value)) out = out.split(value).join(REDACTED)
-  }
-  return out
+  return replaceNeedles(String(text ?? ''), needlesOf(values))
 }
 
 /**
@@ -68,10 +91,11 @@ export function scrubText (text, values) {
  * @returns {unknown}
  */
 export function scrubDeep (value, values) {
-  const list = [...(values ?? [])].filter(item => typeof item === 'string' && item.length >= SCRUB_MIN_CHARS)
+  // 只整理一次：每个字符串、每个键名都要过一遍
+  const list = needlesOf(values)
   if (list.length === 0) return value
   const walk = (node, depth) => {
-    if (typeof node === 'string') return scrubText(node, list)
+    if (typeof node === 'string') return replaceNeedles(node, list)
     if (node === null || typeof node !== 'object') return node
     if (depth > SCRUB_MAX_DEPTH) return REDACTED
     if (Array.isArray(node)) return node.map(item => walk(item, depth + 1))
@@ -79,7 +103,7 @@ export function scrubDeep (value, values) {
     for (const key of Object.keys(node)) {
       if (key === '__proto__') continue
       // 两个键脱敏后撞名时后一个盖掉前一个：都是占位符，丢一个不可惜
-      const name = scrubText(key, list)
+      const name = replaceNeedles(key, list)
       if (name !== '__proto__') out[name] = walk(node[key], depth + 1)
     }
     return out

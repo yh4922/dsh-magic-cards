@@ -1,11 +1,11 @@
 /*
- * @Description: 人工授权：本机命令、本地文件、Webhook 地址、邮件收件人按「展开参数后的实际内容」计算指纹，密钥按「键 + 使用目标」计算指纹，自定义 HTML 视图按全文计算指纹，用户确认过的指纹记在 authz.json，内容一变即回到待授权
+ * @Description: 人工授权：本机命令、本地文件、Webhook 地址、邮件收件人按「展开参数后的实际内容」计算指纹，密钥按使用位置逐条计算指纹（键 + 这次请求的方法、地址、请求头、请求体；本机命令为键 + 目标），自定义 HTML 视图按全文计算指纹，用户确认过的指纹记在 authz.json，内容一变即回到待授权
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/authz.js
  */
 import { createHash } from 'node:crypto'
-import { SECRET_KIND, secretUses, secretUseText } from '../shared/spec.js'
+import { SECRET_KIND, SECRET_LOCAL_TARGET, secretUses, secretUseText } from '../shared/spec.js'
 import { expandParams } from '../shared/template.js'
 import { isPlainObject } from '../shared/util.js'
 import { createJsonFile } from './jsonfile.js'
@@ -129,8 +129,9 @@ function describe (kind, expanded) {
 
 /**
  * 列出一张卡片里需要人工授权的内容。value 是展开参数后的实际内容（密钥引用与数据引用保持字面）。
- * 定位与顺序和 shared/spec.js 的 sensitiveItems 一致：数据源、点击事件、规则动作、按钮动作、密钥的使用目标、自定义页面。
- * 密钥项按「键 + 目标」算指纹：同一个密钥发往同一个源（或都用在本机命令里）只需确认一次，换了目标就是新的一项。
+ * 定位与顺序和 shared/spec.js 的 sensitiveItems 一致：数据源、点击事件、规则动作、按钮动作、密钥的使用位置、自定义页面。
+ * 密钥项按使用位置逐条列出：发请求的位置对「键 + 这次请求在只展开参数之后的完整形态」（类型、方法、地址、请求头、请求体）算指纹，
+ * 带密钥的请求内容一变就要重新确认；用在本机命令里的仍按「键 + 目标」算，合并成一项（命令内容由 command 类授权覆盖）。
  * @param {unknown} card
  * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'secret' | 'html', where: string, value: string, fingerprint: string, key?: string, target?: string }>}
  */
@@ -164,7 +165,8 @@ export function describeItems (card) {
     if (isPlainObject(child) && child.type === 'button') addAction(child.action, `view.children.${index}.action`)
   })
   for (const use of secretUses(card)) {
-    out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target), fingerprint: fingerprintOf(SECRET_KIND, { key: use.key, target: use.target }) })
+    const content = use.request === null ? { key: use.key, target: use.target } : { key: use.key, ...use.request }
+    out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target, use.request), fingerprint: fingerprintOf(SECRET_KIND, content) })
   }
   // 自定义页面不做模板展开：页面里的 {{…}} 由页面端在渲染时处理，授权的对象就是规格里的原文
   if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
@@ -242,7 +244,8 @@ export function createAuthz ({ file, devlog, now = Date.now } = {}) {
   /**
    * 某项敏感内容是否已获用户授权。
    * 只用 item 的种类与定位：指纹当场按卡片的当前内容重算，调用方传进来的 value / fingerprint 不作数。
-   * 密钥项按键与目标找（同一个定位上可能有好几项，定位只是「第一个用到它的地方」）。
+   * 密钥项：发请求的位置按「键 + 定位 + 目标」找（同一个源上的另一个位置不算）；用在本机命令里的按「键 + 目标」找
+   * （那一项是合并的，定位只是「第一个用到它的地方」）。
    * @param {unknown} card 所属卡片
    * @param {{ kind: string, where?: string, key?: string, target?: string } | null} item
    * @returns {boolean}
@@ -251,7 +254,9 @@ export function createAuthz ({ file, devlog, now = Date.now } = {}) {
     if (!isPlainObject(card) || typeof card.id !== 'string' || !isPlainObject(item)) return false
     const current = describeItems(card).find(entry => {
       if (entry.kind !== item.kind) return false
-      return item.kind === SECRET_KIND ? entry.key === item.key && entry.target === item.target : entry.where === item.where
+      if (item.kind !== SECRET_KIND) return entry.where === item.where
+      if (entry.key !== item.key || entry.target !== item.target) return false
+      return item.target === SECRET_LOCAL_TARGET || entry.where === item.where
     })
     return Boolean(current) && granted(card.id, current.fingerprint)
   }

@@ -511,29 +511,39 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
   }
 
   /**
-   * 填写密钥参数。引用了它的数据源立即重跑。
-   * 用户亲手填写即视为确认了这个密钥此刻的全部用法（页面在输入框上方列着它会被发往哪里），所以同时为它当前的使用目标授权；
-   * 之后规格变了、密钥要发往新的目标，那是新的一项待授权
+   * 填写密钥参数。引用了它、且使用位置已确认的数据源立即重跑。
+   * 页面在输入框上方列着这个密钥会被用在哪里，用户看着这份清单填写就等于确认了清单上的用法——但只限清单上的：
+   * confirm 是页面实际展示给用户的那些密钥使用项的指纹，只授权其中此刻仍是这张卡片、这个键的待授权密钥项的那几个。
+   * 不按「保存那一刻规格里的全部用法」授权：用户看完清单到点下保存之间，AI 可能已经改了卡片、加了新的目标。
+   * 不带 confirm（或为空）只保存密钥，一项都不授权
    * @param {string} id
    * @param {string} key params.schema 里类型为 secret 的参数
    * @param {unknown} value 非空字符串
+   * @param {unknown} [confirm] 指纹数组
    * @returns {Promise<{ runtime: object }>}
    */
-  async function setSecret (id, key, value) {
+  async function setSecret (id, key, value, confirm) {
     const card = mustGet(id)
     if (!secrets) throw cardError(ERR.BAD_REQUEST, '密钥功能未启用')
     mustSecretKey(card, key)
     if (typeof value !== 'string' || value === '') throw cardError(ERR.BAD_REQUEST, 'value 必须是非空字符串；清除密钥请用 DELETE')
+    if (confirm !== undefined && confirm !== null && !(Array.isArray(confirm) && confirm.every(item => typeof item === 'string'))) {
+      throw cardError(ERR.BAD_REQUEST, 'confirm 必须是字符串数组：页面上展示给用户的那些密钥使用项的指纹')
+    }
+    const wanted = new Set(Array.isArray(confirm) ? confirm.filter(item => item !== '') : [])
     try {
       await secrets.set(card.id, key, value)
     } catch (err) {
       // 原因都是说得清的（超长、后端写入失败），按入参错误报给页面，不带值
       throw cardError(ERR.BAD_REQUEST, err?.message || '密钥保存失败')
     }
-    if (authz) {
-      const mine = authz.pending(card).filter(item => item.kind === SECRET_KIND && item.key === key).map(item => item.fingerprint)
+    // 保存是异步的，期间卡片可能又被改过：按此刻的规格核对。卡片已被删掉时沿用入口处取到的那一份（下面的各步对不存在的卡片都是空操作）
+    const latest = store.get(card.id) ?? card
+    if (authz && wanted.size > 0) {
+      // 三个条件都要满足：指纹是页面展示过的、此刻仍是这张卡片这个键的待授权项、种类确为密钥使用
+      const mine = authz.pending(latest).filter(item => item.kind === SECRET_KIND && item.key === key && wanted.has(item.fingerprint)).map(item => item.fingerprint)
       if (mine.length > 0) {
-        const { granted } = authz.grant(card, mine)
+        const { granted } = authz.grant(latest, mine)
         if (granted > 0) log('authz.grant', { cardId: card.id, granted, by: 'secret' })
       }
     }
@@ -542,7 +552,7 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
     scheduler?.recheckSecrets?.(card.id, key)
     notify('secret', { ids: [card.id] })
     await scheduler?.wait?.(card.id)
-    return { runtime: runtimeOf(card) }
+    return { runtime: runtimeOf(latest) }
   }
 
   /**

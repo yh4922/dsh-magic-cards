@@ -110,14 +110,15 @@ function savedResult (entry, verb) {
   const notes = [`卡片已${verb}，可在左侧「魔法卡片」看板查看。数据源在后台取数，用 ${TOOL_PREFIX}get 可以看到运行状态。`]
   // 授权与填密钥只能由用户本人在看板上完成，这里没有、也不会有对应的工具：如实告诉模型，免得它去找别的办法
   const html = pendingAuth.some(item => item?.kind === 'html')
-  // 密钥的使用位置：密钥还没填的，用户去填的那一刻就等于确认了；已经填过的（多半是这次修改换了目标）要用户另外确认一次
+  // 密钥的使用位置：密钥还没填的，用户填写时页面会把清单摆在眼前、连同填写一并确认；
+  // 已经填过的（多半是这次修改换了目标，或改了带密钥的请求的方法、地址、请求头、请求体）要用户另外确认一次
   const secretUses = pendingAuth.filter(item => item?.kind === 'secret' && !secrets.includes(item.key))
   const others = pendingAuth.filter(item => item?.kind !== 'html' && item?.kind !== 'secret')
   if (others.length > 0) notes.push(`有 ${others.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里这些项的 value 原文告诉用户。`)
-  if (secretUses.length > 0) notes.push(`有 ${secretUses.length} 项密钥的使用位置要用户本人在看板上确认（你无法代为确认）：${secretUses.map(item => item.value).join('；')}。确认之前，用到这些密钥的数据源与动作不会执行，请如实告诉用户密钥会被用在哪里。`)
+  if (secretUses.length > 0) notes.push(`有 ${secretUses.length} 项密钥的使用位置要用户本人在看板上确认（你无法代为确认）：${secretUses.map(item => item.value).join('；')}。确认之前，用到这些密钥的数据源与动作不会执行，请如实告诉用户密钥会被用在哪里。带密钥的请求每改一次方法、地址、请求头或请求体，都要用户重新确认。`)
   // 自定义页面的全文很长，不必复述，但必须说清它现在还不会显示
   if (html) notes.push('这张卡片用的是自定义 HTML 视图：要用户本人在看板上确认一次之后才会显示（你无法代为确认），请明确告诉用户；页面内容每次改动都要重新确认。')
-  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）；填写时会列出它将被用在哪里，填写即视为确认。`)
+  if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）；填写时会列出它将被用在哪里，填写即视为确认列出的这些用法。`)
   return { ok: true, id: card.id, title: card.title, layout: card.layout, pendingAuth, secrets, note: notes.join('') }
 }
 

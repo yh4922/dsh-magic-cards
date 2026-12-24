@@ -1032,7 +1032,10 @@ test('routes：PUT / DELETE /cards/:id/secrets/:key——填好后数据源立�
   assert.deepEqual(r.json.data.runtime.status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' })
   assert.equal(requests.length, 0, '缺密钥时一个请求都没发')
 
-  r = await tracked('PUT', `/cards/${id}/secrets/token`, { value: SECRET })
+  // 页面把展示给用户的密钥使用项的指纹一并交上来（confirm）：只有它们随这次填写授权
+  const confirm = r.json.data.runtime.pendingAuth.filter(item => item.kind === 'secret').map(item => item.fingerprint)
+  assert.equal(confirm.length, 1)
+  r = await tracked('PUT', `/cards/${id}/secrets/token`, { value: SECRET, confirm })
   assert.equal(r.status, 200, r.text)
   assert.deepEqual(Object.keys(r.json.data), ['runtime'])
   assert.deepEqual(r.json.data.runtime.secrets, { token: true })

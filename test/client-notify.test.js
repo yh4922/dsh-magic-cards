@@ -503,10 +503,13 @@ test('密钥：值只放在那一次请求体里，不进仓库状态、轻提�
   }
   // 接口封装：路径、方法、请求体
   await api.setSecret('c 1', 'api/key', SECRET)
+  await api.setSecret('c_1', 'token', SECRET, ['fp_a', 'fp_b'])
   await api.clearSecret('c_1', 'token')
   const base = '/api/dsh-magic-cards'
   assert.deepEqual(bodies, [
-    { url: `${base}/cards/c%201/secrets/api%2Fkey`, method: 'PUT', type: 'application/json', body: { value: SECRET } },
+    // confirm 是页面展示过的待确认密钥使用项的指纹：不给就是空数组，宿主只保存不授权
+    { url: `${base}/cards/c%201/secrets/api%2Fkey`, method: 'PUT', type: 'application/json', body: { value: SECRET, confirm: [] } },
+    { url: `${base}/cards/c_1/secrets/token`, method: 'PUT', type: 'application/json', body: { value: SECRET, confirm: ['fp_a', 'fp_b'] } },
     { url: `${base}/cards/c_1/secrets/token`, method: 'DELETE', type: undefined, body: undefined }
   ])
 

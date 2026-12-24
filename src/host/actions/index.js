@@ -5,7 +5,7 @@
  * @FilePath: /src/host/actions/index.js
  */
 import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage } from '../../shared/spec.js'
-import { expandParams, expandSecrets, renderDeep } from '../../shared/template.js'
+import { expandParams, expandSecrets, renderRest } from '../../shared/template.js'
 import { deepEqual, isPlainObject } from '../../shared/util.js'
 import { GATED_ACTION_TYPES, locate } from '../authz.js'
 import { scrubDeep, scrubText, SMTP_PASSWORD } from '../secrets.js'
@@ -124,10 +124,13 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
     // 抹掉结果里的密钥值：这张卡片的全部密钥，加上 SMTP 密码
     const hidden = [...(secrets?.values(card.id) ?? []), secrets?.get(null, SMTP_PASSWORD)].filter(Boolean)
     // 展开分两步，第一步与授权指纹共用 expandParams：指纹算的是这一步之后的内容，执行的也必须从这一步的结果出发。
-    // 第二步再放进数据与密钥。card 放在最前：万一有数据源也叫 card，以数据为准，与页面端渲染视图时一致
+    // 第二步再放进数据与密钥，参数引用不再动（renderRest）：参数只展开一次，参数值里夹着的 {{params.y}} 是字面。
+    // card 放在最前：万一有数据源也叫 card，以数据为准，与页面端渲染视图时一致
     const restScope = { card: { id: card.id, title: card.title ?? '' }, ...sourceData, secret }
     const expand = value => expandParams(value, params)
-    const full = value => renderDeep(expand(value), restScope)
+    const full = value => renderRest(expand(value), restScope)
+    /** 抹掉文本里这张卡片的密钥值。动作模块在截短输出之前先调用它：先截短的话，跨在截断处的密钥只剩半截，就认不出来了 */
+    const scrub = text => scrubText(text, hidden)
     // 「可信」的展开：参数之后只再展开密钥，其余引用一个字节都不动——真正执行的内容与用户确认过的只差密钥的真实值
     const trusted = value => expandSecrets(expand(value), secret)
     const env = {
@@ -139,10 +142,11 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
       deps,
       full,
       trusted,
+      scrub,
       // 分步的展开，给需要在两步之间做检查的动作用（webhook 要在展开参数之后、放进数据之前钉住地址的源）。
-      // 第一步只能做一次：参数值里若恰好写着 {{params.y}}，再展开一遍得到的就不是授权时看到的内容了
+      // 第一步只能做一次：参数值里若恰好写着 {{params.y}}，再展开一遍得到的就不是授权时看到的内容了；第二步因此不碰参数引用
       expand,
-      fillRest: expanded => renderDeep(expanded, restScope),
+      fillRest: expanded => renderRest(expanded, restScope),
       fillSecrets: expanded => expandSecrets(expanded, secret),
       requireTrusted: (value, label) => {
         // 按展开参数之后的内容查：参数值里夹带的数据引用同样不行
@@ -184,9 +188,10 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
     const missing = keys.find(key => typeof secret[key] !== 'string' || secret[key] === '')
     if (missing !== undefined) return finish({ ok: false, message: `密钥「${labelOf(card, missing)}」未设置` })
     if (keys.length > 0 && !bypassAuth) {
-      // 密钥发到哪里要用户确认过：AI 改卡后把已填的密钥指向另一台主机，在用户点头之前不能带着它发请求
+      // 密钥用在哪一次请求里要用户确认过：AI 改卡后把已填的密钥指向另一台主机、或在同一个源上换了接口与请求内容，
+      // 在用户点头之前都不能带着它发请求。按位置核对：指纹按卡片在 where 上的当前内容重算
       let waiting = keys[0]
-      try { waiting = keys.find(key => authz?.isAllowed(card, { kind: SECRET_KIND, key, target: usage.target }) !== true) } catch {}
+      try { waiting = keys.find(key => authz?.isAllowed(card, { kind: SECRET_KIND, key, target: usage.target, where }) !== true) } catch {}
       if (waiting !== undefined) return finish({ ok: false, pending: true, message: `密钥「${labelOf(card, waiting)}」的使用位置待确认` })
     }
     // 最后一道：密钥的真实值若改变了地址的源（比如值里带着 @ 或 /），请求就不是发往用户确认过的地方了
@@ -203,7 +208,8 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
       const clean = scrubDeep(isPlainObject(result) ? result : { ok: false, message: '动作没有返回结果' }, hidden)
       return finish({ ...clean, ok: clean.ok === true, message: String(clean.message ?? '') })
     } catch (err) {
-      return finish({ ok: false, message: scrubText(String(err?.message || err).slice(0, ERROR_MAX), hidden) })
+      // 先脱敏再截断
+      return finish({ ok: false, message: scrubText(String(err?.message || err), hidden).slice(0, ERROR_MAX) })
     } finally {
       inflight.delete(controller)
     }

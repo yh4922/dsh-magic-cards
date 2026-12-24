@@ -382,8 +382,8 @@ test('sensitiveItems：命令、文件、Webhook、邮件四种来源', () => {
     { kind: 'email', where: 'rules.r1.actions.2', value: 'a@example.com,b@example.com' },
     { kind: 'email', where: 'rules.r2.actions.0', value: 'ops@example.com' },
     { kind: 'command', where: 'rules.r2.actions.1', value: 'restart.cmd' },
-    // 密钥发往哪个源也要确认：排在其余各项之后，带键与目标
-    { kind: 'secret', where: 'rules.r1.actions.1', key: 'key', target: 'https://hooks.example', value: '密钥「key」 → https://hooks.example' }
+    // 密钥用在哪一次请求里也要确认：排在其余各项之后，带键与目标，文本写出方法与地址
+    { kind: 'secret', where: 'rules.r1.actions.1', key: 'key', target: 'https://hooks.example', value: '密钥「key」 → POST https://hooks.example/{{secret.key}}' }
   ])
   assert.deepEqual(card.rules[0].actions[2].to, ['b@example.com', 'a@example.com'], '排序不改动规格本身')
 })

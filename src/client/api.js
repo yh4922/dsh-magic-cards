@@ -235,14 +235,16 @@ export function revokeCard (id, target = {}) {
 const secretPath = (id, key) => cardPath(id, `/secrets/${encodeURIComponent(key)}`)
 
 /**
- * 设置或更换一个密钥参数。值只放在这一次请求体里
+ * 设置或更换一个密钥参数。值只放在这一次请求体里。
+ * confirm 是页面展示给用户的那些待确认的密钥使用项的指纹：宿主只为它们授权，不带则只保存密钥
  * @param {string} id
  * @param {string} key 参数键
  * @param {string} value
+ * @param {string[]} [confirm]
  * @returns {Promise<{ runtime?: any }>}
  */
-export function setSecret (id, key, value) {
-  return request(secretPath(id, key), { method: 'PUT', body: { value } })
+export function setSecret (id, key, value, confirm = []) {
+  return request(secretPath(id, key), { method: 'PUT', body: { value, confirm } })
 }
 
 /**

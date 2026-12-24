@@ -287,6 +287,7 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 .mcx .mc-kv { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: 13px; }
 .mcx .mc-kv dt { color: var(--mc-sub); }
 .mcx .mc-kv dd { margin: 0; min-width: 0; font-variant-numeric: tabular-nums; }
+.mcx .mc-kv dd.mc-mono { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mcx .mc-note { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border-radius: 10px; background: color-mix(in oklch, var(--mc-warn) 14%, transparent); color: var(--mc-warn-ink); font-size: 13px; line-height: 1.5; }
 .mcx .mc-note .mc-i { margin-top: 1px; }
 

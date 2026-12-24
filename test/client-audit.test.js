@@ -388,12 +388,12 @@ function secretCard (extra = {}) {
   }, { now: NOW })
 }
 
-// 宿主给的授权项：密钥使用按「密钥 × 目标」各出一条，where 是第一个用到它的位置
-const S_API = { kind: 'secret', where: 'sources.api', key: 'token', target: 'https://api.example.com', value: '密钥「接口令牌」 → https://api.example.com', fingerprint: 'fp_s_api' }
-const S_OLD = { kind: 'secret', where: 'sources.old', key: 'token', target: 'http://10.0.0.2:8080', value: '密钥「接口令牌」 → http://10.0.0.2:8080', fingerprint: 'fp_s_old' }
+// 宿主给的授权项：密钥使用按位置逐条给（文本写出方法与地址）；用在本机命令里的合并成一条，where 是第一个用到它的位置
+const S_API = { kind: 'secret', where: 'sources.api', key: 'token', target: 'https://api.example.com', value: '密钥「接口令牌」 → GET https://api.example.com/v1/usage', fingerprint: 'fp_s_api' }
+const S_OLD = { kind: 'secret', where: 'sources.old', key: 'token', target: 'http://10.0.0.2:8080', value: '密钥「接口令牌」 → GET http://10.0.0.2:8080/usage?key={{secret.token}}', fingerprint: 'fp_s_old' }
 const S_CMD = { kind: 'secret', where: 'sources.cmd', key: 'token', target: 'local-command', value: '密钥「接口令牌」 → 本机命令', fingerprint: 'fp_s_cmd' }
 const C_CMD = { kind: 'command', where: 'sources.cmd', value: 'usage --token {{secret.token}}', fingerprint: 'fp_cmd' }
-const S_HOOK = { kind: 'secret', where: 'rules.r1.actions.0', key: 'spare', target: 'https://hooks.example.com', value: '密钥「备用令牌」 → https://hooks.example.com', fingerprint: 'fp_s_hook' }
+const S_HOOK = { kind: 'secret', where: 'rules.r1.actions.0', key: 'spare', target: 'https://hooks.example.com', value: '密钥「备用令牌」 → POST https://hooks.example.com/x', fingerprint: 'fp_s_hook' }
 const W_HOOK = { kind: 'webhook', where: 'rules.r1.actions.0', value: 'https://hooks.example.com/x', fingerprint: 'fp_hook' }
 
 /** 渲染只有一张卡片的看板，可带浮层 */
@@ -418,7 +418,8 @@ test('密钥使用的授权（模型）：单独一类，带着密钥键与目�
     ['secret', '密钥使用', '数据源 cmd', S_CMD.value, false, 'authSecretRisk', false],
     ['command', '本机命令', '数据源 cmd', C_CMD.value, true, 'authCommandRisk', false]
   ], '类型名「密钥使用」，位置说明沿用现有的定位文案，内容是宿主给的可读文本；目标是 http 时另有醒目提示')
-  assert.deepEqual(views[0].details, [{ label: '执行计划', text: '每 30 分钟' }])
+  assert.deepEqual(views[0].details, [{ label: '请求头', text: 'Authorization: Bearer {{secret.token}}', mono: true }, { label: '执行计划', text: '每 30 分钟' }], '确认范围包括请求头与请求体：一并摆出来')
+  assert.deepEqual(views[2].details.map(row => row.label), ['执行计划'], '用在本机命令里的没有请求可言')
   assert.equal(new Set(views.map(view => view.key)).size, 4, '同一位置上的两项各有各的 key')
   assert.equal(authTitle([views[0]], '接口用量'), '允许这张卡片把密钥用到这个目标？')
   assert.equal(authTitle(views, '接口用量'), '「接口用量」有 4 项内容等待授权')
@@ -463,8 +464,8 @@ test('密钥使用的授权（操作）：只有密钥使用待确认时也能�
   const api = {
     listCards: async () => ({ list: [] }),
     createCard: async () => ({}),
-    // 宿主在保存密钥时自动确认当时的使用位置，并把最新的运行时信息带回来
-    setSecret: async (id, key, value) => { calls.push(['setSecret', id, key, value]); return { runtime: runtimeOf({ pendingAuth: [C_CMD], authorized: [S_API, S_OLD, S_CMD], secrets: { token: true } }) } },
+    // 宿主在保存密钥时只确认页面交上来的那几项（confirm），并把最新的运行时信息带回来
+    setSecret: async (id, key, value, confirm) => { calls.push(['setSecret', id, key, value, confirm]); return { runtime: runtimeOf({ pendingAuth: [C_CMD], authorized: [S_API, S_OLD, S_CMD], secrets: { token: true } }) } },
     authorizeCard: async (id, fingerprints) => { calls.push(['authorizeCard', id, fingerprints]); return { runtime: runtimeOf({ pendingAuth: [], authorized: [S_API, S_OLD, S_CMD, C_CMD], secrets: { token: true } }) } }
   }
   const store = createBoardStore({ api, initial: { status: 'ready', list: [{ card, runtime: runtimeOf({ pendingAuth: [S_API, S_OLD, S_CMD], secrets: { token: false } }) }] }, storage: null })
@@ -473,10 +474,10 @@ test('密钥使用的授权（操作）：只有密钥使用待确认时也能�
   assert.deepEqual(store.getState().overlay, { kind: 'auth', id: 'c_api' })
   store.closeOverlay()
 
-  assert.deepEqual(await actions.setSecret('c_api', 'token', 's3cr3t'), { ok: true })
-  assert.deepEqual(calls.at(-1), ['setSecret', 'c_api', 'token', 's3cr3t'])
+  assert.deepEqual(await actions.setSecret('c_api', 'token', 's3cr3t', ['fp_s_api', 'fp_s_old', 'fp_s_cmd']), { ok: true })
+  assert.deepEqual(calls.at(-1), ['setSecret', 'c_api', 'token', 's3cr3t', ['fp_s_api', 'fp_s_old', 'fp_s_cmd']], '展示过的待确认项的指纹随值一起交给接口')
   const after = store.getEntry('c_api').runtime
-  assert.deepEqual(pendingSecretUses(after, 'token'), [], '保存时的使用位置已由宿主确认')
+  assert.deepEqual(pendingSecretUses(after, 'token'), [], '交上去的使用位置已由宿主确认')
   assert.deepEqual(after.authorized.map(item => item.fingerprint), ['fp_s_api', 'fp_s_old', 'fp_s_cmd'])
   assert.equal(after.secrets.token, true)
   assert.equal(JSON.stringify(store.getState()).includes('s3cr3t'), false, '密钥的值不进仓库')
@@ -494,11 +495,12 @@ test('密钥使用的授权（界面）：授权对话框、卡片、设置抽�
   assert.ok(dialog.includes('<h2 id="mcx-auth-title">「接口用量」有 3 项内容等待授权</h2>'))
   const items = [...dialog.matchAll(/<div class="mc-authi"><label class="mc-row"><input class="mc-ck" type="checkbox" checked=""\/><span class="(mc-tag \w+)">([^<]+)<\/span><span>([^<]+)<\/span><\/label><pre class="mc-code full" tabindex="0" aria-label="([^"]+)">([\s\S]*?)<\/pre>/g)].map(match => match.slice(1))
   assert.deepEqual(items, [
-    ['mc-tag warn', '密钥使用', '数据源 api', '密钥使用的完整内容', '密钥「接口令牌」 → https://api.example.com'],
+    ['mc-tag warn', '密钥使用', '数据源 api', '密钥使用的完整内容', '密钥「接口令牌」 → GET https://api.example.com/v1/usage'],
     ['mc-tag warn', '密钥使用', '数据源 old', '密钥使用的完整内容', '密钥「&lt;b&gt;接口令牌&lt;/b&gt;」 → http://10.0.0.2:8080'],
     ['mc-tag err', '本机命令', '数据源 cmd', '本机命令的完整内容', 'usage --token {{secret.token}}']
   ], '内容只当纯文本')
-  assert.equal(count(dialog, '<span>这张卡片要把你已填的密钥用到上面的目标。确认前不会发送。</span>'), 2)
+  assert.equal(count(dialog, '<span>这张卡片要在上面这次请求（或本机命令）里使用你已填的密钥。确认的是这一次请求的方法、地址、请求头与请求体，其中任何一处改动都要重新确认；确认前不会发送。</span>'), 2)
+  assert.ok(dialog.includes('<dl class="mc-kv"><dt>请求头</dt><dd class="mc-mono">Authorization: Bearer {{secret.token}}</dd><dt>执行计划</dt><dd>每 30 分钟</dd></dl>'), '请求头也在确认范围内，摆在内容下面')
   assert.equal(count(dialog, '<div class="mc-note err" role="note">'), 1, '只有目标是 http 的那一项另有提示')
   assert.match(dialog, /http:\/\/10\.0\.0\.2:8080<\/pre>.*?<div class="mc-note err" role="note"><svg.*?<\/svg><span>这个目标是 http 地址，连接不加密：密钥会以明文在网络上传输，路上的任何人都可能看到。除非是你信任的内网地址，否则不要确认。<\/span><\/div><\/div><div class="mc-authi">/)
   const single = overlayOf(boardWith(card, runtimeOf({ pendingAuth: [S_CMD] }), { overlay: { kind: 'auth', id: 'c_api' } }))
@@ -513,23 +515,29 @@ test('密钥使用的授权（界面）：授权对话框、卡片、设置抽�
   assert.ok(pendingCard.includes('<button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权</button>'))
   assert.equal(count(pendingCard, 'data-act="auth"'), 2, '标题栏上的标签与底部的「查看并授权」')
 
-  // 设置抽屉：密钥参数旁说明有新的使用位置待确认，并给出打开授权对话框的入口；数据源旁的授权标记照常
-  const settings = overlayOf(boardWith(card, runtimeOf({ pendingAuth: [S_OLD], authorized: [S_API], secrets: { token: true, spare: true } }), { overlay: { kind: 'settings', id: 'c_api' } }))
+  // 设置抽屉：使用位置以宿主给的密钥使用项为准，逐条带着确认状态；密钥已填而仍有待确认的用法时另给提示与打开授权对话框的入口；数据源旁的授权标记照常
+  const settings = overlayOf(boardWith(card, runtimeOf({ pendingAuth: [S_OLD], authorized: [S_API, S_CMD, S_HOOK], secrets: { token: true, spare: true } }), { overlay: { kind: 'settings', id: 'c_api' } }))
   assert.equal(count(settings, '有新的使用位置待确认'), 1, '只在有待确认使用位置的那个密钥旁边')
   assert.match(settings, /<span>接口令牌<\/span><div class="mc-use">.*?<\/div><div class="mc-row"><span class="mc-tag warn">有新的使用位置待确认<\/span><button class="mc-btn sm" type="button">查看并授权<\/button><\/div><div class="mc-secret">/)
-  assert.match(settings, /<li><span>数据源 api<\/span><b class="mc-mono">发送到 https:\/\/api\.example\.com<\/b><\/li><li><span>数据源 old<\/span><b class="mc-mono">发送到 http:\/\/10\.0\.0\.2:8080<\/b><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>数据源 cmd<\/span><b>传给本机命令<\/b><\/li>/, '使用位置的目标与授权项里的目标同一个写法')
+  assert.match(settings, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 api<\/span><b class="mc-mono">密钥「接口令牌」 → GET https:\/\/api\.example\.com\/v1\/usage<\/b><span class="mc-tag ok">已确认<\/span><\/li><li><span>数据源 cmd<\/span><b class="mc-mono">密钥「接口令牌」 → 本机命令<\/b><span class="mc-tag ok">已确认<\/span><\/li><li><span>数据源 old<\/span><b class="mc-mono">密钥「接口令牌」 → GET http:\/\/10\.0\.0\.2:8080\/usage\?key=\{\{secret\.token\}\}<\/b><span class="mc-tag warn">待确认<\/span><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><\/ul><span>填写前请逐条确认上面的用法[^<]*<\/span><\/div>/, '逐条显示宿主给的文本、位置与确认状态：已确认的在前，待确认的在后')
+  assert.equal(settings.includes('不在确认范围内'), false, '已保存的规格与宿主给的清单对得上：没有额外的提示')
   assert.match(settings, /<span class="mc-mono">old<\/span> · HTTP 接口<\/span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权<\/button>/)
   assert.match(settings, /<span class="mc-mono">api<\/span> · HTTP 接口<\/span><span class="mc-tag ok"><svg.*?<\/svg>已授权<\/span><button class="mc-a mc-linkbtn" type="button">撤销授权<\/button>/)
-  const settled = overlayOf(boardWith(card, runtimeOf({ authorized: [S_API, S_OLD], secrets: { token: true } }), { overlay: { kind: 'settings', id: 'c_api' } }))
+  const settled = overlayOf(boardWith(card, runtimeOf({ authorized: [S_API, S_OLD, S_CMD, S_HOOK], secrets: { token: true } }), { overlay: { kind: 'settings', id: 'c_api' } }))
   assert.equal(settled.includes('有新的使用位置待确认'), false)
+  // 密钥还没填：待确认是常态（填写时一并确认），不另给「有新的使用位置」的提示
+  const unset = overlayOf(boardWith(card, runtimeOf({ pendingAuth: [S_API, S_OLD, S_CMD, S_HOOK], secrets: { token: false, spare: false } }), { overlay: { kind: 'settings', id: 'c_api' } }))
+  assert.equal(unset.includes('有新的使用位置待确认'), false)
+  assert.equal(count(unset, '<span class="mc-tag warn">待确认</span>'), 4)
 
-  // 旧数据里用在不允许的位置：标红说明保存时会被拒绝
+  // 旧数据里用在不允许的位置：宿主那边没有对应的项，由页面单列出来标红，说明保存时会被拒绝
   const legacy = secretCard({
     sources: [{ id: 'api', type: 'http', config: { url: 'https://{{api.host}}/x?k={{secret.token}}' }, schedule: { mode: 'manual' } }],
     onClick: { type: 'email', to: 'a@x.com', subject: 's', text: '令牌 {{secret.token}}' },
     rules: []
   })
   const flagged = overlayOf(boardWith(legacy, runtimeOf(), { overlay: { kind: 'settings', id: 'c_api' } }))
+  assert.ok(flagged.includes('<div class="mc-use"><span>以下位置不在确认范围内：</span><ul><li><span>数据源 api</span>'))
   assert.match(flagged, /<li><span>数据源 api<\/span><b class="mc-mono">发送到 https:\/\/\{\{api\.host\}\}\/x\?k=\{\{secret\.token\}\}（地址运行时才确定）<\/b><span class="mc-tag err"><svg.*?<\/svg>地址的协议、主机和端口必须写死或来自参数，保存时会被拒绝<\/span><\/li><li><span>点击卡片时<\/span><b>用于发送邮件<\/b><span class="mc-tag err"><svg.*?<\/svg>这个位置不允许使用密钥，保存时会被拒绝<\/span><\/li>/)
 
   // 详情抽屉：数据源页签里显示待确认的原因，并能从这里打开授权对话框
@@ -614,9 +622,9 @@ test('规则编辑器不提供页面端动作：下拉里没有「打开详情�
   assert.match(renderRules(card, { open: 0, errors: mapped.fields }), /<option value="link" selected="">打开链接<\/option><\/select><small class="mc-ferr" role="alert"><svg.*?<\/svg>告警规则的动作不能是 link<\/small>/)
 })
 
-test('命令动作的提示：数据从标准输入传入，不再列环境变量名', () => {
+test('命令动作的提示：数据缺省不传、打开开关才从标准输入传入，不再列环境变量名', () => {
   const command = renderToStaticMarkup(createElement(ui.ActionFields, { form: ui.actionToForm({ type: 'command', command: 'deploy' }), onChange: noop, errors: {}, prefix: 'x', label: '动作', rule: true }))
-  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">命令和工作目录只能写死或引用参数 {{params.x}}；卡片数据以 JSON 形式从标准输入传入</p>'))
+  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">命令和工作目录只能写死或引用参数 {{params.x}}。卡片数据缺省不传给命令；打开上面的开关后以 JSON 形式从标准输入传入。不带脚本参数的解释器（python、node、sh 等）会把标准输入当脚本执行，这类命令不要打开。</p>'))
   assert.equal(/MCX_|环境变量|environment variable/i.test(command), false)
   const source = fs.readFileSync(path.join(root, 'src', 'client', 'i18n.js'), 'utf8')
   assert.equal(/MCX_[A-Z]/.test(source), false, '中英文文案里都不再出现环境变量名')

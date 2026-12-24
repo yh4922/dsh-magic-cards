@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/host/scheduler.js
  */
-import { MAX_CONCURRENCY } from '../shared/limits.js'
+import { MAX_CONCURRENCY, MIN_INTERVAL_SEC } from '../shared/limits.js'
 import { clampSchedule, intervalSeconds, nextRunAt } from '../shared/schedule.js'
 import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage, sensitiveItems } from '../shared/spec.js'
 import { expandParams, expandSecrets, getPath, renderDeep } from '../shared/template.js'
@@ -56,7 +56,7 @@ const AI_TEST_TEXT = 'AI 刷新会消耗模型额度，不能试跑；请建卡�
 export const SYSTEM_RESAMPLE_MS = 600
 /** 授权、填密钥后等相关数据源出结果的最长时间（毫秒） */
 export const SETTLE_WAIT_MS = 3000
-// 固定时刻的任务失败后的重试起步间隔：不能等到明天同一时刻才再试
+// 固定时刻的任务失败后的重试起步间隔：不能等到明天同一时刻才再试。实际间隔另受该类型的最小间隔约束（见 afterRun）
 const TIMES_RETRY_MS = 60000
 const HISTORY_FIELDS_MAX = 8
 const ERROR_MAX_CHARS = 500
@@ -91,7 +91,9 @@ function codedError (code, message) {
 }
 
 const iso = time => new Date(time).toISOString()
-const messageOf = err => String(err?.message || err || '未知错误').slice(0, ERROR_MAX_CHARS)
+/** 错误的完整原文。会被显示或记录的地方要先脱敏、再截断（见 finish）：先截断的话，跨在截断处的密钥只剩半截，就认不出来了 */
+const fullMessage = err => String(err?.message || err || '未知错误')
+const messageOf = err => fullMessage(err).slice(0, ERROR_MAX_CHARS)
 
 /**
  * 数据源声明的历史字段与上限
@@ -237,7 +239,8 @@ export function createScheduler ({
     const card = cardsById.get(task.cardId)?.card
     for (const key of task.secretKeys) {
       let allowed = false
-      try { allowed = authz?.isAllowed(card, { kind: SECRET_KIND, key, target: task.secretTarget }) === true } catch {}
+      // 按位置核对：确认过的是「这个数据源的这一次请求」，同一个源上的别的请求不算
+      try { allowed = authz?.isAllowed(card, { kind: SECRET_KIND, key, target: task.secretTarget, where: `sources.${task.sourceId}` }) === true } catch {}
       if (!allowed) return key
     }
     return null
@@ -245,7 +248,7 @@ export function createScheduler ({
 
   /**
    * 因密钥的使用位置待确认而该拦下时的原因；不该拦时为 null。
-   * 密钥还没填的不算在这里：那种情况先显示「待填密钥」，用户填写的那一刻就等于确认了当前用法
+   * 密钥还没填的不算在这里：那种情况先显示「待填密钥」，用户填写时页面把用法逐条列出、随填写一并确认（见 cards.js 的 setSecret）
    * @param {any} task
    * @returns {string | null}
    */
@@ -347,8 +350,11 @@ export function createScheduler ({
       const t = now()
       const next = nextRunAt(task.schedule, { lastRunAt: startedAt, now: t })
       if (task.failures === 0) return next
-      const retry = t + Math.min(TIMES_RETRY_MS * 2 ** (task.failures - 1), TIMES_RETRY_MS * BACKOFF_MAX_FACTOR)
-      return next === null ? retry : Math.min(next, retry)
+      // 失败之后的下一次执行（不论算重试还是恰好排到的下一个时刻）离这一次不得小于该类型的最小间隔：
+      // 不然一个必然失败的 AI 数据源会按「1 分钟、2 分钟、4 分钟……」地重试，绕过「AI 刷新最短 30 分钟一次」的下限
+      const floor = t + (Object.hasOwn(MIN_INTERVAL_SEC, task.type) ? MIN_INTERVAL_SEC[task.type] * 1000 : 0)
+      const retry = Math.max(floor, t + Math.min(TIMES_RETRY_MS * 2 ** (task.failures - 1), TIMES_RETRY_MS * BACKOFF_MAX_FACTOR))
+      return next === null ? retry : Math.max(floor, Math.min(next, retry))
     }
     return null
   }
@@ -460,7 +466,7 @@ export function createScheduler ({
     if (!UNLIMITED_TYPES.has(job.type)) limitedRunning--
     if (!disposed) {
       const at = now()
-      let error = err ? messageOf(err) : null
+      let error = err ? fullMessage(err) : null
       const skipped = isSkip(err)
       let payload = null
       if (error === null) {
@@ -472,6 +478,8 @@ export function createScheduler ({
         if (error !== null) error = scrubText(error, job.secretValues)
         else payload = scrubDeep(payload, job.secretValues)
       }
+      // 脱敏之后再截断
+      if (error !== null) error = error.slice(0, ERROR_MAX_CHARS)
       for (const task of job.tasks) {
         task.job = null
         // 执行期间卡片被删或数据源被改：结果属于旧配置，丢弃
@@ -774,8 +782,9 @@ export function createScheduler ({
         const { schedule } = clampSchedule(source.schedule, source.type)
         const seconds = intervalSeconds(schedule)
         const spec = historySpec(source)
-        // 签名里含整份展开后的配置，配置不变任务就沿用，所以密钥的用法（用了哪些、发往哪里、合不合规）只需在建任务时算一次
-        const usage = source.type === 'static' ? { keys: [], target: null, errors: [] } : secretUsage('source', source.type, source.config, params)
+        // 签名里含整份展开后的配置，配置不变任务就沿用，所以密钥的用法（用了哪些、发往哪里、合不合规）只需在建任务时算一次。
+        // 用法有没有被用户确认不在这里算：每次执行前按卡片当时的内容重算指纹（见 unconfirmedSecret）
+        const usage = source.type === 'static' ? { keys: [], target: null, request: null, errors: [] } : secretUsage('source', source.type, source.config, params)
         task = {
           key,
           cardId: card.id,

@@ -320,12 +320,12 @@ test('actions：email 需要授权；收件人只能写死或引用参数；SMTP
   assert.deepEqual(result, { ok: false, message: '邮件功能不可用' })
 })
 
-test('actions：command 需要授权；命令与工作目录不能引用数据，卡片数据以 JSON 写入标准输入、不进环境变量', async () => {
+test('actions：command 需要授权；命令与工作目录不能引用数据，卡片数据按需（stdin: data）以 JSON 写入标准输入、不进环境变量', async () => {
   const calls = []
   const done = extra => ({ code: 0, stdout: Buffer.from('done\r\n'), stderr: Buffer.alloc(0), truncated: false, timedOut: false, aborted: false, ms: 12, ...extra })
   let next = done()
   const { runner, authz, secrets } = setup({ exec: async options => { calls.push(options); return next } })
-  const action = { type: 'command', command: 'backup.cmd --to {{params.host}} --key {{secret.token}}', cwd: 'D:/tools', timeoutMs: 999999 }
+  const action = { type: 'command', command: 'backup.cmd --to {{params.host}} --key {{secret.token}}', cwd: 'D:/tools', timeoutMs: 999999, stdin: 'data' }
   const card = cardWith(action)
   await secrets.set(card.id, 'token', SECRET)
 
@@ -361,9 +361,12 @@ test('actions：command 需要授权；命令与工作目录不能引用数据�
   result = await runner.run(card, action, { where: 'onClick', data: DATA })
   assert.deepEqual(result, { ok: false, message: '命令执行超时（60000 毫秒）', output: '' })
   // 数据再大也是走标准输入，不受环境变量长度限制；不是规则触发时 ruleId 为 null
-  await runner.run(card, { type: 'command', command: 'x' }, { where: 'onClick', data: { main: { blob: 'y'.repeat(20000) } }, bypassAuth: true })
+  await runner.run(card, { type: 'command', command: 'x', stdin: 'data' }, { where: 'onClick', data: { main: { blob: 'y'.repeat(20000) } }, bypassAuth: true })
   assert.equal(calls.at(-1).env, undefined)
   assert.deepEqual([JSON.parse(calls.at(-1).input).data.main.blob.length, JSON.parse(calls.at(-1).input).ruleId, JSON.parse(calls.at(-1).input).trigger], [20000, null, 'click'])
+  // 没写 stdin 的命令：标准输入里什么都不写
+  await runner.run(card, { type: 'command', command: 'x' }, { where: 'onClick', data: DATA, bypassAuth: true })
+  assert.equal(calls.at(-1).input, undefined)
   assert.equal(buildStdin({ card: { id: 'c1', title: 't' }, data: undefined, trigger: 'test' }), '{"card":{"id":"c1","title":"t"},"data":{},"trigger":"test","ruleId":null}')
   assert.match(COMMAND_STDIN_HINT, /标准输入/)
   assert.equal(runner.list().find(item => item.type === 'command').describe.stdin, COMMAND_STDIN_HINT)
@@ -375,7 +378,7 @@ test('actions：command 需要授权；命令与工作目录不能引用数据�
 test('actions：command 真的经系统 shell 执行，从标准输入读到卡片数据；标题与数据里的 shell 元字符不会被解释', async () => {
   const { runner } = setup()
   const script = "let s='';process.stdin.on('data',c=>{s+=c}).on('end',()=>{const j=JSON.parse(s);process.stdout.write(j.card.id+String(j.data.main.price))})"
-  const action = { type: 'command', command: `node -e "${script}"`, timeoutMs: 20000 }
+  const action = { type: 'command', command: `node -e "${script}"`, timeoutMs: 20000, stdin: 'data' }
   const result = await runner.run(cardWith(action), action, { trigger: 'test', where: 'onClick', data: DATA, bypassAuth: true })
   assert.deepEqual({ ok: result.ok, output: result.output }, { ok: true, output: 'c_act2999' }, JSON.stringify(result))
   const failed = await runner.run(cardWith(action), { type: 'command', command: 'node -e "process.exit(3)"', timeoutMs: 20000 }, { trigger: 'test', where: 'onClick', bypassAuth: true })

@@ -391,8 +391,9 @@ export function createApiDispatcher (rt) {
     }
     if (head === 'cards' && segments.length === 4 && third === 'secrets') {
       if (method === 'PUT') {
-        const body = await readObjectBody(req, '{ value }')
-        return cards.setSecret(second, fourth, body.value)
+        // confirm：页面展示给用户的密钥使用项的指纹，只有它们会随这次填写一并授权
+        const body = await readObjectBody(req, '{ value, confirm? }')
+        return cards.setSecret(second, fourth, body.value, body.confirm)
       }
       if (method === 'DELETE') return cards.removeSecret(second, fourth)
       throw badMethod('PUT、DELETE')

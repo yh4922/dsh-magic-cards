@@ -63,8 +63,8 @@ test('authz：describeItems 列出四类敏感内容，value 是展开参数后�
     { kind: 'command', where: 'onClick', value: 'echo git status' },
     { kind: 'webhook', where: 'rules.r1.actions.1', value: 'https://hooks.example.com/a?t={{secret.token}}&p={{main.price}}' },
     { kind: 'email', where: 'rules.r1.actions.2', value: 'b@example.com,me@example.com' },
-    // 密钥发往哪个源也是一项：定位是第一个用到它的地方，目标是展开参数后地址的源
-    { kind: 'secret', where: 'rules.r1.actions.1', key: 'token', target: 'https://hooks.example.com', value: '密钥「token」 → https://hooks.example.com' }
+    // 密钥用在哪一次请求里也是一项：定位就是用到它的那个位置，目标是展开参数后地址的源，文本写出方法与地址
+    { kind: 'secret', where: 'rules.r1.actions.1', key: 'token', target: 'https://hooks.example.com', value: '密钥「token」 → POST https://hooks.example.com/a?t={{secret.token}}&p={{main.price}}' }
   ])
   assert.ok(items.every(item => /^[0-9a-f]{32}$/.test(item.fingerprint)))
   assert.equal(new Set(items.map(item => item.fingerprint)).size, items.length)

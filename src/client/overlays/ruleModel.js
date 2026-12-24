@@ -43,7 +43,8 @@ const text = value => (typeof value === 'string' ? value : (typeof value === 'nu
 /**
  * 一个空的动作表单。各类型的字段都留着位置，切换类型时已经填过的内容不丢
  * @param {string} [type]
- * @returns {{ type: string, url: string, target: string, prompt: string, title: string, body: string, level: string, desktop: boolean, method: string, headers: string, payload: string, to: string, subject: string, text: string, command: string, cwd: string, timeoutSec: string }}
+ * @returns {{ type: string, url: string, target: string, prompt: string, title: string, body: string, level: string, desktop: boolean, method: string, headers: string, payload: string, to: string, subject: string, text: string, command: string, cwd: string, timeoutSec: string, stdin: boolean }}
+ * stdin 是命令动作的开关：是否把卡片数据从标准输入传给命令（规格里写作 stdin: 'data'）
  */
 export function emptyActionForm (type = 'detail') {
   return {
@@ -64,7 +65,8 @@ export function emptyActionForm (type = 'detail') {
     text: '',
     command: '',
     cwd: '',
-    timeoutSec: ''
+    timeoutSec: '',
+    stdin: false
   }
 }
 
@@ -141,6 +143,8 @@ export function actionToForm (action) {
       form.command = text(source.command)
       form.cwd = text(source.cwd)
       form.timeoutSec = typeof source.timeoutMs === 'number' && Number.isFinite(source.timeoutMs) && source.timeoutMs > 0 ? String(source.timeoutMs / 1000) : ''
+      // 宿主只认 'data' 这一个取值，别的都等于没开
+      form.stdin = source.stdin === 'data'
       break
     default:
   }
@@ -210,6 +214,9 @@ export function formToAction (form, original) {
       const seconds = NUMBER_RE.test(form.timeoutSec.trim()) ? Number(form.timeoutSec.trim()) : NaN
       if (seconds > 0) out.timeoutMs = Math.round(seconds * 1000)
       else delete out.timeoutMs
+      // 缺省不传数据：没开就不写这个字段
+      if (form.stdin === true) out.stdin = 'data'
+      else delete out.stdin
       break
     }
     default:

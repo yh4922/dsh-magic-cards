@@ -13,7 +13,7 @@ import * as esbuild from 'esbuild'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { sampleCards } from '../src/shared/samples.js'
-import { normalizeCard } from '../src/shared/spec.js'
+import { normalizeCard, sensitiveItems } from '../src/shared/spec.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = path.join(root, 'node_modules', '.cache', 'mcx-test')
@@ -106,6 +106,9 @@ const priceRuntime = () => ({
 })
 
 const entryOf = (card, runtime = {}) => ({ card, runtime: { data: {}, status: {}, history: {}, pendingAuth: [], ...runtime } })
+
+/** 宿主会为这张卡片列出的密钥使用项（文本与页面共用 shared/spec.js，这里补上指纹）：设置抽屉里的「使用位置」以它们为准 */
+const secretItemsOf = card => sensitiveItems(card).filter(item => item.kind === 'secret').map((item, index) => ({ ...item, fingerprint: `fp_s${index}` }))
 
 /** 示例卡片 + 价格卡片；static 数据源的数据按宿主的口径给出 */
 function boardList (extraCard = {}) {
@@ -291,11 +294,12 @@ test('待填密钥：详情的数据源页签说明原因并给「去填写」�
   assert.deepEqual(store.getState().overlay, { kind: 'settings', id: 'c_price' })
 
   // 设置抽屉：直接展开那个密钥的输入框，初始焦点交给它（标题不再抢焦点）
-  const focused = overlayOf(renderToStaticMarkup(createElement(ui.BoardView, { store: ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(card, runtime)], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } } }, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) }, storage: null }) })))
+  const focused = overlayOf(renderToStaticMarkup(createElement(ui.BoardView, { store: ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(card, { ...runtime, pendingAuth: secretItemsOf(card) })], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } } }, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) }, storage: null }) })))
   assert.match(focused, /<div class="mc-secret"><input class="mc-in" type="password" autoComplete="new-password" autofocus="" data-autofocus="" placeholder="输入后保存，不会回显" aria-label="比价接口令牌" value=""\/><button class="mc-btn sm pri" type="button" disabled="">保存<\/button><button class="mc-btn sm" type="button">取消<\/button><\/div>/)
   assert.equal(count(focused, 'data-autofocus=""'), 1, '初始焦点只有一个落点')
   assert.ok(focused.includes('<input class="mc-in" type="text" aria-label="标题" value="显示器到手价"/>'), '标题输入框不再带 data-autofocus')
-  assert.ok(focused.includes('这个密钥会被用在：') && focused.includes('api.example.com'), '填之前照样能看到密钥会被发到哪里')
+  assert.ok(focused.includes('这个密钥会被用在：') && focused.includes('<b class="mc-mono">密钥「比价接口令牌」 → GET https://api.example.com/v1</b><span class="mc-tag warn">待确认</span>'), '填之前照样能看到密钥会被用在哪一次请求里')
+  assert.equal(focused.includes('这次保存不会确认它'), false, '输入框展开时就摆在眼前的用法，保存时一并确认')
 
   // 密钥其实已经设置（状态是旧的）：不展开输入框，焦点落在「更换」上；参数键不在表单里：照常聚焦标题
   const already = overlayOf(renderBoard({ list: [entryOf(card, { ...runtime, secrets: { token: true } })], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } } }))
@@ -397,7 +401,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
   const unset = overlayOf(renderBoard({ list: [entryOf(priceCard(), { ...priceRuntime(), secrets: { token: false, other: true } })], overlay: { kind: 'settings', id: 'c_price' } }))
   assert.ok(unset.includes('<span class="mc-tag">未设置</span>') && !unset.includes('已设置'))
 
-  // 密钥会被用在哪里：位置 + 目标（展开参数后的协议、主机与端口，与宿主授权项里的目标同一个写法），不是 https 的醒目提示；内容只当纯文本
+  // 密钥会被用在哪里：以宿主给的密钥使用项为准——位置 + 这次请求的方法与地址（展开参数后）+ 确认状态，不是 https 的醒目提示；内容只当纯文本
   const used = priceCard({
     sources: [
       { id: 'main', type: 'http', config: { url: '{{params.url}}/api?key={{secret.token}}' }, schedule: { mode: 'manual' } },
@@ -405,9 +409,13 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
     ],
     rules: [{ id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'command', command: 'curl -H "T: {{secret.token}}" https://x' }], cooldownMin: 1 }]
   })
-  const usage = overlayOf(renderBoard({ list: [entryOf(used, priceRuntime())], overlay: { kind: 'settings', id: 'c_price' } }))
-  assert.match(usage, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">发送到 https:\/\/shop\.example\.com<\/b><\/li><li><span>数据源 legacy<\/span><b class="mc-mono">发送到 http:\/\/old\.example\.com<\/b><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>第 1 条告警规则的第 1 个动作<\/span><b>传给本机命令<\/b><\/li><\/ul><span>填写前请确认上面的目标是你信任的地址：保存后，卡片每次运行都会把密钥发到那里。<\/span><\/div><div class="mc-secret">/, '说明放在输入框上方')
+  const usage = overlayOf(renderBoard({ list: [entryOf(used, { ...priceRuntime(), pendingAuth: secretItemsOf(used) })], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.match(usage, /<div class="mc-use"><span>这个密钥会被用在：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">密钥「比价接口令牌」 → GET https:\/\/shop\.example\.com\/item\/100012345\/api\?key=\{\{secret\.token\}\}<\/b><span class="mc-tag warn">待确认<\/span><\/li><li><span>数据源 legacy<\/span><b class="mc-mono">密钥「比价接口令牌」 → GET http:\/\/old\.example\.com\/&lt;b&gt;x&lt;\/b&gt;<\/b><span class="mc-tag warn">待确认<\/span><span class="mc-tag err"><svg.*?<\/svg>未加密连接<\/span><\/li><li><span>第 1 条告警规则的第 1 个动作<\/span><b class="mc-mono">密钥「比价接口令牌」 → 本机命令<\/b><span class="mc-tag warn">待确认<\/span><\/li><\/ul><span>填写前请逐条确认上面的用法：保存密钥时会一并确认其中「待确认」的各项，之后卡片每次运行都会照此使用密钥。带密钥的请求一旦改动，需要重新确认。<\/span><\/div><div class="mc-secret">/, '说明放在输入框上方')
   assert.equal(usage.includes('<b>x</b>'), false)
+  // 宿主没有列出来、页面却从规格里算得出的用法（这里是宿主的清单还没跟上）：只作提示，不算在确认范围里
+  const stale = overlayOf(renderBoard({ list: [entryOf(used, priceRuntime())], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.equal(stale.includes('这个密钥会被用在：'), false)
+  assert.match(stale, /<div class="mc-use"><span>以下位置不在确认范围内：<\/span><ul><li><span>数据源 main<\/span><b class="mc-mono">密钥「比价接口令牌」 → GET [^<]+<\/b><span class="mc-tag">还没保存的修改，保存后需要另行确认<\/span><\/li>/)
 
   // 规则列表（收起状态）、底部按钮；没有改动时「保存」不可点
   assert.match(layer, /<h3>告警规则<span class="mc-sp"><\/span><button class="mc-btn sm" type="button"><svg.*?<\/svg>添加规则<\/button><\/h3><datalist id="mcx-rule-fields"><option value="main.price"><\/option><option value="main.url"><\/option><option value="rate.usd"><\/option><\/datalist><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price<\/span><span class="mc-pill">发生变化<\/span>时<\/div><div class="mc-row"><span class="mc-pill">发通知<\/span><span class="mc-pill">Webhook<\/span><span class="mc-sp"><\/span><span class="mc-sub mc-s12">冷却 12 小时<\/span><\/div><div class="mc-row"><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">编辑<\/button><button class="mc-btn sm" type="button">删除规则<\/button><\/div><\/div><\/div>/, '字段候选来自各数据源当前的数据')

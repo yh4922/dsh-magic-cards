@@ -28,6 +28,15 @@ function isSecretRef (path) {
 }
 
 /**
+ * 是否为参数引用
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isParamRef (path) {
+  return path === 'params' || path.startsWith('params.')
+}
+
+/**
  * 按点号路径取值，支持数组下标（items.0.title）。只读自有属性，避免取到原型链上的东西。
  * @param {unknown} obj
  * @param {string} path
@@ -65,6 +74,51 @@ export function collectRefs (value) {
 }
 
 /**
+ * 渲染单个模板字符串（renderTemplate 与 renderRest 共用）
+ * @param {unknown} str
+ * @param {Record<string, unknown>} scope
+ * @param {boolean} keepParams 为 true 时参数引用保持字面
+ * @returns {unknown}
+ */
+function renderString (str, scope, keepParams) {
+  if (typeof str !== 'string' || !str.includes('{{')) return str
+  const hasSecret = isPlainObject(scope) && isPlainObject(scope.secret)
+  const literal = path => (isSecretRef(path) && !hasSecret) || (keepParams && isParamRef(path))
+  const whole = WHOLE_RE.exec(str)
+  if (whole) {
+    if (literal(whole[1])) return str
+    return getPath(scope, whole[1])
+  }
+  return str.replace(refRegExp(), (raw, path) => {
+    if (literal(path)) return raw
+    const value = getPath(scope, path)
+    if (value === undefined || value === null) return ''
+    return typeof value === 'object' ? JSON.stringify(value) : String(value)
+  })
+}
+
+/**
+ * 对任意 JSON 值里的字符串递归应用 renderString
+ * @param {unknown} value
+ * @param {Record<string, unknown>} scope
+ * @param {boolean} keepParams
+ * @returns {unknown} 新值，不修改入参
+ */
+function renderValue (value, scope, keepParams) {
+  if (typeof value === 'string') return renderString(value, scope, keepParams)
+  if (Array.isArray(value)) return value.map(item => renderValue(item, scope, keepParams))
+  if (isPlainObject(value)) {
+    const out = {}
+    for (const key of Object.keys(value)) {
+      if (key === '__proto__') continue
+      out[key] = renderValue(value[key], scope, keepParams)
+    }
+    return out
+  }
+  return value
+}
+
+/**
  * 渲染单个模板字符串。
  * 整个字符串就是一个引用时返回原始值（保留数字、数组等类型，图表组件依赖这一点）；
  * 否则做字符串插值。scope.secret 不存在时密钥引用原样保留，留给宿主端展开。
@@ -73,19 +127,7 @@ export function collectRefs (value) {
  * @returns {unknown}
  */
 export function renderTemplate (str, scope) {
-  if (typeof str !== 'string' || !str.includes('{{')) return str
-  const hasSecret = isPlainObject(scope) && isPlainObject(scope.secret)
-  const whole = WHOLE_RE.exec(str)
-  if (whole) {
-    if (isSecretRef(whole[1]) && !hasSecret) return str
-    return getPath(scope, whole[1])
-  }
-  return str.replace(refRegExp(), (raw, path) => {
-    if (isSecretRef(path) && !hasSecret) return raw
-    const value = getPath(scope, path)
-    if (value === undefined || value === null) return ''
-    return typeof value === 'object' ? JSON.stringify(value) : String(value)
-  })
+  return renderString(str, scope, false)
 }
 
 /**
@@ -95,17 +137,20 @@ export function renderTemplate (str, scope) {
  * @returns {unknown} 新值，不修改入参
  */
 export function renderDeep (value, scope) {
-  if (typeof value === 'string') return renderTemplate(value, scope)
-  if (Array.isArray(value)) return value.map(item => renderDeep(item, scope))
-  if (isPlainObject(value)) {
-    const out = {}
-    for (const key of Object.keys(value)) {
-      if (key === '__proto__') continue
-      out[key] = renderDeep(value[key], scope)
-    }
-    return out
-  }
-  return value
+  return renderValue(value, scope, false)
+}
+
+/**
+ * 两步展开里的第二步：放进数据源的数据、卡片信息与密钥，参数引用一律保持字面。
+ * 参数在第一步（expandParams）已经展开过，而且只展开那一次——授权指纹算的就是那一步的结果。
+ * 这里还能看到的 {{params.x}} 只可能来自参数值本身（老数据；现在的校验不放行）：
+ * 作用域里没有 params，照常渲染会把它变成空串，实际执行的内容就和用户确认过的文本对不上了
+ * @param {unknown} value 已展开参数的任意 JSON 值
+ * @param {Record<string, unknown>} scope 不含 params 的作用域
+ * @returns {unknown} 新值，不修改入参
+ */
+export function renderRest (value, scope) {
+  return renderValue(value, scope, true)
 }
 
 /**

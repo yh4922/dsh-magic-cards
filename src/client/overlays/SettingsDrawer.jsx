@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除、使用位置与待确认的使用位置）、告警规则编辑、授权状态；保存时只提交改动过的字段
+ * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除、宿主列出的使用位置及其确认状态、填写时一并确认展示过的用法）、告警规则编辑、授权状态；保存时只提交改动过的字段
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/SettingsDrawer.jsx
@@ -21,7 +21,7 @@ import { durationText } from './detailModel.js'
 import { ConfirmDialog, useProjects } from './Dialogs.jsx'
 import { ActionFields, AuthMark, RuleEditor } from './RuleEditor.jsx'
 import { fieldOptions, sourceOptions } from './ruleModel.js'
-import { pendingSecretUses, secretUsages } from './secretModel.js'
+import { secretConfirm, secretPlaces } from './secretModel.js'
 import { projectSelectOptions } from './sessionModel.js'
 import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
@@ -94,14 +94,22 @@ function ScheduleField ({ source, showName, error, mark, onChange }) {
 /**
  * 密钥参数：只显示「已设置 / 未设置」；设置或更换时展开一个密码输入框。
  * 输入的值只在这个组件的局部状态里，提交的那一刻就清空，不进表单、不进仓库
- * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, pending?: number, onAuth?: () => void, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void, focus?: boolean }} props
- * usages 是这个密钥在规格里被用到的位置：填写之前先让用户看清它会被发到哪里；
- * pending 是这个密钥还等着确认的使用位置有几处（密钥填好之后规格改了、多出新的目标），onAuth 打开授权确认对话框；
+ * @param {{ label: string, isSet: boolean, places: ReturnType<typeof secretPlaces>, onAuth?: () => void, onSave: (value: string, confirm: string[]) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void, focus?: boolean }} props
+ * places.rows 是宿主列出的这个密钥的使用位置（逐条带着确认状态）：填写之前先让用户看清它会被用在哪里，
+ * 保存时把其中待确认的那几项的指纹一并交给宿主——宿主只确认这些，不会顺带放行用户没见过的用法；
+ * places.hints 是页面自己推算的提示（不允许的位置、还没保存的修改），不参与确认；
+ * 密钥已经设置而仍有待确认的用法（填好之后规格又变了）时给出提示，onAuth 打开授权确认对话框；
  * focus 为真表示抽屉就是为了填它才打开的（从卡片上的「待填密钥」点进来）：滚到它这儿，还没设置的话直接展开输入框并把焦点放进去
  */
-function SecretField ({ label, isSet, usages, pending = 0, onAuth, onSave, onAskClear, focus = false }) {
+function SecretField ({ label, isSet, places, onAuth, onSave, onAskClear, focus = false }) {
   const ref = useRef(null)
+  const { rows, hints } = places
   const [editing, setEditing] = useState(focus && !isSet)
+  /**
+   * 展开输入框那一刻清单上待确认项的指纹。保存时只确认其中仍在清单上的：
+   * 用户低头输入的工夫里才冒出来的用法（卡片在别处被改了），他未必留意到，不能跟着这次保存一起放行
+   */
+  const [seen, setSeen] = useState(() => secretConfirm(rows))
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -120,44 +128,70 @@ function SecretField ({ label, isSet, usages, pending = 0, onAuth, onSave, onAsk
   async function submit () {
     if (busy || value === '') return
     const secret = value
+    const confirm = secretConfirm(rows, seen)
     // 先清空再提交：值交给请求之后，界面上就不再留着它
     setValue('')
     setBusy(true)
     setError(null)
-    const result = await onSave(secret)
+    const result = await onSave(secret, confirm)
     setBusy(false)
     if (result.ok) setEditing(false)
     else setError(result.message || t('runFailed'))
   }
 
+  /** 展开输入框：记下此刻摆在用户眼前的待确认项 */
+  function startEditing () {
+    setSeen(secretConfirm(rows))
+    setEditing(true)
+  }
+
+  const pending = rows.filter(row => row.state === 'pending').length
   return (
     <div className='mc-f' ref={ref}>
       <span>{label}</span>
       <div className='mc-use'>
-        {usages.length === 0
-          ? <span>{t('secretUnused')}</span>
-          : (
-            <>
-              <span>{t('secretUsedAt')}</span>
-              <ul>
-                {usages.map(usage => (
-                  <li key={usage.where}>
-                    {/* 位置与目标都来自卡片规格，只当纯文本显示 */}
-                    <span>{usage.whereText}</span>
-                    {usage.text && <b className={usage.kind === 'origin' || usage.kind === 'dynamic' ? 'mc-mono' : undefined}>{usage.text}</b>}
-                    {usage.insecure && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageInsecure')}</span>}
-                    {/* 旧数据里可能留着的写法：宿主不会在这些位置带上密钥，下次保存也会被拒绝，标出来让用户知道要改 */}
-                    {usage.forbidden && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageForbidden')}</span>}
-                    {usage.unpinned && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageUnpinned')}</span>}
-                  </li>
-                ))}
-              </ul>
-              <span>{t('secretTrustHint')}</span>
-            </>
-            )}
+        {rows.length === 0 && hints.length === 0 && <span>{t('secretUnused')}</span>}
+        {rows.length > 0 && (
+          <>
+            <span>{t('secretUsedAt')}</span>
+            <ul>
+              {rows.map(row => (
+                <li key={row.fingerprint || `${row.where}:${row.value}`}>
+                  {/* 位置与内容都是宿主按已保存的规格给的（内容源自卡片规格），只当纯文本显示 */}
+                  <span>{row.whereText}</span>
+                  <b className='mc-mono'>{row.value}</b>
+                  <span className={row.state === 'granted' ? 'mc-tag ok' : 'mc-tag warn'}>{t(row.state === 'granted' ? 'secretUseGranted' : 'secretUseWaiting')}</span>
+                  {/* 输入框展开之后才出现的用法：这次保存不会确认它 */}
+                  {editing && row.state === 'pending' && !seen.includes(row.fingerprint) && <span className='mc-tag err'><Icon name='warn' size={12} />{t('secretUseFresh')}</span>}
+                  {row.insecure && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageInsecure')}</span>}
+                </li>
+              ))}
+            </ul>
+            <span>{t('secretTrustHint')}</span>
+          </>
+        )}
+        {hints.length > 0 && (
+          <>
+            <span>{t('secretHintsTitle')}</span>
+            <ul>
+              {hints.map((hint, index) => (
+                <li key={`${index}:${hint.where}`}>
+                  <span>{hint.whereText}</span>
+                  {hint.text && <b className={hint.mono ? 'mc-mono' : undefined}>{hint.text}</b>}
+                  {hint.insecure && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageInsecure')}</span>}
+                  {/* 旧数据里可能留着的写法：宿主不会在这些位置带上密钥，下次保存也会被拒绝，标出来让用户知道要改 */}
+                  {hint.forbidden && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageForbidden')}</span>}
+                  {hint.unpinned && <span className='mc-tag err'><Icon name='warn' size={12} />{t('usageUnpinned')}</span>}
+                  {/* 表单里还没保存的修改：宿主还不知道，保存之后才会列进上面的清单等用户确认 */}
+                  {hint.unsaved && <span className='mc-tag'>{t('usageUnsaved')}</span>}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </div>
-      {/* 密钥已经填过，但规格里多出了新的使用目标：确认之前宿主不会把密钥用到那里 */}
-      {pending > 0 && (
+      {/* 密钥已经填过，但还有用法没确认（填好之后规格变了，或者保存的那一刻清单上多出了没看过的项）：确认之前宿主不会把密钥用到那里 */}
+      {isSet && pending > 0 && (
         <div className='mc-row'>
           <span className='mc-tag warn'>{t('secretUsePending')}</span>
           <button className='mc-btn sm' type='button' onClick={onAuth}>{t('menuAuthPlain')}</button>
@@ -199,7 +233,7 @@ function SecretField ({ label, isSet, usages, pending = 0, onAuth, onSave, onAsk
           <div key='view' className='mc-secret'>
             <input className='mc-in' type='password' value='' readOnly tabIndex={-1} placeholder={isSet ? '••••••••' : undefined} aria-label={label} />
             <span className={isSet ? 'mc-tag ok' : 'mc-tag'}>{isSet && <Icon name='check' size={12} />}{t(isSet ? 'secretSet' : 'secretUnset')}</span>
-            <button className='mc-btn sm' type='button' data-autofocus={focus ? '' : undefined} onClick={() => setEditing(true)}>{t(isSet ? 'secretChange' : 'secretSetup')}</button>
+            <button className='mc-btn sm' type='button' data-autofocus={focus ? '' : undefined} onClick={startEditing}>{t(isSet ? 'secretChange' : 'secretSetup')}</button>
             {isSet && <button className='mc-btn sm' type='button' onClick={onAskClear}>{t('secretClear')}</button>}
           </div>
           )}
@@ -210,12 +244,12 @@ function SecretField ({ label, isSet, usages, pending = 0, onAuth, onSave, onAsk
 
 /**
  * 按参数定义渲染一个表单项
- * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], secretPending?: number, secretFocus?: boolean, onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void, onSecretAuth?: () => void }} props
- * secretSet、secretUsages、secretPending、secretFocus 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里、
- * 有几处使用位置等着确认（onSecretAuth 打开授权确认）、抽屉是不是为了填它才打开的；
- * 密钥的保存与清除不经过表单，直接走各自的接口
+ * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretPlaces?: ReturnType<typeof secretPlaces>, secretFocus?: boolean, onChange: (value: any) => void, onSecretSave?: (value: string, confirm: string[]) => Promise<object>, onSecretClear?: () => void, onSecretAuth?: () => void }} props
+ * secretSet、secretPlaces、secretFocus 只对密钥参数有意义：宿主说这个密钥是否已经设置、它被用在哪里及各处的确认状态
+ * （onSecretAuth 打开授权确认）、抽屉是不是为了填它才打开的；
+ * 密钥的保存与清除不经过表单，直接走各自的接口；保存时带上清单里待确认项的指纹
  */
-function ParamField ({ def, value, error, secretSet, secretUsages: usages, secretPending, secretFocus, onChange, onSecretSave, onSecretClear, onSecretAuth }) {
+function ParamField ({ def, value, error, secretSet, secretPlaces: places, secretFocus, onChange, onSecretSave, onSecretClear, onSecretAuth }) {
   const label = toText(def.label) || def.key
   const invalid = error ? true : undefined
   if (def.type === 'switch') {
@@ -223,7 +257,7 @@ function ParamField ({ def, value, error, secretSet, secretUsages: usages, secre
   }
   if (def.type === 'secret') {
     // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」
-    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} pending={secretPending ?? 0} onAuth={onSecretAuth} focus={secretFocus === true} onSave={onSecretSave} onAskClear={onSecretClear} />
+    return <SecretField label={label} isSet={secretSet === true} places={places ?? { rows: [], hints: [] }} onAuth={onSecretAuth} focus={secretFocus === true} onSave={onSecretSave} onAskClear={onSecretClear} />
   }
   if (def.type === 'select') {
     const options = selectOptions(def).map(option => ({ value: option.key, label: option.label }))
@@ -317,6 +351,11 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
 
   const dirty = isDirty(base, form)
   const local = validateForm(base, form)
+  // 套上未保存改动的规格，只用来提示「这些修改保存后会多出哪些密钥用法」；表单填到一半转换不出来时就按已保存的算
+  let draft = card
+  if (dirty) {
+    try { draft = { ...card, ...formToPatch(base, form).patch } } catch {}
+  }
   const errors = { ...server.fields, ...local }
   const blocked = Object.keys(local).length > 0
   const schema = (Array.isArray(base.params?.schema) ? base.params.schema : []).filter(def => def && typeof def === 'object' && typeof def.key === 'string' && def.key)
@@ -585,12 +624,11 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
                   value={form.params[def.key]}
                   error={errors[`param:${def.key}`]}
                   secretSet={isSecretSet(entry.runtime, def.key)}
-                  // 密钥交给宿主后用的是已保存的规格，所以按已保存的那一版算，不按表单里没保存的改动
-                  secretUsages={def.type === 'secret' ? secretUsages(card, def.key) : undefined}
-                  secretPending={def.type === 'secret' ? pendingSecretUses(entry.runtime, def.key).length : undefined}
+                  // 清单以宿主按已保存的规格给出的密钥使用项为准；表单里没保存的改动只出现在提示里
+                  secretPlaces={def.type === 'secret' ? secretPlaces(card, entry.runtime, def.key, draft) : undefined}
                   secretFocus={def.key === secretTarget}
                   onChange={value => setParam(def.key, value)}
-                  onSecretSave={value => actions.setSecret(id, def.key, value)}
+                  onSecretSave={(value, confirm) => actions.setSecret(id, def.key, value, confirm)}
                   onSecretClear={() => setConfirming({ kind: 'secret', key: def.key, label: toText(def.label) || def.key })}
                   onSecretAuth={openAuth}
                 />

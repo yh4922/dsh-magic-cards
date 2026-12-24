@@ -920,7 +920,7 @@
           "密钥"
         ],
         "summary": "填写密钥参数",
-        "description": "引用了它的数据源立即重跑。真实值不会出现在任何响应里。用户填写密钥即视为确认它此刻的全部用法：宿主同时为这个键当前的 secret 授权项（密钥 → 使用目标）授权，返回的 runtime.authorized 里可以看到；之后规格变化让它发往新的目标，才会再次出现在 pendingAuth 里。",
+        "description": "保存密钥；引用了它、且使用位置已确认的数据源立即重跑。真实值不会出现在任何响应里。confirm 是页面实际展示给用户的那些 secret 授权项（密钥的使用位置）的指纹：宿主只授权同时满足三个条件的项——指纹在 confirm 里、此刻仍是这张卡片这个键的待授权项、种类确为 secret，授权结果见返回的 runtime.authorized。不带 confirm 或为空数组时只保存密钥，一项都不授权（仍在 runtime.pendingAuth 里，数据源状态为「密钥「参数名称」的使用位置待确认」）。用户看完清单到保存之间规格变了、多出来的用法不在 confirm 里，不会被顺带授权。confirm 不是字符串数组时返回 400。",
         "requestBody": {
           "required": true,
           "content": {
@@ -931,6 +931,13 @@
                   "value": {
                     "type": "string",
                     "description": "非空字符串，最长 8192 个字符"
+                  },
+                  "confirm": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "可选。随这次填写一并确认的 secret 授权项的指纹（取自 runtime.pendingAuth 里 kind 为 secret、key 为这个参数的项）；对不上的指纹、别的密钥或别的种类的指纹一律忽略"
                   }
                 },
                 "required": [
@@ -2879,7 +2886,7 @@
           },
           "pending": {
             "type": "boolean",
-            "description": "待授权：error 为「待授权」时是命令 / 文件本身未授权；error 为「密钥「参数名称」的使用位置待确认」时是密钥要发往的目标未确认（不展开密钥、不执行，不算失败）"
+            "description": "待授权：error 为「待授权」时是命令 / 文件本身未授权；error 为「密钥「参数名称」的使用位置待确认」时是这个数据源带着密钥的那次请求未确认（不展开密钥、不执行，不算失败）"
           },
           "needsSecret": {
             "type": "string",
@@ -2912,11 +2919,11 @@
               "secret",
               "html"
             ],
-            "description": "secret 为「密钥的使用目标」：同一个密钥用于同一个目标的多个位置合并为一项"
+            "description": "secret 为「密钥的使用位置」：发请求的位置（http / html / rss 数据源、webhook 动作）逐条列出，同一个源上的两个位置是两项，指纹覆盖这次请求的方法、地址、请求头与请求体；用在本机命令里的合并为一项"
           },
           "where": {
             "type": "string",
-            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view。secret 项的定位是第一个用到它的位置，同一个定位上可能同时有别的授权项，区分要看 fingerprint"
+            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view。secret 项的定位就是用到密钥的那个位置（用在本机命令里的是第一个用到它的位置）；同一个定位上可能同时有别的授权项，区分要看 kind 与 fingerprint"
           },
           "key": {
             "type": "string",
@@ -2928,7 +2935,7 @@
           },
           "value": {
             "type": "string",
-            "description": "展开参数后的实际内容；secret 项为说明文本「密钥「参数名称」 → 目标」（目标为本机命令时写作「本机命令」）"
+            "description": "展开参数后的实际内容；secret 项为说明文本「密钥「参数名称」 → 方法 展开参数后的地址」（如「密钥「接口令牌」 → GET https://api.example.com/v1/usage」），用在命令里时为「密钥「参数名称」 → 本机命令」"
           },
           "fingerprint": {
             "type": "string",

@@ -149,7 +149,12 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
             </div>
           </div>
           <FieldError text={err('timeoutSec')} />
-          {/* 卡片数据怎么交给命令以宿主 command 动作的实现为准（src/host/actions/command.js）：走标准输入，不进命令行也不进环境变量 */}
+          {/* 卡片数据怎么交给命令以宿主 command 动作的实现为准（src/host/actions/command.js）：缺省不传；开了这个开关（规格里的 stdin: 'data'）才走标准输入，不进命令行也不进环境变量 */}
+          <div className='mc-row'>
+            <span className='mc-lbl'>{t('fieldCommandStdin')}</span>
+            <span className='mc-sp' />
+            <Switch small label={t('fieldCommandStdin')} checked={form.stdin === true} onChange={stdin => set({ stdin })} />
+          </div>
           <p className='mc-sub mc-s12 mc-p0'>{t('hintCommandStdin')}</p>
         </>
       )}

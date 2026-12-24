@@ -243,6 +243,8 @@ function validateAction (action, path, add) {
   if (action.type === 'command') {
     if (!isNonEmptyString(action.command)) add(`${path}.command`, 'command 动作必须填写 command')
     if (action.cwd !== undefined && action.cwd !== null && typeof action.cwd !== 'string') add(`${path}.cwd`, 'cwd 必须是字符串')
+    // 标准输入只在明说要数据时才写：裸的解释器会把标准输入当脚本执行，缺省就把数据递过去等于让数据变成代码
+    if (action.stdin !== undefined && action.stdin !== null && action.stdin !== 'data') add(`${path}.stdin`, "stdin 只能是 'data'（把卡片数据以 JSON 写入命令的标准输入）；不需要就不要写这个字段")
   }
   if (action.type === 'email') {
     const ok = isNonEmptyString(action.to) || (Array.isArray(action.to) && action.to.length > 0 && action.to.every(isNonEmptyString))
@@ -311,6 +313,13 @@ function validateParams (params, add) {
   }
   for (const key of secretKeys) {
     if (Object.hasOwn(params.values, key)) add(`params.values.${key}`, '密钥参数的值不能写在规格里，请在卡片设置中填写')
+  }
+  // 参数只展开一次：值里再写 {{params.x}} 的话，授权时看到的是这段字面，用的人却以为它会被换成另一个参数的值
+  for (const key of Object.keys(params.values)) {
+    let nested = false
+    // 无字段的 {{params}} 另有一条规则管（见 validateRefs），这里不重复报
+    try { nested = collectRefs(params.values[key]).some(ref => ref.startsWith('params.')) } catch {}
+    if (nested) add(`params.values.${key}`, '参数的值里不能再引用参数（{{params.…}}）：参数只展开一次，值里的引用会原样留下。请直接写出最终的值')
   }
 }
 
@@ -525,18 +534,39 @@ export function pinnedOrigin (url) {
 }
 
 /**
- * 一处配置（数据源的 config，或一个动作）里密钥的用法：用了哪些密钥、发往哪个目标、有没有用在不允许的位置。
+ * 带着密钥发出去的那次请求的形态：类型、方法、地址、请求头、请求体（都只展开了参数，密钥引用与数据引用保持字面）。
+ * 密钥使用的授权指纹就对它计算——同一个源上换一个接口、换一种方法、多带一个请求头，都是用户没看过的另一次请求。
+ * 方法的取法与执行时一致：html / rss 只会发 GET；http 缺省 GET、webhook 缺省 POST；写了就取大写
+ * @param {string} type http / html / rss / webhook
+ * @param {Record<string, unknown>} expanded 已展开参数的数据源配置或动作
+ * @returns {{ type: string, method: string, url: string, headers: unknown, body: unknown }}
+ */
+function requestShape (type, expanded) {
+  const fixed = type === 'html' || type === 'rss'
+  const written = !fixed && typeof expanded.method === 'string' && expanded.method.trim() !== ''
+  return {
+    type,
+    method: written ? expanded.method.trim().toUpperCase() : (type === 'webhook' ? 'POST' : 'GET'),
+    url: typeof expanded.url === 'string' ? expanded.url.trim() : '',
+    headers: expanded.headers ?? null,
+    body: expanded.body ?? null
+  }
+}
+
+/**
+ * 一处配置（数据源的 config，或一个动作）里密钥的用法：用了哪些密钥、发往哪个目标、这次请求长什么样、有没有用在不允许的位置。
  * 先展开参数再看：参数值也是规格的一部分，展开之后的内容才是真正会被执行的内容。
  * 校验、授权清单、执行前的闸门都调用这一个函数，三处对「密钥用在哪里」的判断不会各说各话。
  * @param {'source' | 'action'} scope
  * @param {unknown} type 数据源或动作的类型
  * @param {unknown} target 数据源的 config，或动作对象
  * @param {Record<string, unknown>} [params] 卡片的 params.values
- * @returns {{ keys: string[], target: string | null, errors: Array<{ field: string, message: string }> }}
- *   target 为源字符串或 'local-command'；没用到密钥、或目标无法确定时为 null。errors 非空时这一处不能带着密钥执行
+ * @returns {{ keys: string[], target: string | null, request: ReturnType<typeof requestShape> | null, errors: Array<{ field: string, message: string }> }}
+ *   target 为源字符串或 'local-command'；没用到密钥、或目标无法确定时为 null。request 只有发请求的类型（http / html / rss / webhook）
+ *   且目标确定时才有。errors 非空时这一处不能带着密钥执行
  */
 export function secretUsage (scope, type, target, params) {
-  const out = { keys: [], target: null, errors: [] }
+  const out = { keys: [], target: null, request: null, errors: [] }
   if (!isPlainObject(target)) return out
   const expanded = expandParams(target, isPlainObject(params) ? params : {})
   if (!isPlainObject(expanded)) return out
@@ -562,6 +592,8 @@ export function secretUsage (scope, type, target, params) {
     out.target = pinnedOrigin(expanded.url)
     if (out.target === null) {
       out.errors.push({ field: 'url', message: '这里用到了密钥，地址的协议、主机与端口必须写死或来自参数（{{params.x}}），不能来自密钥或数据源的数据：用户要确认的正是「密钥会被发到哪里」。密钥只能放在路径、查询串、请求头或请求体里' })
+    } else {
+      out.request = requestShape(type, expanded)
     }
   }
   return out
@@ -596,20 +628,26 @@ function eachSecretSite (card, visit) {
 }
 
 /**
- * 「密钥 → 目标」这一项授权给用户看的文本
+ * 密钥使用这一项授权给用户看的文本：发请求的写出方法与（展开参数后的）地址，本机命令只说「本机命令」
  * @param {string} label 参数的名称，没起名称时用键名
  * @param {string} target 源字符串或 'local-command'
+ * @param {{ method: string, url: string } | null} [request] 这次请求的形态；没有时退回只写目标
  * @returns {string}
  */
-export function secretUseText (label, target) {
-  return `密钥「${label}」 → ${target === SECRET_LOCAL_TARGET ? '本机命令' : target}`
+export function secretUseText (label, target, request) {
+  if (target === SECRET_LOCAL_TARGET) return `密钥「${label}」 → 本机命令`
+  return `密钥「${label}」 → ${isPlainObject(request) ? `${request.method} ${request.url}` : target}`
 }
 
 /**
- * 卡片里每个密钥被用到了哪些目标。同一密钥用于同一目标的多个位置合并成一项，where 取第一个位置。
+ * 卡片里每个密钥被用在了哪里。
+ * 发请求的位置（http / html / rss 数据源、webhook 动作）逐条列出，不跨位置合并：令牌在同一个源上能做的事千差万别，
+ * 用户确认的是「这一次请求」，不是「这个源上的任何请求」。本机命令里的用法合并成一项（where 取第一个位置）：
+ * 命令的内容本身另有 command 类授权逐条覆盖。
  * 用法不合规的位置（校验会拦住；老数据里可能有）不出现在这里，那些位置执行时也拿不到密钥。
  * @param {unknown} card
- * @returns {Array<{ key: string, target: string, where: string, label: string }>}
+ * @returns {Array<{ key: string, target: string, where: string, label: string, request: { type: string, method: string, url: string, headers: unknown, body: unknown } | null }>}
+ *   request 为这次请求的形态（指纹与展示文本都从它来）；本机命令的条目为 null
  */
 export function secretUses (card) {
   const out = []
@@ -619,15 +657,16 @@ export function secretUses (card) {
   for (const item of Array.isArray(params.schema) ? params.schema : []) {
     if (isPlainObject(item) && typeof item.key === 'string' && isNonEmptyString(item.label)) labels.set(item.key, item.label.trim())
   }
-  const seen = new Set()
+  const local = new Set()
   eachSecretSite(card, site => {
     const usage = secretUsage(site.scope, site.type, site.target, params.values)
     if (usage.errors.length > 0 || usage.target === null) return
     for (const key of usage.keys) {
-      const id = `${key}\n${usage.target}`
-      if (seen.has(id)) continue
-      seen.add(id)
-      out.push({ key, target: usage.target, where: site.where, label: labels.get(key) ?? key })
+      if (usage.request === null) {
+        if (local.has(key)) continue
+        local.add(key)
+      }
+      out.push({ key, target: usage.target, where: site.where, label: labels.get(key) ?? key, request: usage.request })
     }
   })
   return out
@@ -765,8 +804,9 @@ function collectAction (action, where, out) {
 }
 
 /**
- * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、密钥的使用目标、自定义 HTML 视图。
- * value 取规格里的原文，不展开模板（密钥项例外：目标要展开参数才知道，value 是「密钥 → 目标」的说明文本，另带 key 与 target）。
+ * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、密钥的使用位置、自定义 HTML 视图。
+ * value 取规格里的原文，不展开模板（密钥项例外：请求要展开参数才知道，value 是「密钥 → 方法 地址」或「密钥 → 本机命令」的说明文本，另带 key 与 target）。
+ * 密钥项里发请求的位置逐条列出（同一个源上的两个数据源是两项），本机命令合并成一项。
  * 密钥项排在其余各项之后、自定义页面之前；自定义页面排在最后，定位固定为 view，value 是页面全文。
  * @param {unknown} card
  * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'secret' | 'html', where: string, value: string, key?: string, target?: string }>}
@@ -798,9 +838,9 @@ export function sensitiveItems (card) {
   children.forEach((child, index) => {
     if (isPlainObject(child) && child.type === 'button') collectAction(child.action, `view.children.${index}.action`, out)
   })
-  // 密钥发到哪里要用户确认：AI 改卡后把已填的密钥指向另一台主机，就是一项新的待授权
+  // 密钥用在哪一次请求里要用户确认：AI 改卡后把已填的密钥指向另一台主机、或在同一个源上换了接口，都是一项新的待授权
   for (const use of secretUses(card)) {
-    out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target) })
+    out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target, use.request) })
   }
   // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示
   if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
