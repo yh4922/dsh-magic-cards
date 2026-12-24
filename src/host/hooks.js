@@ -74,6 +74,9 @@ export function createCardHooks ({ exists, authz, secrets, engine, runs, notify,
         const count = authz?.takeNotice(card) ?? 0
         if (count > 0) {
           notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址、邮件收件人要你确认后才会执行，自定义页面要你确认后才会显示，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })
+        } else if (event.reason === 'create') {
+          // AI 是在会话里建卡的，用户此刻不在看板上：发一条通知，侧栏入口的角标会亮起，点通知能定位到新卡片
+          notify?.push({ title: `新卡片「${card.title || '未命名卡片'}」已创建`, body: '在左侧「魔法卡片」里查看。', level: 'ok', cardId: card.id, cardTitle: card.title })
         }
       } catch (err) {
         log('hooks.notice.failed', { message: err?.message || String(err) })

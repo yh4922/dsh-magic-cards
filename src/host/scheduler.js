@@ -544,7 +544,8 @@ export function createScheduler ({
     for (const job of [...running]) {
       if (job.deadline > t) continue
       try { job.controller.abort() } catch {}
-      finish(job, new Error(`执行超时（${RUN_TIMEOUT_MS / 1000} 秒）`))
+      // 报出来的时长要与这个任务实际用的上限一致：浏览器抓取与 AI 刷新的兜底上限远长于普通数据源
+      finish(job, new Error(`执行超时（${Math.round((job.deadline - job.startedAt) / 1000)} 秒）`))
     }
     for (const task of [...tasks.values()]) {
       if (task.dueAt === null || task.dueAt > t + DUE_SLACK_MS || task.job) continue

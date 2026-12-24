@@ -204,9 +204,9 @@ test('normalizeCard：数据源与规则补默认值', () => {
       { type: 'static' }
     ],
     rules: [
-      { when: { changed: 'main.x' }, actions: [{ type: 'notify' }] },
+      { when: { changed: 'main.x' }, actions: [{ type: 'notify', title: '变了' }] },
       { id: 'r1', when: { changed: 'main.y' } },
-      { when: { changed: 'main.z' }, actions: [{ type: 'notify' }], cooldownMin: 0 }
+      { when: { changed: 'main.z' }, actions: [{ type: 'notify', title: '变了' }], cooldownMin: 0 }
     ]
   }, { now: NOW })
   assert.deepEqual(card.sources[0], { type: 'http', config: { url: 'https://a.example' }, id: 'main', schedule: { mode: 'manual' } })
@@ -220,6 +220,22 @@ test('normalizeCard：数据源与规则补默认值', () => {
   // 两个数据源都缺 id 时都叫 main，由校验报重复；空 actions 也由校验报错
   const paths = validateCard(card).errors.map(error => error.path)
   assert.deepEqual(paths, ['sources.2.id', 'rules.1.actions'])
+
+  // 通知没有标题、按钮上的动作不合法，都在保存时就拦住，而不是等到触发或点击时才失败
+  const loose = normalizeCard({
+    rules: [{ when: { changed: 'main.x' }, actions: [{ type: 'notify' }] }],
+    view: { type: 'stack', children: [{ type: 'button', label: '运行', action: { type: 'webhook' } }, { type: 'button', label: '只是样子' }] }
+  }, { now: NOW })
+  assert.equal(validateCard(loose).errors.length, 2)
+  assert.ok(validateCard(loose).errors.some(error => error.path.endsWith('actions.0.title')))
+  assert.ok(validateCard(loose).errors.some(error => error.path === 'view.children.0.action.url'))
+
+  // 按钮上的敏感动作与规则、点击事件一样要列出来授权，排在规则之后、自定义页面之前
+  const gated = normalizeCard({
+    rules: [{ id: 'r1', when: { changed: 'main.x' }, actions: [{ type: 'webhook', url: 'https://hook.example/a' }] }],
+    view: { type: 'stack', children: [{ type: 'text', text: '说明' }, { type: 'button', label: '清理', action: { type: 'command', command: 'echo hi' } }] }
+  }, { now: NOW })
+  assert.deepEqual(sensitiveItems(gated).map(item => [item.kind, item.where]), [['webhook', 'rules.r1.actions.0'], ['command', 'view.children.1.action']])
 })
 
 test('validateCard：标题、外观与基础字段', () => {

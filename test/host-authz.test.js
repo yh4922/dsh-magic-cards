@@ -295,7 +295,15 @@ test('authz：卡片内容被改后旧授权作废；AI 引入新的待授权项
   assert.equal(notices.length, 2, '用户自己改的不提醒')
   assert.equal(cards.get(made.card.id).runtime.pendingAuth.length, 1)
   cards.create({ title: '便签', sources: [{ id: 'main', type: 'static', config: {} }] }, { createdBy: 'ai' })
-  assert.equal(notices.length, 2, '没有敏感内容的卡片不提醒')
+  // 没有敏感内容的卡片不发授权提醒，只发一条「已创建」：用户此刻在会话里，靠它点亮侧栏角标
+  assert.equal(notices.length, 3)
+  assert.equal(notices[2].title, '新卡片「便签」已创建')
+  assert.equal(notices[2].level, 'ok')
+  assert.equal(notices.filter(item => item.title.includes('等待授权')).length, 2, '没有敏感内容的卡片不提醒授权')
+  // 用户自己建的、AI 改已有卡片，都不发「已创建」
+  const mine = cards.create({ title: '我建的', sources: [{ id: 'main', type: 'static', config: {} }] }, { createdBy: 'user' })
+  cards.update(mine.card.id, { title: '我建的（改）' }, { by: 'ai' })
+  assert.equal(notices.length, 3)
 })
 
 test('authz：自定义 HTML 视图是第五类——按全文算指纹、不展开模板，内容一变即作废；复制、导入待授权；AI 引入时提醒', async () => {

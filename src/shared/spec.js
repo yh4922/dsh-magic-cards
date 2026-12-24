@@ -219,6 +219,8 @@ function validateAction (action, path, add) {
     const ok = isNonEmptyString(action.to) || (Array.isArray(action.to) && action.to.length > 0 && action.to.every(isNonEmptyString))
     if (!ok) add(`${path}.to`, 'email 动作必须填写收件人 to（字符串或字符串数组）')
   }
+  // 没有标题的通知执行时才会失败，而规则往往很久才触发一次：在保存时就拦住
+  if (action.type === 'notify' && !isNonEmptyString(action.title)) add(`${path}.title`, 'notify 动作必须填写 title')
 }
 
 /**
@@ -356,6 +358,8 @@ function validateView (view, add) {
     view.children.forEach((child, index) => {
       if (!isPlainObject(child)) add(`view.children.${index}`, '组件必须是对象')
       else if (!WIDGET_TYPES.includes(child.type)) add(`view.children.${index}.type`, `组件类型必须是 ${WIDGET_TYPES.join('、')} 之一`)
+      // 按钮上的动作与点击事件、规则动作走同一套执行与授权，也要走同一套校验
+      else if (child.type === 'button' && child.action !== undefined && child.action !== null) validateAction(child.action, `view.children.${index}.action`, add)
     })
     return
   }
@@ -535,6 +539,11 @@ export function sensitiveItems (card) {
     if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
     const base = `rules.${isNonEmptyString(rule.id) ? rule.id : index}`
     rule.actions.forEach((action, i) => collectAction(action, `${base}.actions.${i}`, out))
+  })
+  // 按钮组件上的动作同样需要授权；定位与顺序和宿主授权模块保持一致（规则之后、自定义页面之前）
+  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
+  children.forEach((child, index) => {
+    if (isPlainObject(child) && child.type === 'button') collectAction(child.action, `view.children.${index}.action`, out)
   })
   // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示
   if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
