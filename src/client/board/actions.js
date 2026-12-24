@@ -7,11 +7,12 @@
 import { autoArrange, resizeItem } from '../../shared/layout.js'
 import * as defaultApi from '../api.js'
 import { downloadJson, exportFileName, importSummary, readJsonFile } from '../download.js'
-import { hostBridge, planNavigation } from '../host.js'
+import { hostBridge, linkOpenMode, planNavigation } from '../host.js'
 import { t } from '../i18n.js'
 import { notifyStore } from '../notify.js'
 import { pendingItems, revokeBody } from '../overlays/authModel.js'
 import { normalizeTemplates, sessionBody } from '../overlays/sessionModel.js'
+import { prefsStore } from '../section/store.js'
 import { isTempView, toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
@@ -44,10 +45,11 @@ export function titleOf (card) {
 
 /**
  * 创建看板操作集。所有操作自己消化错误并用轻提示告知，不向界面抛异常
- * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number }, host?: ReturnType<typeof import('../host.js').createHostBridge>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore> }} options
- * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），host 是宿主服务桥（打开会话、切换主区），notify 是通知仓库，测试时替换
+ * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, api?: typeof defaultApi, undo?: ReturnType<typeof createUndoStack>, env?: { open?: (url: string) => unknown, download?: (filename: string, data: unknown) => void, now?: () => number }, host?: ReturnType<typeof import('../host.js').createHostBridge>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore>, prefs?: { toastEnabled: () => boolean }, surface?: 'board' | 'panel' }} options
+ * env 里是碰浏览器的几件事（开窗口、下载文件、取时间），host 是宿主服务桥（打开会话、切换主区），notify 是通知仓库，测试时替换；
+ * prefs 是插件设置仓库（只读「页面内轻提示」开关）；surface 是这套操作用在哪个界面上（主区看板，或会话右侧栏的面板），决定链接在哪儿打开
  */
-export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {}, host = hostBridge, notify = notifyStore }) {
+export function createBoardActions ({ store, api = defaultApi, undo = createUndoStack(), env = {}, host = hostBridge, notify = notifyStore, prefs = prefsStore, surface = 'board' }) {
   const openWindow = env.open ?? (url => window.open(url, '_blank', 'noopener'))
   const download = env.download ?? downloadJson
   const now = env.now ?? Date.now
@@ -204,10 +206,11 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
         return true
       case 'link': {
         let inSidebar = false
-        if (outcome.target === 'sidebar') {
+        // 看板里一律开新窗口；面板里动作写明 sidebar 才用右侧栏的浏览器
+        if (linkOpenMode({ surface, target: outcome.target }) === 'sidebar') {
           try { inSidebar = host.openInSidebar(outcome.url) === true } catch {}
         }
-        // 右侧栏的浏览器用不了（宿主没有这个服务、没有会话）时退回新窗口
+        // 右侧栏的浏览器用不了（宿主没有这个服务、没有浏览器页签）时退回新窗口
         if (!inSidebar) openLink(outcome.url)
         return true
       }
@@ -440,6 +443,10 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
    * @param {{ title: string, body: string, cardTitle: string }} item
    */
   function notifyArrived (item) {
+    // 用户在设置里关掉了「页面内轻提示」：通知照样进铃铛和角标，只是不弹出来打断
+    let wanted = true
+    try { wanted = prefs.toastEnabled() !== false } catch {}
+    if (!wanted) return
     // 弹层开着时新通知直接出现在列表里，不用再提示一遍
     if (store.getState().overlay?.kind === 'notify') return
     toast(item.title || item.body || item.cardTitle || t('notifications'), { actionLabel: t('view'), duration: 6000, onAction: openNotifications })
@@ -825,8 +832,6 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     requestAiModify,
     /** 撤销最近的一次操作（Ctrl+Z） */
     undoLast: () => runUndo(null),
-    /** 还没做的功能：提示「暂未支持」 */
-    unsupported: nameKey => { toast(t('notSupported', { name: t(nameKey) })) },
     /** 直接显示一条提示 */
     notify: text => { toast(text) },
     toggleLock: () => store.setLocked(!store.getState().locked)

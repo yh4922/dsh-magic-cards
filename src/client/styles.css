@@ -636,3 +636,50 @@ body[data-ds-dark-theme] .mcx .mc-frame { color-scheme: dark; }
 @media (prefers-reduced-motion: reduce) {
   .mcx .mc-fade { transition: none; }
 }
+
+/* ---------- 会话顶栏按钮：画在宿主的顶栏里，不在 .mcx 内，尺寸与配色照宿主顶栏上的图标按钮 ---------- */
+.mcx-hbtn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-secondary, #61666b); cursor: pointer; }
+.mcx-hbtn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, .12)); color: var(--dsw-alias-label-primary, #0f1115); }
+.mcx-hbtn:focus-visible { outline: 2px solid var(--dsw-alias-link, #4176e6); outline-offset: 1px; }
+
+/* ---------- 右侧栏面板：窄栏里的适配 ---------- */
+/* 窗口顶部的让位只有主区入口页需要；右侧栏和设置面板在宿主自己的标题下面，不用再让 */
+.mcx.mcx-side, .mcx.mcx-flow { --dsh-frame-top-clearance: 0px; }
+.mcx .mc-page.side { container-type: inline-size; }
+.mcx .mc-scroll.side .mc-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcx .mc-scroll.side .mc-head .mc-sub, .mcx .mc-scroll.side .mc-head .mc-btn, .mcx .mc-scroll.side .mc-head .mc-proj { flex: none; white-space: nowrap; }
+.mcx .mc-scroll.side .mc-state { margin-top: 20px; }
+.mcx .mc-foot .mc-linkbtn { margin-left: 2px; }
+.mcx .mc-db p .mc-i { vertical-align: -2px; }
+/* 面板很窄时先让出卡片数，项目名和两个按钮留着 */
+@container (max-width: 400px) {
+  .mcx .mc-scroll.side .mc-head .mc-sub { display: none; }
+}
+
+/* ---------- 插件设置分区：画在宿主的设置面板里，高度随内容走 ---------- */
+.mcx.mcx-flow { height: auto; }
+.mcx .mc-set .mc-state { margin-top: 4px; }
+.mcx .mc-sv { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; font-weight: 400; }
+.mcx .mc-sv.ok { color: var(--mc-ok-ink); }
+.mcx .mc-sv.err { color: var(--mc-err-ink); }
+.mcx small.mc-okt, .mcx small.mc-warnt { display: block; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.mcx small.mc-okt, .mcx .mc-opt small.mc-okt { color: var(--mc-ok-ink); }
+.mcx small.mc-warnt, .mcx .mc-opt small.mc-warnt { color: var(--mc-err-ink); white-space: normal; }
+.mcx .mc-opt small.wrap { white-space: normal; }
+.mcx .mc-opt small.mc-ferr { display: flex; margin-top: 2px; color: var(--mc-err-ink); white-space: normal; }
+.mcx .mc-opt.col { flex-direction: column; align-items: stretch; gap: 6px; padding-top: 10px; padding-bottom: 10px; }
+.mcx .mc-opt.col .mc-in { width: 100%; }
+.mcx .mc-ask { flex: none; gap: 6px; }
+.mcx .mc-row.wrap { flex-wrap: wrap; }
+.mcx .mc-form .mc-row > .mc-in { flex: 1 1 auto; min-width: 0; }
+.mcx .mc-form .mc-row > .mc-btn { flex: none; }
+/* 已授权的能力按卡片分组：组与组之间一条线，组内第一项不再画线 */
+.mcx .mc-grp + .mc-grp { border-top: 1px solid var(--dsh-line); }
+.mcx .mc-grph { display: flex; align-items: center; gap: 6px; padding: 10px 14px 0; font-size: 12px; font-weight: 600; color: var(--mc-sub); white-space: nowrap; }
+.mcx .mc-grph + .mc-opt { border-top: 0; }
+/* 密码框的字距是给圆点用的，占位文字不要 */
+.mcx .mc-secret .mc-in::placeholder { letter-spacing: 0; }
+/* 面板里的卡片都属于同一个项目（头部已经写了），卡片标题旁的项目标记就不重复了 */
+.mcx .mc-page.side .mc-card .mc-proj { display: none; }
+/* 右侧栏的页签区域是弹性布局还是定高的块，宿主两种都可能：两边都接得住 */
+.mcx.mcx-side { flex: 1 1 auto; min-width: 0; }

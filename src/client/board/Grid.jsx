@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片网格：12 列 CSS 网格；指针拖拽与右下角缩放、目标格占位框、其余卡片让位的过渡动画，以及卡片上的点击 / 右键 / 键盘入口
+ * @Description: 卡片网格：12 列 CSS 网格；指针拖拽与右下角缩放、目标格占位框、其余卡片让位的过渡动画，以及卡片上的点击 / 右键 / 键盘入口。右侧栏面板用它的固定模式（6 列、不可拖拽缩放）
  * @Author: Yohann
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Grid.jsx
@@ -46,10 +46,11 @@ function hitsGrip (event, el) {
 
 /**
  * 卡片网格
- * @param {{ store: any, actions: any, tracker: any, entries: Array<{ card: any, layout: { x: number, y: number, w: number, h: number } }>, draft: { id: string, kind: string, items: Record<string, { x: number, y: number, w: number, h: number }> } | null, label: string, canDrag: boolean, locked: boolean, menuId: string | null, lang?: unknown, pageRef: { current: HTMLElement | null }, children?: any }} props
- * canDrag 为假时（布局已锁定，或处于按标签 / 已隐藏的临时视图）卡片只能点击；children 用于在网格里追加说明文字
+ * @param {{ store: any, actions: any, tracker: any, entries: Array<{ card: any, layout: { x: number, y: number, w: number, h: number } }>, draft: { id: string, kind: string, items: Record<string, { x: number, y: number, w: number, h: number }> } | null, label: string, canDrag: boolean, locked: boolean, menuId: string | null, lang?: unknown, pageRef: { current: HTMLElement | null }, fixed?: { className: string, style: object }, children?: any }} props
+ * canDrag 为假时（布局已锁定，或处于按标签 / 已隐藏的临时视图）卡片只能点击；children 用于在网格里追加说明文字；
+ * fixed 给了表示这是位置现排、不保存的网格（右侧栏面板）：完全不接指针拖拽，点击走普通的 click，类名与网格变量用它给的
  */
-export function Grid ({ store, actions, tracker, entries, draft, label, canDrag, locked, menuId, lang, pageRef, children }) {
+export function Grid ({ store, actions, tracker, entries, draft, label, canDrag, locked, menuId, lang, pageRef, fixed, children }) {
   const gridRef = useRef(null)
   /** 进行中的拖拽：{ session, el, pointerId, scrollEl, point, cleanup }。放在 ref 里，指针每动一下都不触发重渲染 */
   const drag = useRef(null)
@@ -181,7 +182,8 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
   }
 
   function onPointerDown (event) {
-    if (event.button !== 0 || drag.current) return
+    // 固定模式下不建拖拽会话：没有会话就不会捕获指针，文字照常可以选中，点击由 onClick 处理
+    if (fixed || event.button !== 0 || drag.current) return
     const grid = gridRef.current
     const el = event.target.closest?.('[data-card-id]')
     if (!grid || !el || !grid.contains(el)) return
@@ -323,6 +325,13 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
       const index = Number(act.getAttribute('data-index'))
       if (Number.isInteger(index)) markBusy(el, actions.pressButton(id, index))
     }
+    // 可拖拽的网格里「点击卡片」是在指针松开时判定的（没拖动才算）；固定模式没有那条路，在这里接
+    else if (fixed && !kind && !event.target.closest(INTERACTIVE)) {
+      // 刚拖选完一段文字时松手也会来一次 click，这不是想打开卡片
+      let selecting = false
+      try { selecting = String(window.getSelection?.() ?? '') !== '' } catch {}
+      if (!selecting) markBusy(el, actions.activate(id))
+    }
   }
 
   function onKeyDown (event) {
@@ -337,8 +346,8 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
   return (
     <section
       ref={gridRef}
-      className={locked ? 'mc-grid is-locked' : 'mc-grid'}
-      style={GRID_STYLE}
+      className={fixed ? fixed.className : (locked ? 'mc-grid is-locked' : 'mc-grid')}
+      style={fixed ? fixed.style : GRID_STYLE}
       aria-label={label}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

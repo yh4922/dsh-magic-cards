@@ -1,5 +1,5 @@
 /*
- * @Description: 宿主服务桥：把页面端 ctx 上的 uiWorkspace / layout / sessions / workspaces / sidebarRight 包成带降级的函数交给看板；「拿到会话接口的结果后怎么导航」是纯函数
+ * @Description: 宿主服务桥：把页面端 ctx 上的 uiWorkspace / layout / sessions / workspaces / sidebarRight 包成带降级的函数交给看板与右侧栏面板；「拿到会话接口的结果后怎么导航」「链接在哪儿打开」是纯函数
  * @Author: Yohann
  * @Date: 2026-12-24 18:40:00
  * @FilePath: /src/client/host.js
@@ -8,10 +8,26 @@
 /** 侧栏条目 id 与主区页面 key 必须一致：宿主按条目 id 选中同名的主区页面 */
 export const PANEL_ID = 'magic-cards'
 
+/** 右侧栏页签类型的标识：页签正文按它注册到 sidebar.right.pane.tab，全局唯一，所以带上包名 */
+export const TAB_ID = 'dsh-magic-cards'
+/** 右侧栏页签的种类：sidebarRight.openTab 认的是它 */
+export const TAB_KIND = 'magic-cards'
+
 /** 刷新会话列表最多等这么久：它只是为了让刚建好的会话尽快出现在页面端，等不到也照常往下走 */
 export const SYNC_TIMEOUT_MS = 1500
 
 const text = value => (typeof value === 'string' ? value : '')
+
+/**
+ * 「打开链接」在哪儿打开（纯函数）。
+ * 主区的看板里一律用系统浏览器 / 新窗口：右侧栏是跟着会话走的，为了用它的浏览器得先把看板切走，用户点一下链接看板就没了；
+ * 右侧栏面板本来就在会话旁边，动作写明 target: 'sidebar' 时才交给宿主的右侧栏浏览器（打不开再退回新窗口）
+ * @param {{ surface?: 'board' | 'panel', target?: unknown }} input surface 是点击发生在哪个界面，target 是动作里写的打开位置
+ * @returns {'window' | 'sidebar'}
+ */
+export function linkOpenMode ({ surface, target } = {}) {
+  return surface === 'panel' && target === 'sidebar' ? 'sidebar' : 'window'
+}
 
 /**
  * 安全读取服务：优先 ctx.get（可选依赖的正规读法），任何异常都视为不存在
@@ -262,33 +278,36 @@ export function createHostBridge ({ getCtx, env = {} }) {
 
   /**
    * 在宿主右侧栏的浏览器页签里打开一个地址（sidebarRight.openTab('browser', { params: { url } })）。
-   * 右侧栏是跟着会话走的：主区显示着看板时没有「当前会话」，宿主会抛错；
-   * 这时先把主区切回会话再试一次，还不行就切回看板并返回 false，由调用方退回新窗口打开
+   * 只从右侧栏面板里调用（那里一定有会话在屏幕上）。宿主没有这个服务、没有浏览器页签或抛错时返回 false，由调用方退回新窗口打开
    * @param {string} url 已确认是 http / https 的地址
    * @returns {boolean} 是否交给了右侧栏
    */
   function openInSidebar (url) {
     if (typeof url !== 'string' || url === '') return false
-    const open = () => {
-      const service = serviceWith('sidebarRight', 'openTab')
-      if (!service) return false
+    const service = serviceWith('sidebarRight', 'openTab')
+    if (!service) return false
+    try {
       service.openTab('browser', { params: { url } })
       return true
+    } catch (err) {
+      report('sidebarRight.openTab', err)
+      return false
     }
+  }
+
+  /**
+   * 打开（或聚焦）右侧栏里的「魔法卡片」页签。会话顶栏的按钮点的就是它
+   * @returns {boolean} 宿主没有右侧栏服务、页签类型没注册上或抛错时为 false
+   */
+  function openPanelTab () {
+    const service = serviceWith('sidebarRight', 'openTab')
+    if (!service) return false
     try {
-      return open()
-    } catch (first) {
-      if (!selectPanel(null)) {
-        report('sidebarRight.openTab', first)
-        return false
-      }
-      try {
-        return open()
-      } catch (err) {
-        report('sidebarRight.openTab', err)
-        selectPanel(PANEL_ID)
-        return false
-      }
+      service.openTab(TAB_KIND)
+      return true
+    } catch (err) {
+      report('sidebarRight.openTab', err)
+      return false
     }
   }
 
@@ -352,6 +371,7 @@ export function createHostBridge ({ getCtx, env = {} }) {
       workspaces: pick('workspaces', ['create']),
       sessions: methodNames(safeGet(ctx, 'sessions')),
       sidebarRight: pick('sidebarRight', ['openTab', 'openResource']),
+      sidebarRightTabs: pick('sidebarRightTabs', ['register', 'get']),
       capabilities: capabilities()
     }
   }
@@ -368,6 +388,7 @@ export function createHostBridge ({ getCtx, env = {} }) {
     syncSessions,
     copyText,
     openInSidebar,
+    openPanelTab,
     navigate,
     describe
   }

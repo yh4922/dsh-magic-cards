@@ -275,11 +275,66 @@ export function listProjects (options = {}) {
 }
 
 /**
- * 读取插件设置。页面只用到其中的 AI 刷新用量：ai: { dailyLimit, usedToday }
- * @returns {Promise<{ ai?: { dailyLimit: number, usedToday: number }, browser?: object }>}
+ * 查一个会话属于哪个项目（右侧栏面板用）
+ * @param {string} sessionId
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ projectId: string | null }>} 不属于任何项目、或属于插件自己的工作区时为 null
  */
-export function getSettings () {
-  return request('/settings')
+export function resolveProject (sessionId, options = {}) {
+  return request(`/projects/resolve?sessionId=${encodeURIComponent(sessionId)}`, { signal: options.signal })
+}
+
+/**
+ * 读取插件设置
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ notify: { desktop: boolean, toast: boolean, desktopAppId: string | null }, ai: { dailyLimit: number, usedToday: number }, smtp: { host: string, port: number, secure: boolean, user: string, from: string }, smtpPasswordSet: boolean, browser: { egoPath: string, path?: string, found: boolean, running: boolean | null, version?: string }, dev: { diagnostics: boolean, forced: boolean }, platform: string }>}
+ */
+export function getSettings (options = {}) {
+  return request('/settings', { signal: options.signal })
+}
+
+/**
+ * 部分更新插件设置。任何一项不合法时宿主整体拒绝（400），一项都不改
+ * @param {object} patch 只带要改的段与字段，如 { notify: { toast: false } }
+ * @returns {Promise<object>} 更新后的完整设置，结构同 getSettings
+ */
+export function updateSettings (patch) {
+  return request('/settings', { method: 'PUT', body: patch })
+}
+
+/**
+ * 设置、更换或清除发信密码。值只放在这一次请求体里
+ * @param {string} value 空串表示清除
+ * @returns {Promise<{ smtpPasswordSet: boolean }>}
+ */
+export function setSmtpPassword (value) {
+  return request('/settings/smtp-password', { method: 'PUT', body: { value } })
+}
+
+/**
+ * 发一封测试邮件。发不出去是正常结果（ok 为 false，message 是原因）
+ * @param {string} to 收件人
+ * @returns {Promise<{ ok: boolean, message: string }>}
+ */
+export function testSmtp (to) {
+  return request('/settings/smtp-test', { body: { to } })
+}
+
+/**
+ * 发一条测试通知（写进通知中心，并按设置发系统通知）
+ * @returns {Promise<{ ok: boolean, message: string, desktop?: { ok: boolean, skipped?: string, error?: string } }>}
+ */
+export function testNotify () {
+  return request('/settings/notify-test', { body: {} })
+}
+
+/**
+ * 读取全部已授权的能力（各张卡片的合在一起）
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ list: Array<{ cardId: string, cardTitle: string, kind: string, where: string, value: string, grantedAt: number | string, fingerprint: string }> }>}
+ */
+export function listGrants (options = {}) {
+  return request('/authz', { signal: options.signal })
 }
 
 /**

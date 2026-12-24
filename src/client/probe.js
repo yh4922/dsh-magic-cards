@@ -15,6 +15,8 @@ export { safeGet }
 
 /** 应用级连接最多等这么久出结果，到点还没连上就按当时的状态上报 */
 const M6_PROBE_TIMEOUT_MS = 5000
+/** 槽位是异步注入的：宿主的界面还没搭好时回调会晚一些才来，最多等这么久再按当时的状态上报 */
+const M8_PROBE_DELAY_MS = 3000
 
 /** 这次页面加载里问到的诊断开关：Promise<宿主的健康信息 | null>，null 表示没开 */
 let gate = null
@@ -176,6 +178,49 @@ function observeM6 (flags, { store = boardStore, notify = notifyStore, timeoutMs
     done = true
     if (timer !== null) clearTimeout(timer)
     try { off() } catch {}
+  }
+}
+
+/**
+ * 上报会话顶栏按钮、右侧栏页签（类型与正文）、设置分区（及其导航图标）是否注册成功（事件名 probe.m8）。
+ * 这几个槽位和服务的契约只有在真实宿主里才能确认，dev.log 里的这条记录就是依据
+ * @param {{ header: string, tabType: string, tabBody: string, settings: string, settingsIcon: string }} flags 入口记下的结果：pending / registered / failed。
+ * 槽位是异步注入的，上报时读到的是当时的值
+ * @param {{ enabled?: boolean, delayMs?: number }} [options] enabled 给了布尔值就不去问宿主（true 立即开始，false 什么都不做），缺省按宿主的诊断开关
+ * @returns {() => void} 取消还没发出的上报
+ */
+export function watchM8 (flags, { enabled, delayMs = M8_PROBE_DELAY_MS } = {}) {
+  let cancelled = false
+  let timer = null
+  const report = () => {
+    timer = null
+    if (cancelled) return
+    const read = key => (typeof flags?.[key] === 'string' ? flags[key] : null)
+    const state = { headerSlot: read('header'), tabType: read('tabType'), tabSlot: read('tabBody'), settingsSlot: read('settings'), settingsIconSlot: read('settingsIcon') }
+    let sidebarRight = null
+    try { sidebarRight = hostBridge.describe().sidebarRight } catch {}
+    hello({
+      event: 'probe.m8',
+      ...state,
+      // 图标是锦上添花，不算在「三者是否注册成功」里
+      ok: state.headerSlot === 'registered' && state.tabType === 'registered' && state.tabSlot === 'registered' && state.settingsSlot === 'registered',
+      // 顶栏按钮靠它打开页签：只报方法在不在，不调用
+      sidebarRight
+    })
+  }
+  const begin = () => {
+    if (cancelled) return
+    let settled = false
+    try { settled = Object.values(flags ?? {}).every(value => value !== 'pending') } catch {}
+    // 都有结论了就不必等
+    if (settled) report()
+    else timer = setTimeout(report, delayMs)
+  }
+  if (enabled === true) begin()
+  else if (enabled !== false) whenOn(begin)
+  return () => {
+    cancelled = true
+    if (timer !== null) clearTimeout(timer)
   }
 }
 

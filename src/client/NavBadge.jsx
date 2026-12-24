@@ -47,8 +47,8 @@ function LiveBadge ({ wide }) {
   return <BadgeMark unread={unread} wide={wide} />
 }
 
-/** 角标自己的错误边界：它跑在宿主的侧栏里，出了错就不显示，不能连累侧栏 */
-class Quiet extends Component {
+/** 小部件自己的错误边界：角标、顶栏按钮都跑在宿主的界面里，出了错就不显示，不能连累宿主 */
+export class Quiet extends Component {
   constructor (props) {
     super(props)
     this.state = { failed: false }

@@ -282,8 +282,7 @@ test('操作：点击卡片 —— 打开详情不问宿主；宿主没有点击
   assert.equal(await actions.activate('d'), false)
   assert.equal(toast().text, '执行动作失败：卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。', '其余动作宿主做不了就如实提示')
   assert.equal(await actions.activate('不存在'), false)
-  actions.unsupported('menuAi')
-  assert.equal(toast().text, '让 AI 修改暂未支持，后续版本提供')
+  assert.equal('unsupported' in actions, false, '「暂未支持」的占位操作已经删掉')
 })
 
 test('操作：拖拽提交失败时回滚并提示', async () => {

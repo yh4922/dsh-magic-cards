@@ -14,6 +14,7 @@ import { createLiveClient } from '../live.js'
 import { badgeText, notifyStore } from '../notify.js'
 import { Overlays } from '../overlays/Overlays.jsx'
 import { reportBoardMounted, reportCardsLoaded } from '../probe.js'
+import { prefsStore } from '../section/store.js'
 import { boardStore, filterByProject, isTempView, projectOptions, selectEntries, summarize } from '../store.js'
 import { createBoardActions, describeError } from './actions.js'
 import { Filters } from './Filters.jsx'
@@ -86,17 +87,18 @@ function EmptyState ({ seed, onSeed }) {
 
 /**
  * 看板主体。store 由外部传入，渲染测试可以注入带示例数据的仓库而不走网络
- * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore>, live?: ReturnType<typeof createLiveClient> }} props
- * notify 是通知仓库，缺省用页面的单例；live 是应用级的实时连接，没给时看板自己建一条、卸载时断开（单独挂载看板时用）
+ * @param {{ store: ReturnType<typeof import('../store.js').createBoardStore>, notify?: ReturnType<typeof import('../notify.js').createNotifyStore>, live?: ReturnType<typeof createLiveClient>, prefs?: { load: Function, toastEnabled: () => boolean } }} props
+ * notify 是通知仓库，缺省用页面的单例；live 是应用级的实时连接，没给时看板自己建一条、卸载时断开（单独挂载看板时用）；
+ * prefs 是插件设置仓库，看板从它读「页面内轻提示」开关
  */
-export function BoardView ({ store, notify = notifyStore, live }) {
+export function BoardView ({ store, notify = notifyStore, live, prefs = prefsStore }) {
   const lang = useLocaleTick()
   // 订阅的是看板级快照：某张卡片的数据推送只会让那张卡片重渲染，不会走到这里
   const state = useSyncExternalStore(store.subscribeBoard, store.getBoardState, store.getBoardState)
   // 只订阅未读数：通知列表的变化（弹层自己订阅）不会让整个看板重渲染
   const unread = useSyncExternalStore(notify.subscribe, notify.getUnread, notify.getUnread)
   const { status, list, filter, project, projects, seed, error, locked, draft, overlay, toast, spotlight } = state
-  const actions = useMemo(() => createBoardActions({ store, notify }), [store, notify])
+  const actions = useMemo(() => createBoardActions({ store, notify, prefs }), [store, notify, prefs])
   const tracker = useMemo(() => createViewTracker(), [])
   const pageRef = useRef(null)
   const scrollRef = useRef(null)
@@ -109,9 +111,11 @@ export function BoardView ({ store, notify = notifyStore, live }) {
   useEffect(() => {
     // 项目列表每次挂载都拉一次（工作区可能在别处增删了）；读不到就按没有项目处理
     Promise.resolve(store.loadProjects()).catch(() => {})
+    // 插件设置也是：「页面内轻提示」的开关可能在设置面板或别的窗口里改过；读不到就按开着算
+    try { Promise.resolve(prefs.load()).catch(() => {}) } catch {}
     // 开发期探测：宿主开了诊断才会把健康信息记进 dev.log
     reportBoardMounted()
-  }, [store])
+  }, [store, prefs])
 
   useEffect(() => {
     // 实时连接是应用级的，插件加载后就连着；看板挂载期间把它切成可见，并把视口内的卡片交给它上报

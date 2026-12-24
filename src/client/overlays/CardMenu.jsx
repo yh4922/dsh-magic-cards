@@ -16,7 +16,7 @@ import { menuItems, menuPosition, menuSize, nextMenuIndex, parseProjectKey, proj
  * @param {{ items: Array<Record<string, any>>, anchor: { x: number, y: number, w?: number, h?: number }, bounds: { w: number, h: number }, label: string, onPick: (key: string) => void, onClose: () => void, onBack?: () => void }} props
  * anchor 与 bounds 都相对看板根节点，在打开菜单时量好，这里只做计算；onBack 给了表示这是子菜单，Esc 与左方向键回上一级
  */
-function MenuList ({ items, anchor, bounds, label, onPick, onClose, onBack }) {
+export function MenuList ({ items, anchor, bounds, label, onPick, onClose, onBack }) {
   const ref = useRef(null)
   const [active, setActive] = useState(-1)
   useOverlayFocus(ref)

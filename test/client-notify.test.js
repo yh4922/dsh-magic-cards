@@ -260,13 +260,13 @@ test('点击返回的各分支决策（纯函数）', () => {
   for (const odd of [null, undefined, 'ok', [], {}, { ok: 'yes' }, { client: null }]) assert.deepEqual(clickOutcome(odd), { do: 'invalid', reason: 'shape' })
 })
 
-test('操作：点击卡片按宿主返回执行 —— 链接、右侧栏、宿主端结果、待授权、会话；请求期间防连点', async () => {
+test('操作：点击卡片按宿主返回执行 —— 链接（看板里一律新窗口）、宿主端结果、待授权、会话；请求期间防连点', async () => {
   const pendingAuth = [{ kind: 'command', where: 'onClick', value: 'git pull', fingerprint: 'fp1' }]
   const sidebar = []
   const panels = []
   const hostCtx = {
     get: name => ({
-      sidebarRight: { openTab: (kind, options) => { sidebar.push([kind, options]); if (sidebar.length === 1) throw new Error('no session on screen') } },
+      sidebarRight: { openTab: (kind, options) => { sidebar.push([kind, options]) } },
       layout: { selectPanel: id => panels.push(id) },
       uiWorkspace: { openSession: id => panels.push(`session:${id}`) }
     })[name]
@@ -297,13 +297,13 @@ test('操作：点击卡片按宿主返回执行 —— 链接、右侧栏、宿
   assert.deepEqual(opened, ['https://example.com/a'], '用宿主展开后的地址，在新窗口打开')
 
   assert.equal(await actions.activate('side'), true)
-  assert.deepEqual(sidebar, [['browser', { params: { url: 'https://example.com/side' } }], ['browser', { params: { url: 'https://example.com/side' } }]], '主区显示着看板时右侧栏没有会话：切回会话再试一次')
-  assert.deepEqual(panels, [null])
-  assert.equal(opened.length, 1, '交给右侧栏之后不再另开窗口')
+  assert.deepEqual(sidebar, [], '看板里即使动作写了 sidebar 也不碰右侧栏：那得先把看板切走')
+  assert.deepEqual(panels, [], '不为了开链接切换主区')
+  assert.deepEqual(opened, ['https://example.com/a', 'https://example.com/side'], '一律在新窗口打开')
 
   assert.equal(await actions.activate('bad'), false)
   assert.equal(toast().text, '链接地址不可用，只能打开 http 或 https 地址')
-  assert.equal(opened.length, 1)
+  assert.equal(opened.length, 2)
 
   assert.equal(await actions.activate('hook'), true)
   assert.equal(toast().text, 'HTTP 200', '宿主端动作显示结果')

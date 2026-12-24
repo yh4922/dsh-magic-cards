@@ -1,5 +1,5 @@
 /*
- * @Description: 实时客户端：WebSocket 协议处理（纯逻辑）、断线退避重连、心跳、上报页面可见性与视口内的卡片；应用级连接在看板不显示时只收通知
+ * @Description: 实时客户端：WebSocket 协议处理（纯逻辑）、断线退避重连、心跳、上报页面可见性与视口内的卡片（看板与各个右侧栏面板取并集）；没有任何界面显示时只收通知
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/live.js
@@ -198,10 +198,24 @@ function normalizeIds (ids) {
 }
 
 /**
+ * 几处界面（看板、各个右侧栏面板）各自视口内的卡片合成一份上报：取并集，去重并排序
+ * @param {Iterable<Iterable<string> | null | undefined>} lists
+ * @returns {string[]}
+ */
+export function mergeViewIds (lists) {
+  const all = []
+  for (const list of lists ?? []) for (const id of list ?? []) all.push(id)
+  return normalizeIds(all)
+}
+
+const sameIds = (a, b) => a.length === b.length && a.every((id, index) => id === b[index])
+
+/**
  * 创建实时连接。定时器、WebSocket 与可见性探测都可注入，测试里不需要真实的网络和时钟
  * @param {{ store: { applyCardData: Function, setLive: Function, load: Function }, notify?: { applyNew: Function, applyState: Function, load: Function } | null, boardShown?: boolean, url?: string | null, WebSocketImpl?: any, timers?: { setTimeout: Function, clearTimeout: Function, setInterval: Function, clearInterval: Function }, isPageVisible?: () => boolean, watchVisibility?: (listener: () => void) => () => void }} options
  * notify 是通知仓库（可不给）；boardShown 是看板此刻是否显示着，缺省为真。
- * 应用级的连接以 boardShown: false 创建：连着但上报不可见、不订阅任何卡片，只收通知；看板挂载后用 setBoardShown 切换
+ * 应用级的连接以 boardShown: false 创建：连着但上报不可见、不订阅任何卡片，只收通知；看板挂载后用 setBoardShown 切换，
+ * 右侧栏面板显示时用 setScope 把自己视口内的卡片并进来
  */
 export function createLiveClient ({ store, notify = null, boardShown = true, url, WebSocketImpl, timers, isPageVisible = defaultPageVisible, watchVisibility = defaultWatchVisibility }) {
   const clock = timers ?? {
@@ -219,15 +233,22 @@ export function createLiveClient ({ store, notify = null, boardShown = true, url
   let viewTimer = null
   let pollTimer = null
   let offVisibility = null
-  let ids = []
-  /** 看板是否显示着：不显示时不拉卡片列表、不上报视口，宿主也就不会往这条连接推卡片数据 */
-  let shown = boardShown !== false
+  /** 看板视口内的卡片 */
+  let boardIds = []
+  /** 看板是否显示着 */
+  let boardOn = boardShown !== false
+  /** 看板之外正显示着的界面（右侧栏面板）：名字 → 它视口内的卡片。不显示的不在表里 */
+  const scopes = new Map()
   /** 上一次成功发出的 view 内容，用来跳过没有变化的上报 */
   let lastView = null
 
   const isOpen = () => socket !== null && socket.readyState === 1
-  /** 重新拉卡片列表；看板没显示时不拉（它每次挂载都会自己拉一次） */
-  const reloadCards = () => { if (shown) Promise.resolve(store.load()).catch(() => {}) }
+  /** 有没有界面正显示着卡片：都不显示时不拉卡片列表、不上报视口，宿主也就不会往这条连接推卡片数据 */
+  const isShown = () => boardOn || scopes.size > 0
+  /** 要上报的卡片：看板与各面板视口内的并集，同一张卡片两边都在看也只报一次 */
+  const viewIds = () => mergeViewIds([boardOn ? boardIds : [], ...scopes.values()])
+  /** 重新拉卡片列表；没有界面显示时不拉（看板和面板每次挂载都会自己拉一次） */
+  const reloadCards = () => { if (isShown()) Promise.resolve(store.load()).catch(() => {}) }
   /** 重新拉通知：断线期间的通知推送都丢了，要靠它把未读数对回来 */
   const reloadNotify = () => { if (notify) Promise.resolve(notify.load()).catch(() => {}) }
 
@@ -248,7 +269,7 @@ export function createLiveClient ({ store, notify = null, boardShown = true, url
       clock.clearTimeout(viewTimer)
       viewTimer = null
     }
-    const frame = { type: 'view', visible: running && shown && isPageVisible(), ids: shown ? ids : [] }
+    const frame = { type: 'view', visible: running && isShown() && isPageVisible(), ids: viewIds() }
     const key = JSON.stringify(frame)
     if (key === lastView) return
     if (send(frame)) lastView = key
@@ -354,26 +375,53 @@ export function createLiveClient ({ store, notify = null, boardShown = true, url
      */
     setBoardShown (next) {
       const value = next === true
-      if (value === shown) return
-      shown = value
+      if (value === boardOn) return
+      const before = isShown()
+      boardOn = value
       // 看板卸载后视口跟踪也停了，留着旧的 id 没有意义
-      if (!shown) ids = []
-      // 不走防抖：切走时要让宿主马上停推，切回来时要马上恢复
-      if (running) flushView()
+      if (!boardOn) boardIds = []
+      if (!running) return
+      // 整体从「没人在看」变成「有人在看」（或反过来）时不走防抖：切走要让宿主马上停推，切回来要马上恢复。
+      // 面板还显示着时看板的来去只是并集变了，按普通的视口变化处理
+      if (isShown() !== before || boardOn) flushView()
+      else scheduleView()
     },
     /** 看板此刻是否显示着 */
-    isBoardShown: () => shown,
+    isBoardShown: () => boardOn,
+    /** 有没有界面（看板或面板）正显示着卡片 */
+    isShown,
     /** 连接是否已启动（不代表已连上） */
     isRunning: () => running,
     /**
-     * 更新视口内的卡片
+     * 更新看板视口内的卡片
      * @param {Iterable<string>} next
      */
     setIds (next) {
       const sorted = normalizeIds(next)
-      if (sorted.length === ids.length && sorted.every((id, index) => id === ids[index])) return
-      ids = sorted
+      if (sameIds(sorted, boardIds)) return
+      boardIds = sorted
       if (running) scheduleView()
+    },
+    /**
+     * 看板之外的界面（右侧栏面板）登记自己视口内的卡片，与看板的取并集上报。
+     * 面板隐藏、会话切走或卸载时传 null 撤掉，它独占的那些卡片就不再让宿主白白采样
+     * @param {string} name 每个面板实例一个名字（分栏时同一会话可以同时开着两个）
+     * @param {Iterable<string> | null} next 视口内的卡片；null 表示这个界面不再显示
+     */
+    setScope (name, next) {
+      if (typeof name !== 'string' || name === '') return
+      const before = isShown()
+      if (next === null || next === undefined) {
+        if (!scopes.delete(name)) return
+      } else {
+        const sorted = normalizeIds(next)
+        const current = scopes.get(name)
+        if (current && sameIds(sorted, current)) return
+        scopes.set(name, sorted)
+      }
+      if (!running) return
+      if (isShown() !== before) flushView()
+      else scheduleView()
     },
     /** 插件卸载时调用：告诉宿主页面不可见，然后断开 */
     stop () {

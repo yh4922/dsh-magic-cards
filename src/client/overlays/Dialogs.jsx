@@ -105,7 +105,7 @@ export function useProjects (store) {
  * @param {{ busy?: boolean, error?: string | null, manual?: object | null }} [initial] 初始状态
  * @returns {{ busy: boolean, error: string | null, manual: { notice: string, reason: string, draft: string, sessionId: string | null, canOpen: boolean } | null, setError: (text: string | null) => void, submit: (input: object) => Promise<void> }}
  */
-function useSessionLaunch (actions, onDone, initial = {}) {
+export function useSessionLaunch (actions, onDone, initial = {}) {
   const [busy, setBusy] = useState(initial.busy === true)
   const [error, setError] = useState(initial.error ?? null)
   const [manual, setManual] = useState(initial.manual ?? null)
@@ -140,7 +140,7 @@ function useSessionLaunch (actions, onDone, initial = {}) {
  * 首条消息没能自动发出时的兜底：说明原因，把原文放在可以选中的文本框里，提供「复制首条消息」和（有会话时）「打开会话」
  * @param {{ actions: any, manual: { notice: string, reason: string, draft: string, sessionId: string | null, canOpen: boolean }, onClose: () => void }} props
  */
-function ManualSend ({ actions, manual, onClose }) {
+export function ManualSend ({ actions, manual, onClose }) {
   const textRef = useRef(null)
   const [copied, setCopied] = useState(false)
 
