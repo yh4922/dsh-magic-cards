@@ -1,5 +1,5 @@
 /*
- * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行、运行记录（成功 / 失败 / 已跳过 / 待授权 / 不可用）
+ * @Description: 详情抽屉的数据整理（纯函数）：历史序列与图表坐标、统计、定时与告警规则的文字描述、各数据源的状态行（含待授权、待填密钥）、运行记录（成功 / 失败 / 已跳过 / 待授权 / 不可用）
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/detailModel.js
@@ -173,15 +173,18 @@ export function mainMetric (children) {
  * 各数据源的状态行：类型、定时、上次运行的结果与时间
  * @param {any} card
  * @param {any} runtime
- * @returns {Array<{ id: string, type: string, typeText: string, schedule: string, kind: 'never' | 'pending' | 'unavailable' | 'skipped' | 'err' | 'ok', state: 'ok' | 'err' | 'off', label: string, reason: string, ran: boolean, at: number | null, text: string }>}
- * kind 是上次运行的结论，label 是它的名称（成功 / 失败 / 已跳过 / 待授权 / 不可用 / 尚未运行），reason 是宿主给的原因；
- * text 是连名称带原因的一句话；ran 为假表示这个数据源还没有任何运行记录
+ * @returns {Array<{ id: string, type: string, typeText: string, schedule: string, kind: 'never' | 'pending' | 'secret' | 'unavailable' | 'skipped' | 'err' | 'ok', state: 'ok' | 'err' | 'off', label: string, reason: string, secretKey: string | null, ran: boolean, at: number | null, text: string }>}
+ * kind 是上次运行的结论，label 是它的名称（成功 / 失败 / 已跳过 / 待授权 / 待填密钥 / 不可用 / 尚未运行），reason 是宿主给的原因；
+ * secretKey 是待填的密钥参数键（只有待填密钥时有，界面据此给出「去填写」）；text 是连名称带原因的一句话；ran 为假表示这个数据源还没有任何运行记录
  */
 export function sourceRows (card, runtime) {
   const status = isObject(runtime?.status) ? runtime.status : {}
+  const filled = isObject(runtime?.secrets) ? runtime.secrets : {}
   return (Array.isArray(card?.sources) ? card.sources : []).filter(isObject).map(source => {
     const id = toText(source.id)
-    const last = isObject(status[id]) ? status[id] : null
+    let last = isObject(status[id]) ? status[id] : null
+    // 密钥刚填好、数据源还没重跑出结果：旧状态里的「待填密钥」已经不成立，按还没有运行记录显示（与卡片上的标签同一口径）
+    if (statusKind(last) === 'secret' && filled[last.needsSecret] === true) last = null
     const type = toText(source.type)
     const kind = statusKind(last)
     const reason = last ? toText(last.error) : ''
@@ -192,6 +195,10 @@ export function sourceRows (card, runtime) {
       // pending 的数据源还没出结果：宿主给了原因（如「待授权」）就用它，否则是正在运行
       text = reason || t('runPending')
       label = reason ? t('pendingAuth') : t('runPending')
+    } else if (kind === 'secret') {
+      // 等用户填密钥，和待授权一样不是失败；原因里说的是哪个密钥，留着
+      label = t('needsSecret')
+      text = reason || label
     } else if (kind === 'unavailable' || kind === 'skipped') {
       // 被跳过、用不了都不是失败：没有真的去抓，上次成功的数据还留着
       label = t(kind === 'skipped' ? 'runSkipped' : 'unavailable')
@@ -214,6 +221,7 @@ export function sourceRows (card, runtime) {
       label,
       // 待授权的原因就是「待授权」三个字，和名称重复，不再说一遍
       reason: kind === 'pending' ? '' : reason,
+      secretKey: kind === 'secret' ? last.needsSecret : null,
       ran: last !== null,
       at: last ? toTime(last.at) : null,
       text

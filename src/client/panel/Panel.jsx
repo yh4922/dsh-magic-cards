@@ -11,7 +11,7 @@ import { createBoardActions, describeError } from '../board/actions.js'
 import { Grid } from '../board/Grid.jsx'
 import { createViewTracker } from '../board/viewport.js'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
-import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
+import { trapTab, useCardBusy, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { hostBridge } from '../host.js'
 import { t, useLocaleTick } from '../i18n.js'
 import { Icon } from '../icons.jsx'
@@ -39,6 +39,8 @@ let panelSeq = 0
  */
 function PanelCardMenu ({ store, actions, id, anchor, bounds }) {
   const entry = useCardEntry(store, id)
+  // 菜单开着的时候刷新结束了，「立即刷新」要跟着恢复可选
+  const refreshing = useCardBusy(store, id)
   if (!entry) return null
   const close = () => store.closeOverlay()
 
@@ -58,7 +60,7 @@ function PanelCardMenu ({ store, actions, id, anchor, bounds }) {
     }
   }
 
-  return <MenuList items={panelMenuItems(entry.card, entry.runtime)} anchor={anchor} bounds={bounds} label={t('more')} onPick={run} onClose={close} />
+  return <MenuList items={panelMenuItems(entry.card, entry.runtime, { refreshing })} anchor={anchor} bounds={bounds} label={t('more')} onPick={run} onClose={close} />
 }
 
 /**
@@ -160,7 +162,7 @@ function PanelOverlays ({ store, actions, overlay, toast, projectId, name }) {
   if (overlay?.kind === 'menu') layer = <PanelCardMenu key={`menu:${overlay.id}`} store={store} actions={actions} id={overlay.id} anchor={overlay.anchor} bounds={overlay.bounds} />
   else if (overlay?.kind === 'confirmRefresh') layer = <RefreshConfirm key={`refresh:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'detail') layer = <DetailDrawer key={`detail:${overlay.id}`} store={store} actions={actions} id={overlay.id} initialRuns={overlay.initial?.runs} />
-  else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
+  else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'confirmDelete') layer = <DeleteConfirm key={`delete:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'aiModify') layer = <ModifyDialog key={`modify:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'auth') layer = <AuthDialog key={`auth:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />

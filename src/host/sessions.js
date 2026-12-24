@@ -245,7 +245,7 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
         }
       }
       created ??= await controller.create({ cwd })
-      if (typeof created?.sessionId !== 'string' || created.sessionId === '') throw new Error('宿主没有返回会话 id')
+      if (typeof created?.sessionId !== 'string' || created.sessionId === '') throw new Error('DSH 没有返回会话 id')
       result.sessionId = created.sessionId
     } catch (err) {
       return giveUp(`创建会话失败：${messageOf(err)}`)
@@ -264,7 +264,7 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
         mode: 'queue',
         content: [{ type: 'text', text: draft }]
       }, AbortSignal.timeout(PROMPT_TIMEOUT_MS))
-      if (ack?.accepted !== true) throw new Error('宿主没有接受这条消息')
+      if (ack?.accepted !== true) throw new Error('DSH 没有接受这条消息')
     } catch (err) {
       return giveUp(`首条消息发送失败：${messageOf(err)}`)
     }

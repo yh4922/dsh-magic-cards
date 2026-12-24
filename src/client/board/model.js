@@ -45,17 +45,37 @@ export function renderChildren (card, runtime) {
 }
 
 /**
- * 一个数据源最近一次运行的结论。判定顺序有讲究：待授权、不可用、已跳过在宿主那边都带着 ok: false，
- * 但它们不是「失败」——没有真的去抓，上次成功的数据还留着
+ * 一个数据源最近一次运行的结论。判定顺序有讲究：待授权、待填密钥、不可用、已跳过在宿主那边都带着 ok: false，
+ * 但它们不是「失败」——没有真的去抓，上次成功的数据还留着；待授权与待填密钥等的是用户，不是数据源出了错
  * @param {unknown} last runtime.status[数据源id]
- * @returns {'never' | 'pending' | 'unavailable' | 'skipped' | 'err' | 'ok'} never 表示还没有运行记录
+ * @returns {'never' | 'pending' | 'secret' | 'unavailable' | 'skipped' | 'err' | 'ok'} never 表示还没有运行记录；secret 表示引用的密钥还没填
  */
 export function statusKind (last) {
   if (!isObject(last)) return 'never'
   if (last.pending === true) return 'pending'
+  if (typeof last.needsSecret === 'string' && last.needsSecret !== '') return 'secret'
   if (last.unavailable === true) return 'unavailable'
   if (last.skipped === true) return 'skipped'
   return last.ok === false ? 'err' : 'ok'
+}
+
+/**
+ * 这张卡片上因为密钥没填而停着的数据源缺的是哪些密钥
+ * @param {any} runtime
+ * @returns {Array<{ key: string, reason: string }>} key 是参数键，reason 是宿主给的原因；按数据源的顺序、同一个密钥只列一次
+ */
+export function secretNeeds (runtime) {
+  const status = isObject(runtime?.status) ? runtime.status : {}
+  const filled = isObject(runtime?.secrets) ? runtime.secrets : {}
+  const needs = []
+  for (const sourceId of Object.keys(status)) {
+    if (statusKind(status[sourceId]) !== 'secret') continue
+    const key = status[sourceId].needsSecret
+    // 密钥刚填好、数据源还没重跑出结果的那一小段：状态还是旧的，但已经没有东西要用户填了
+    if (filled[key] === true || needs.some(item => item.key === key)) continue
+    needs.push({ key, reason: toText(status[sourceId].error) })
+  }
+  return needs
 }
 
 /**
@@ -91,7 +111,7 @@ export function countAlerts (children, runtime) {
   }
   const status = isObject(runtime?.status) ? runtime.status : {}
   for (const key of Object.keys(status)) {
-    // 等着授权、被跳过、不可用的数据源都不算「异常」：卡片上各有各的标记，不该变红
+    // 等着授权、等着填密钥、被跳过、不可用的数据源都不算「异常」：卡片上各有各的标记，不该变红
     if (statusKind(status[key]) === 'err') count++
   }
   return count
@@ -117,19 +137,24 @@ export function latestAt (runtime) {
  * @param {any} card
  * @param {any} runtime
  * @param {Array<Record<string, any>>} children
- * @returns {{ skin: string, color: string, showTitle: boolean, hidden: boolean, pending: boolean, alerts: number, ai: boolean, skipped: string | null, unavailable: string | null }}
- * skipped / unavailable 是原因文字（可能是空串），没有这种状态时为 null
+ * @returns {{ skin: string, color: string, showTitle: boolean, hidden: boolean, pending: boolean, needsSecret: string | null, secretReason: string, alerts: number, ai: boolean, skipped: string | null, unavailable: string | null }}
+ * skipped / unavailable 是原因文字（可能是空串），没有这种状态时为 null；
+ * needsSecret 是还没填的密钥参数键（有好几个时取第一个，填完一个再提示下一个），secretReason 是宿主给的原因，都填了时为 null 与空串
  */
 export function cardFlags (card, runtime, children) {
   const hidden = card?.hidden === true
   const skipped = hidden ? [] : statusReasons(runtime, 'skipped')
   const unavailable = hidden ? [] : statusReasons(runtime, 'unavailable')
+  // 隐藏的卡片不刷新，缺不缺密钥都不提示
+  const secret = hidden ? null : (secretNeeds(runtime)[0] ?? null)
   return {
     skin: SKINS.includes(card?.skin) ? card.skin : 'plain',
     color: COLORS.includes(card?.color) ? card.color : 'c1',
     showTitle: card?.showTitle !== false,
     hidden,
     pending: Array.isArray(runtime?.pendingAuth) && runtime.pendingAuth.length > 0,
+    needsSecret: secret ? secret.key : null,
+    secretReason: secret ? secret.reason : '',
     // 隐藏的卡片已停止刷新和告警，不再用红框提示
     alerts: hidden ? 0 : countAlerts(children, runtime),
     ai: hasAiSource(card),

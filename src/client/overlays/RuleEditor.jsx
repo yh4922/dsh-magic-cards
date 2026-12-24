@@ -46,16 +46,21 @@ function actionName (type) {
 /**
  * 一个动作的表单：类型下拉 + 该类型的字段
  * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean }} props
- * errors 的键是「prefix.字段名」；label 是类型下拉的名称；granted 为真表示这个动作（已保存的内容）已经授权过，不必再提示「保存后需要授权」
+ * errors 的键是「prefix.字段名」；label 是类型下拉的名称；granted 为真表示这个动作（已保存的内容）已经授权过，不必再提示「保存后需要授权」。
+ * 字段下方的提示按宿主实际的规则分开写：命令与工作目录、邮件收件人、Webhook 的主机是用户授权的对象，不能由数据源的数据决定；
+ * 笼统地说「可以引用数据」会让人照着写、保存后却执行不了
  */
 export function ActionFields ({ form, onChange, errors, prefix, label, granted = false }) {
   const set = patch => onChange({ ...form, ...patch })
   const err = name => errors[`${prefix}.${name}`]
   const invalid = name => (err(name) ? true : undefined)
+  /** 字段下方的说明（extra.hint 是文案键）。放在 label 里，读屏读到这个输入框时会一并读出 */
+  const hint = extra => (extra.hint ? <small className='mc-hintline'>{t(extra.hint)}</small> : null)
   const input = (name, labelKey, extra = {}) => (
     <label className='mc-f'>
       <span>{t(labelKey)}</span>
       <input className={extra.mono ? 'mc-in mono' : 'mc-in'} type='text' inputMode={extra.inputMode} value={form[name]} placeholder={extra.placeholder} aria-invalid={invalid(name)} onChange={event => set({ [name]: event.target.value })} />
+      {hint(extra)}
       <FieldError text={err(name)} />
     </label>
   )
@@ -63,10 +68,13 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
     <label className='mc-f'>
       <span>{t(labelKey)}</span>
       <textarea className={extra.mono ? 'mc-in mono mc-ta' : 'mc-in mc-ta'} value={form[name]} placeholder={extra.placeholder} aria-invalid={invalid(name)} onChange={event => set({ [name]: event.target.value })} />
+      {hint(extra)}
       <FieldError text={err(name)} />
     </label>
   )
   const types = ACTION_TYPES.includes(form.type) ? ACTION_TYPES : [...ACTION_TYPES, form.type]
+  // 表单最下面那句「可以引用卡片的数据」：有字段另有限制的类型说「其余字段」，全部字段都有限制的命令动作不说这句
+  const tail = { link: 'templateHint', session: 'templateHint', notify: 'templateHint', webhook: 'templateHintRest', email: 'templateHintRest' }[form.type]
   return (
     <>
       <div className='mc-f'>
@@ -105,7 +113,7 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
               <span>{t('fieldMethod')}</span>
               <Select label={t('fieldMethod')} className='w96' value={form.method} options={(WEBHOOK_METHODS.includes(form.method) ? WEBHOOK_METHODS : [...WEBHOOK_METHODS, form.method]).map(method => ({ value: method, label: method }))} onChange={method => set({ method })} />
             </div>
-            <div className='mc-grow'>{input('url', 'fieldWebhookUrl', { mono: true, inputMode: 'url', placeholder: 'https://' })}</div>
+            <div className='mc-grow'>{input('url', 'fieldWebhookUrl', { mono: true, inputMode: 'url', placeholder: 'https://', hint: 'hintWebhookUrl' })}</div>
           </div>
           {area('headers', 'fieldHeaders', { mono: true, placeholder: 'Content-Type: application/json' })}
           {area('payload', 'fieldPayload', { mono: true })}
@@ -113,25 +121,27 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
       )}
       {form.type === 'email' && (
         <>
-          {input('to', 'fieldEmailTo', { placeholder: t('fieldEmailToHint') })}
+          {input('to', 'fieldEmailTo', { placeholder: t('fieldEmailToHint'), hint: 'hintTrustedOnly' })}
           {input('subject', 'fieldSubject')}
           {area('text', 'fieldEmailText')}
         </>
       )}
       {form.type === 'command' && (
         <>
-          {area('command', 'fieldCommand', { mono: true })}
+          {area('command', 'fieldCommand', { mono: true, hint: 'hintTrustedOnly' })}
           <div className='mc-row top'>
-            <div className='mc-grow'>{input('cwd', 'fieldCwd', { mono: true })}</div>
+            <div className='mc-grow'>{input('cwd', 'fieldCwd', { mono: true, hint: 'hintTrustedOnly' })}</div>
             <div className='mc-f'>
               <span>{t('fieldTimeout')}</span>
               <input className='mc-in w72 mc-tn' type='text' inputMode='decimal' value={form.timeoutSec} aria-label={t('fieldTimeout')} aria-invalid={invalid('timeoutSec')} onChange={event => set({ timeoutSec: event.target.value })} />
             </div>
           </div>
           <FieldError text={err('timeoutSec')} />
+          {/* 变量名以宿主 command 动作的实现为准（src/host/actions/command.js） */}
+          <p className='mc-sub mc-s12 mc-p0'>{t('hintCommandEnv')}</p>
         </>
       )}
-      {form.type !== 'detail' && ACTION_TYPES.includes(form.type) && <p className='mc-sub mc-s12 mc-p0'>{t('templateHint')}</p>}
+      {tail && <p className='mc-sub mc-s12 mc-p0'>{t(tail)}</p>}
     </>
   )
 }

@@ -1029,7 +1029,7 @@ test('routes：PUT / DELETE /cards/:id/secrets/:key——填好后数据源立�
   const tracked = async (...args) => { const r = await call(...args); texts.push(r.text); return r }
 
   let r = await tracked('POST', `/cards/${id}/refresh`)
-  assert.deepEqual(r.json.data.runtime.status.main, { ok: false, error: '密钥「token」未设置' })
+  assert.deepEqual(r.json.data.runtime.status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' })
   assert.equal(requests.length, 0, '缺密钥时一个请求都没发')
 
   r = await tracked('PUT', `/cards/${id}/secrets/token`, { value: SECRET })
@@ -1073,7 +1073,7 @@ test('routes：PUT / DELETE /cards/:id/secrets/:key——填好后数据源立�
   r = await tracked('DELETE', `/cards/${id}/secrets/token`)
   assert.equal(r.status, 200)
   assert.deepEqual(r.json.data.runtime.secrets, { token: false })
-  assert.deepEqual(r.json.data.runtime.status.main, { ok: false, error: '密钥「token」未设置' }, '清除后数据源回到未设置，数据保留上一次的')
+  assert.deepEqual(r.json.data.runtime.status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' }, '清除后数据源回到未设置，数据保留上一次的')
   assert.deepEqual(r.json.data.runtime.data.main.body, { price: 12, echo: REDACTED })
 })
 

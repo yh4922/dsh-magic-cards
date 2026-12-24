@@ -37,12 +37,15 @@ function prefersReducedMotion () {
 
 /**
  * 工具栏：标题、卡片数与隐藏数、锁定布局、通知、导出看板、一键排版、新建卡片
- * @param {{ summary: { visible: number, hidden: number } | null, overLimit: number | null, locked: boolean, canArrange: boolean, ready: boolean, unread: number, notifyOpen: boolean, actions: any, onNew: () => void, lang?: unknown }} props
- * summary 为空表示还没有数据，不显示数量；unread 是未读通知数；lang 只用来在切换语言时重渲染
+ * @param {{ summary: { visible: number, hidden: number } | null, overLimit: number | null, locked: boolean, canArrange: boolean, arrangeWhy: string | null, ready: boolean, unread: number, notifyOpen: boolean, actions: any, onNew: () => void, lang?: unknown }} props
+ * summary 为空表示还没有数据，不显示数量；arrangeWhy 是「一键排版」置灰的原因（文案键），没有可说的原因时为 null；
+ * unread 是未读通知数；lang 只用来在切换语言时重渲染
  */
-const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange, ready, unread, notifyOpen, actions, onNew }) {
+const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange, arrangeWhy, ready, unread, notifyOpen, actions, onNew }) {
   const hasCards = summary !== null && summary.visible + summary.hidden > 0
   const badge = badgeText(unread)
+  // 置灰的按钮要说得出为什么点不了：悬停看得到，读屏也读得到
+  const why = !canArrange && arrangeWhy ? t(arrangeWhy) : null
   return (
     <header className='mc-head'>
       <h1 className='mc-title'>{t('title')}</h1>
@@ -58,17 +61,18 @@ const Toolbar = memo(function Toolbar ({ summary, overLimit, locked, canArrange,
         {badge && <span className='mc-dot-n' aria-hidden='true'>{badge}</span>}
       </button>
       <button className='mc-ibtn' type='button' disabled={!hasCards} title={t('exportBoard')} aria-label={t('exportBoard')} onClick={() => actions.exportCards()}><Icon name='export' /></button>
-      <button className='mc-btn' type='button' disabled={!canArrange} title={locked ? t('arrangeLocked') : undefined} onClick={actions.arrange}><Icon name='arrange' />{t('autoArrange')}</button>
+      <button className='mc-btn' type='button' disabled={!canArrange} title={why ?? undefined} aria-describedby={why ? 'mcx-arrange-why' : undefined} onClick={actions.arrange}><Icon name='arrange' />{t('autoArrange')}</button>
+      {why && <span id='mcx-arrange-why' className='mc-vh'>{why}</span>}
       <button className='mc-btn pri' type='button' disabled={!ready} onClick={onNew}><Icon name='plus' />{t('newCard')}</button>
     </header>
   )
 })
 
 /**
- * 空看板：引导语与「填充示例卡片」
- * @param {{ seed: { status: string, done: number, total: number, error: any }, onSeed: () => void }} props
+ * 空看板：引导语，主按钮是「新建卡片」（看板真正的用法），「填充示例卡片」是次要的
+ * @param {{ seed: { status: string, done: number, total: number, error: any }, onSeed: () => void, onNew: () => void }} props
  */
-function EmptyState ({ seed, onSeed }) {
+function EmptyState ({ seed, onSeed, onNew }) {
   const running = seed.status === 'running'
   return (
     <div className='mc-state'>
@@ -78,7 +82,8 @@ function EmptyState ({ seed, onSeed }) {
         <p className='mc-err' role='alert'>{t('seedFailed', { done: seed.done, total: seed.total, error: describeError(seed.error) })}</p>
       )}
       <div className='mc-row'>
-        <button className='mc-btn pri' type='button' disabled={running} onClick={onSeed}><Icon name='plus' />{t('seedSamples')}</button>
+        <button className='mc-btn pri' type='button' disabled={running} onClick={onNew}><Icon name='plus' />{t('newCard')}</button>
+        <button className='mc-btn' type='button' disabled={running} onClick={onSeed}>{t('seedSamples')}</button>
         {running && <span role='status'>{t('seeding', { done: seed.done, total: seed.total })}</span>}
       </div>
     </div>
@@ -199,6 +204,8 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
   const hasCards = ready && list.length > 0
   // 按标签 / 按项目 / 已隐藏是临时排出来的视图，位置不是保存的位置：在里面拖动、排版会把被筛掉的卡片挤乱
   const canDrag = !locked && !isTempView(state)
+  // 「一键排版」置灰时的原因：布局锁着，或者正在筛选视图里。没有卡片可排时不必解释
+  const arrangeWhy = hasCards && summary.visible > 0 ? (locked ? 'arrangeLocked' : (isTempView(state) ? 'dragFiltered' : null)) : null
 
   let body
   if (status === 'error') {
@@ -217,7 +224,7 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
       </div>
     )
   } else if (!hasCards) {
-    body = <EmptyState seed={seed} onSeed={() => store.seedSamples()} />
+    body = <EmptyState seed={seed} onSeed={() => store.seedSamples()} onNew={onNew} />
   } else {
     const hiddenView = filter.kind === 'hidden'
     body = (
@@ -269,6 +276,7 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
           locked={locked}
           // 一键排版改的是保存的位置；在临时视图里点了看不出变化，所以只在「全部」下可用
           canArrange={hasCards && canDrag && summary.visible > 0}
+          arrangeWhy={arrangeWhy}
           ready={ready}
           unread={unread}
           notifyOpen={overlay?.kind === 'notify'}

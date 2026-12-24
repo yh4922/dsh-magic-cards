@@ -5,7 +5,7 @@
  * @FilePath: /src/client/overlays/CardMenu.jsx
  */
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
+import { useCardBusy, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { projectOptions } from '../store.js'
@@ -98,6 +98,8 @@ export function MenuList ({ items, anchor, bounds, label, onPick, onClose, onBac
  */
 export function CardMenu ({ store, actions, id, anchor, bounds, initialSub = false }) {
   const entry = useCardEntry(store, id)
+  // 菜单开着的时候刷新结束了，「立即刷新」要跟着恢复可选
+  const refreshing = useCardBusy(store, id)
   /** 是否停在「关联项目」子菜单 */
   const [sub, setSub] = useState(initialSub)
   if (!entry) return null
@@ -141,7 +143,7 @@ export function CardMenu ({ store, actions, id, anchor, bounds, initialSub = fal
     const items = projectLinkItems(store.getBoardState().projects.list, card.projectId)
     return <MenuList key='project' items={items} anchor={anchor} bounds={bounds} label={t('menuProject')} onPick={link} onClose={close} onBack={() => setSub(false)} />
   }
-  return <MenuList key='main' items={menuItems(card, runtime)} anchor={anchor} bounds={bounds} label={t('more')} onPick={run} onClose={close} />
+  return <MenuList key='main' items={menuItems(card, runtime, { refreshing })} anchor={anchor} bounds={bounds} label={t('more')} onPick={run} onClose={close} />
 }
 
 /**

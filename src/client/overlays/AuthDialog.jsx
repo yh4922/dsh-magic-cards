@@ -1,5 +1,5 @@
 /*
- * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / 外发地址 / 邮件收件人 / 自定义内容及其完整内容，可逐项勾选后授权所选或全部授权
+ * @Description: 授权确认对话框：逐项列出待授权的本机命令 / 本地文件 / Webhook 地址 / 邮件收件人 / 自定义内容及其完整内容，可逐项勾选；只有一个提交按钮，提交的就是勾选的那几项
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/AuthDialog.jsx
@@ -9,7 +9,7 @@ import { titleOf } from '../board/actions.js'
 import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
-import { authorizeBody, authTitle, authViews, toggleChecked } from './authModel.js'
+import { authorizeBody, authSubmitPlan, authTitle, authViews, toggleChecked } from './authModel.js'
 import { FieldError } from './controls.jsx'
 
 /**
@@ -41,14 +41,15 @@ export function AuthDialog ({ store, actions, id, onClose, initial = {} }) {
   if (empty) return null
 
   const title = titleOf(entry.card)
-  const picked = views.filter(view => checked.includes(view.key)).length
   const many = views.length > 1
+  // 按钮上写的和提交出去的是同一份：取消勾选过的内容不会被任何按钮带着授权掉
+  const plan = authSubmitPlan(views, checked)
 
-  async function submit (selection) {
-    if (busy) return
-    const body = authorizeBody(views, selection)
+  async function submit () {
+    if (busy || plan.disabled) return
+    const body = authorizeBody(views, plan.keys)
     if (!body) {
-      setError(t(selection === 'all' || picked > 0 ? 'authNoFingerprint' : 'authPickOne'))
+      setError(t(plan.n > 0 ? 'authNoFingerprint' : 'authPickOne'))
       return
     }
     setBusy(true)
@@ -100,8 +101,8 @@ export function AuthDialog ({ store, actions, id, onClose, initial = {} }) {
           <span className='mc-sp' />
           {/* 焦点默认落在「暂不授权」上：误按回车不会把命令放行 */}
           <button className='mc-btn' type='button' data-autofocus='' disabled={busy} onClick={close}>{t('authLater')}</button>
-          {many && <button className='mc-btn' type='button' disabled={busy || picked === 0} onClick={() => submit(checked)}>{t('authSelected', { n: picked })}</button>}
-          <button className='mc-btn pri' type='button' disabled={busy} onClick={() => submit('all')}>{busy ? t('authorizing') : t(many ? 'authAll' : 'authOne')}</button>
+          {/* 只有这一个提交按钮：多项时它跟着勾选变（全部授权 / 授权所选（n）），不存在「取消了勾选却照样全部放行」的另一个按钮 */}
+          <button className='mc-btn pri' type='button' disabled={busy || plan.disabled} onClick={submit}>{busy ? t('authorizing') : t(plan.label, { n: plan.n })}</button>
         </div>
         {busy && <div className='mc-loadbar mc-dlgbar' role='progressbar' aria-label={t('authorizing')} />}
       </div>

@@ -94,14 +94,21 @@ function ScheduleField ({ source, showName, error, mark, onChange }) {
 /**
  * 密钥参数：只显示「已设置 / 未设置」；设置或更换时展开一个密码输入框。
  * 输入的值只在这个组件的局部状态里，提交的那一刻就清空，不进表单、不进仓库
- * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void }} props
- * usages 是这个密钥在规格里被用到的位置：填写之前先让用户看清它会被发到哪里
+ * @param {{ label: string, isSet: boolean, usages: ReturnType<typeof secretUsages>, onSave: (value: string) => Promise<{ ok: boolean, message?: string }>, onAskClear: () => void, focus?: boolean }} props
+ * usages 是这个密钥在规格里被用到的位置：填写之前先让用户看清它会被发到哪里；
+ * focus 为真表示抽屉就是为了填它才打开的（从卡片上的「待填密钥」点进来）：滚到它这儿，还没设置的话直接展开输入框并把焦点放进去
  */
-function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
-  const [editing, setEditing] = useState(false)
+function SecretField ({ label, isSet, usages, onSave, onAskClear, focus = false }) {
+  const ref = useRef(null)
+  const [editing, setEditing] = useState(focus && !isSet)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  useEffect(() => {
+    // 抽屉的焦点移入不滚动页面，这里单独把这一项滚到看得见的地方：密钥参数常常排在一长串设置的后面
+    if (!focus) return
+    try { ref.current?.scrollIntoView({ block: 'center' }) } catch {}
+  }, [focus])
 
   function cancel () {
     setValue('')
@@ -123,7 +130,7 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
   }
 
   return (
-    <div className='mc-f'>
+    <div className='mc-f' ref={ref}>
       <span>{label}</span>
       <div className='mc-use'>
         {usages.length === 0
@@ -154,6 +161,8 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
               type='password'
               autoComplete='new-password'
               autoFocus
+              // 为了填它才打开抽屉时，抽屉的初始焦点落在这里而不是标题上
+              data-autofocus={focus ? '' : undefined}
               value={value}
               placeholder={t('secretPlaceholder')}
               aria-label={label}
@@ -179,7 +188,7 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
           <div key='view' className='mc-secret'>
             <input className='mc-in' type='password' value='' readOnly tabIndex={-1} placeholder={isSet ? '••••••••' : undefined} aria-label={label} />
             <span className={isSet ? 'mc-tag ok' : 'mc-tag'}>{isSet && <Icon name='check' size={12} />}{t(isSet ? 'secretSet' : 'secretUnset')}</span>
-            <button className='mc-btn sm' type='button' onClick={() => setEditing(true)}>{t(isSet ? 'secretChange' : 'secretSetup')}</button>
+            <button className='mc-btn sm' type='button' data-autofocus={focus ? '' : undefined} onClick={() => setEditing(true)}>{t(isSet ? 'secretChange' : 'secretSetup')}</button>
             {isSet && <button className='mc-btn sm' type='button' onClick={onAskClear}>{t('secretClear')}</button>}
           </div>
           )}
@@ -190,10 +199,11 @@ function SecretField ({ label, isSet, usages, onSave, onAskClear }) {
 
 /**
  * 按参数定义渲染一个表单项
- * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void }} props
- * secretSet、secretUsages 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里；密钥的保存与清除不经过表单，直接走各自的接口
+ * @param {{ def: any, value: any, error?: string, secretSet?: boolean, secretUsages?: object[], secretFocus?: boolean, onChange: (value: any) => void, onSecretSave?: (value: string) => Promise<object>, onSecretClear?: () => void }} props
+ * secretSet、secretUsages、secretFocus 只对密钥参数有意义：宿主说这个密钥是否已经设置、它在规格里被用在哪里、抽屉是不是为了填它才打开的；
+ * 密钥的保存与清除不经过表单，直接走各自的接口
  */
-function ParamField ({ def, value, error, secretSet, secretUsages: usages, onChange, onSecretSave, onSecretClear }) {
+function ParamField ({ def, value, error, secretSet, secretUsages: usages, secretFocus, onChange, onSecretSave, onSecretClear }) {
   const label = toText(def.label) || def.key
   const invalid = error ? true : undefined
   if (def.type === 'switch') {
@@ -201,7 +211,7 @@ function ParamField ({ def, value, error, secretSet, secretUsages: usages, onCha
   }
   if (def.type === 'secret') {
     // 密钥的值不在规格里，页面也拿不到，只显示宿主告知的「已设置 / 未设置」
-    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} onSave={onSecretSave} onAskClear={onSecretClear} />
+    return <SecretField label={label} isSet={secretSet === true} usages={usages ?? []} focus={secretFocus === true} onSave={onSecretSave} onAskClear={onSecretClear} />
   }
   if (def.type === 'select') {
     const options = selectOptions(def).map(option => ({ value: option.key, label: option.label }))
@@ -241,15 +251,16 @@ function ParamField ({ def, value, error, secretSet, secretUsages: usages, onCha
 
 /**
  * 卡片设置抽屉
- * @param {{ store: any, actions: any, id: string, initial?: { aiUsage?: { usedToday: number, dailyLimit: number } | null } }} props
- * initial 是打开时的初始状态（渲染测试里直接摆出 AI 刷新的用量）
+ * @param {{ store: any, actions: any, id: string, initial?: { aiUsage?: { usedToday: number, dailyLimit: number } | null, focusSecret?: string } }} props
+ * initial 是打开时的初始状态：aiUsage 给渲染测试直接摆出 AI 刷新的用量；focusSecret 是要直接去填的密钥参数键（从「待填密钥」点进来）
  */
-export function SettingsDrawer ({ store, actions, id, initial = {} }) {
+export function SettingsDrawer ({ store, actions, id, initial }) {
+  const { aiUsage: initialUsage = null, focusSecret = null } = initial ?? {}
   const entry = useCardEntry(store, id)
   const ref = useRef(null)
   const projects = useProjects(store)
   /** AI 刷新今天的用量；读不到就是 null，提示里不带用量 */
-  const [aiUsage, setAiUsage] = useState(initial.aiUsage ?? null)
+  const [aiUsage, setAiUsage] = useState(initialUsage)
   const usesAi = hasAiSource(entry?.card)
   useEffect(() => {
     if (!usesAi) return undefined
@@ -297,6 +308,8 @@ export function SettingsDrawer ({ store, actions, id, initial = {} }) {
   const errors = { ...server.fields, ...local }
   const blocked = Object.keys(local).length > 0
   const schema = (Array.isArray(base.params?.schema) ? base.params.schema : []).filter(def => def && typeof def === 'object' && typeof def.key === 'string' && def.key)
+  // 要去填的那个密钥参数确实在表单里时，初始焦点交给它；不在（规格刚被改过）就照常落在标题上
+  const secretTarget = schema.some(def => def.type === 'secret' && def.key === focusSecret) ? focusSecret : null
   const baseForm = specToForm(base)
   // 授权状态说的是宿主手里已保存的规格：只有表单上对应的那一项没改过，才把标记显示在它旁边
   const auth = authByWhere(entry.runtime)
@@ -403,7 +416,7 @@ export function SettingsDrawer ({ store, actions, id, initial = {} }) {
         danger
         onConfirm={() => {
           setConfirming(null)
-          actions.clearSecret(id, confirming.key).then(result => { if (!result.ok) actions.notify(t('opFailed', { action: t('secretClear'), error: result.message ?? '' })) })
+          actions.clearSecret(id, confirming.key).then(result => { if (!result.ok) actions.notify(t('opFailed', { action: t('secretClear'), error: result.message ?? '' }), { error: true }) })
         }}
         onCancel={() => setConfirming(null)}
       />
@@ -451,7 +464,7 @@ export function SettingsDrawer ({ store, actions, id, initial = {} }) {
             <div className='mc-g2'>
               <div className='mc-f'>
                 <span className='mc-row'>{t('fieldTitle')}<span className='mc-sp' />{t('fieldShowTitle')}<Switch small label={t('fieldShowTitleLong')} checked={form.showTitle} onChange={showTitle => set({ showTitle })} /></span>
-                <input className='mc-in' type='text' data-autofocus='' value={form.title} aria-label={t('fieldTitle')} aria-invalid={errors.title ? true : undefined} onChange={event => set({ title: event.target.value })} />
+                <input className='mc-in' type='text' data-autofocus={secretTarget === null ? '' : undefined} value={form.title} aria-label={t('fieldTitle')} aria-invalid={errors.title ? true : undefined} onChange={event => set({ title: event.target.value })} />
                 <FieldError text={errors.title} />
               </div>
               <div className='mc-f'>
@@ -562,6 +575,7 @@ export function SettingsDrawer ({ store, actions, id, initial = {} }) {
                   secretSet={isSecretSet(entry.runtime, def.key)}
                   // 密钥交给宿主后用的是已保存的规格，所以按已保存的那一版算，不按表单里没保存的改动
                   secretUsages={def.type === 'secret' ? secretUsages(card, def.key) : undefined}
+                  secretFocus={def.key === secretTarget}
                   onChange={value => setParam(def.key, value)}
                   onSecretSave={value => actions.setSecret(id, def.key, value)}
                   onSecretClear={() => setConfirming({ kind: 'secret', key: def.key, label: toText(def.label) || def.key })}

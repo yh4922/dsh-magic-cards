@@ -17,7 +17,7 @@ import { isTempView, toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
 import { diffLayouts } from './drag.js'
-import { cardFlags, clickAction, clickOutcome, hasAiSource } from './model.js'
+import { cardFlags, clickAction, clickOutcome, hasAiSource, secretNeeds } from './model.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -59,9 +59,11 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   const running = new Set()
 
   const toast = (text, extra) => store.showToast({ text, ...extra })
+  /** 带原因的失败提示：一句话往往不短，停留得久一些（时长由仓库按 error 标记决定） */
+  const toastError = text => toast(text, { error: true })
   const errorText = err => describeError(toErrorState(err))
   /** 「某某失败：原因」 */
-  const fail = (actionKey, err) => toast(t('opFailed', { action: t(actionKey), error: errorText(err) }))
+  const fail = (actionKey, err) => toastError(t('opFailed', { action: t(actionKey), error: errorText(err) }))
 
   /**
    * 执行一次撤销
@@ -77,7 +79,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
       toast(t('undone'))
       return true
     } catch (err) {
-      toast(t('undoFailed', { error: errorText(err) }))
+      toastError(t('undoFailed', { error: errorText(err) }))
       return false
     }
   }
@@ -85,7 +87,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   /** 显示带「撤销」按钮的提示，并把撤销动作记进撤销栈 */
   function offerUndo (text, run) {
     const entry = undo.push({ label: text, undo: run })
-    toast(text, { actionLabel: t('undo'), duration: UNDO_TTL_MS, onAction: () => runUndo(entry) })
+    toast(text, { actionLabel: t('undo'), duration: UNDO_TTL_MS, undo: true, onAction: () => runUndo(entry) })
   }
 
   /**
@@ -127,7 +129,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   async function commitLayout (changes) {
     const result = await submitLayout(changes)
     if (result.ok) return true
-    toast(t('layoutFailed', { error: errorText(result.error) }))
+    toastError(t('layoutFailed', { error: errorText(result.error) }))
     // 本地与宿主可能已经不一致（比如别处改过布局），重新拉一次对齐
     Promise.resolve(store.load()).catch(() => {})
     return false
@@ -151,7 +153,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     }
     const result = await submitLayout(changes)
     if (!result.ok) {
-      toast(t('layoutFailed', { error: errorText(result.error) }))
+      toastError(t('layoutFailed', { error: errorText(result.error) }))
       return false
     }
     offerUndo(t('arrangedToast'), async () => {
@@ -176,7 +178,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
       plan = planNavigation(session, {})
     }
     if (plan.status === 'failed') {
-      toast(t('actionFailed', { error: message || t(plan.notice) }))
+      toastError(t('actionFailed', { error: message || t(plan.notice) }))
       return false
     }
     if (plan.status === 'manual') {
@@ -220,7 +222,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
       case 'session':
         return followSession(id, outcome.session, outcome.message)
       case 'result':
-        toast(outcome.ok ? (outcome.message || t('actionDone')) : t('actionFailed', { error: outcome.message || t('runFailed') }))
+        if (outcome.ok) toast(outcome.message || t('actionDone'))
+        else toastError(t('actionFailed', { error: outcome.message || t('runFailed') }))
         return outcome.ok
       default:
         toast(t(outcome.reason === 'link' ? 'linkInvalid' : 'actionUnknown'))
@@ -328,6 +331,18 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     return true
   }
 
+  /**
+   * 打开卡片设置并停在某个密钥参数上（卡片上的「待填密钥」标签、详情里的「去填写」）
+   * @param {string} id
+   * @param {string} [key] 参数键；不给就只打开设置
+   * @returns {boolean} 卡片不存在时不打开，返回 false
+   */
+  function openSecret (id, key) {
+    if (!store.getEntry(id)) return false
+    store.openOverlay(typeof key === 'string' && key ? { kind: 'settings', id, initial: { focusSecret: key } } : { kind: 'settings', id })
+    return true
+  }
+
   /** 授权 / 撤销之后用宿主返回的运行时信息更新这张卡片；没带回来就整表重拉 */
   async function adoptRuntime (id, data) {
     if (isObject(data?.runtime)) store.setRuntime(id, data.runtime)
@@ -337,7 +352,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   /**
    * 授权
    * @param {string} id
-   * @param {{ fingerprints: string[] | 'all' }} body authModel.authorizeBody 的结果
+   * @param {{ fingerprints: string[] }} body authModel.authorizeBody 的结果
    * @returns {Promise<{ ok: boolean, message?: string }>}
    */
   async function authorize (id, body) {
@@ -425,17 +440,22 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 点一条通知：标为已读，并定位到对应的卡片
+   * 点一条通知：标为已读，并定位到对应的卡片。卡片已经被删除时说一声，不然点了像没反应
    * @param {{ id: string, cardId: string | null }} item
    * @returns {'shown' | 'hidden' | 'gone' | 'none'} gone 表示卡片已经被删除（只标已读），none 表示这条通知不对应卡片
    */
   function openNotification (item) {
     Promise.resolve(notify.markRead([item.id])).catch(() => {})
     if (!item.cardId) return 'none'
-    if (!store.getEntry(item.cardId)) return 'gone'
+    if (!store.getEntry(item.cardId)) {
+      toast(t('notifyCardGone'))
+      return 'gone'
+    }
     // 先收起弹层再定位：卡片要滚动到可见并高亮，不能被弹层挡着
     store.closeOverlay()
-    return store.locateCard(item.cardId) ?? 'gone'
+    const where = store.locateCard(item.cardId)
+    if (where === null) toast(t('notifyCardGone'))
+    return where ?? 'gone'
   }
 
   /**
@@ -449,6 +469,9 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     if (!wanted) return
     // 弹层开着时新通知直接出现在列表里，不用再提示一遍
     if (store.getState().overlay?.kind === 'notify') return
+    // 正显示着带「撤销」的提示时不顶替它：撤销只有那几秒的机会，被挤掉就没了。
+    // 这条新通知不再排队补弹——它已经进了铃铛和角标，等撤销提示消失后再弹一条过时的反而打扰
+    if (store.getState().toast?.undo === true) return
     toast(item.title || item.body || item.cardTitle || t('notifications'), { actionLabel: t('view'), duration: 6000, onAction: openNotifications })
   }
 
@@ -469,29 +492,35 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 立即刷新。含 AI 刷新数据源的卡片每次刷新都消耗模型额度，先弹一次确认
+   * 立即刷新。含 AI 刷新数据源的卡片每次刷新都消耗模型额度，先弹一次确认。
+   * 请求进行期间这张卡片带着忙碌标记，菜单里的「立即刷新」不可用；请求怎么结束（成功、失败、超时）都会摘掉。
+   * 浏览器抓取与 AI 刷新可能要等很久才返回：等的只是这一个请求，页面其余部分照常可用
    * @param {string} id
    * @param {{ confirmed?: boolean }} [options] confirmed 为真表示用户已经在确认框里点了「刷新」
-   * @returns {Promise<boolean>}
+   * @returns {Promise<boolean>} 已经在刷新时不重复发请求，返回 false
    */
   async function refresh (id, { confirmed = false } = {}) {
     const entry = store.getEntry(id)
-    if (!entry) return false
+    if (!entry || store.isBusy(id)) return false
     if (!confirmed && hasAiSource(entry.card)) {
       store.openOverlay({ kind: 'confirmRefresh', id })
       return false
     }
+    store.setBusy(id, true)
     try {
       const data = await api.refreshCard(id)
       if (data?.runtime) store.setRuntime(id, data.runtime)
-      // 没真的刷新（浏览器没开、今天的 AI 次数用完、数据源用不了）时照实说，不报「已刷新」
+      // 没真的刷新（浏览器没开、今天的 AI 次数用完、数据源用不了、密钥没填）时照实说，不报「已刷新」
       const flags = cardFlags(entry.card, data?.runtime, [])
-      const reason = flags.unavailable ?? flags.skipped
+      const secret = secretNeeds(store.getEntry(id)?.runtime ?? data?.runtime)[0]
+      const reason = flags.unavailable ?? flags.skipped ?? (secret ? (secret.reason || t('needsSecret')) : null)
       toast(reason === null ? t('refreshedToast', { title: titleOf(entry.card) }) : t('refreshSkipped', { reason: reason || t('runSkipped') }))
       return true
     } catch (err) {
       fail('menuRefresh', err)
       return false
+    } finally {
+      store.setBusy(id, false)
     }
   }
 
@@ -801,6 +830,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     pressButton,
     testAction,
     openAuth,
+    openSecret,
     authorize,
     revokeAuth,
     setSecret,
@@ -832,8 +862,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     requestAiModify,
     /** 撤销最近的一次操作（Ctrl+Z） */
     undoLast: () => runUndo(null),
-    /** 直接显示一条提示 */
-    notify: text => { toast(text) },
+    /** 直接显示一条提示；extra.error 为真表示这是带原因的失败提示，停留得久一些 */
+    notify: (text, extra) => { toast(text, extra?.error === true ? { error: true } : undefined) },
     toggleLock: () => store.setLocked(!store.getState().locked)
   }
 }

@@ -22,11 +22,12 @@ const GRIP_ZONE = 20
  * 直接改节点属性而不走状态：卡片是按 id 订阅、带 memo 的，不值得为一次点击多传一个属性
  * @param {Element | null} el 卡片根节点
  * @param {unknown} pending 动作收尾后结束的 Promise
+ * @param {() => boolean} [stillBusy] 动作收尾时这张卡片是不是还在「立即刷新」：那个标记由卡片自己渲染，还在刷新就不能替它摘掉
  */
-function markBusy (el, pending) {
+function markBusy (el, pending, stillBusy) {
   if (!el) return
   try { el.setAttribute('data-busy', '') } catch {}
-  const done = () => { try { el.removeAttribute('data-busy') } catch {} }
+  const done = () => { try { if (stillBusy?.() !== true) el.removeAttribute('data-busy') } catch {} }
   Promise.resolve(pending).then(done, done)
 }
 
@@ -59,6 +60,8 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
   // 事件处理函数里要用最新的值，但不想因为它们变化而重建处理函数
   const latest = useRef({ entries, canDrag, locked })
   latest.current = { entries, canDrag, locked }
+  /** 动作执行期间给卡片打忙碌标记；收尾时卡片若还在刷新，标记留给刷新那边去摘 */
+  const busyWhile = (el, id, pending) => markBusy(el, pending, () => store.isBusy?.(id) === true)
 
   /**
    * 让位动画（FLIP）：布局变了之后，先用 transform 把卡片放回原来看上去的位置，再放开让它滑到新位置。
@@ -264,7 +267,7 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     const el = current.el
     finish(true)
     if (outcome.type === 'click') {
-      markBusy(el, actions.activate(session.id))
+      busyWhile(el, session.id, actions.activate(session.id))
     } else if (outcome.type === 'commit') {
       settle(() => { actions.commitLayout(outcome.changes) })
     } else {
@@ -316,21 +319,22 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
       })
       return
     }
-    // 卡片里带 data-act 的按钮：恢复显示、查看并授权、内容里的操作按钮。它们都不算点击卡片
+    // 卡片里带 data-act 的按钮：恢复显示、查看并授权、去填密钥、内容里的操作按钮。它们都不算点击卡片
     const act = event.target.closest('[data-act]')
     const kind = act?.getAttribute('data-act')
     if (kind === 'restore') actions.setHidden(id, false)
     else if (kind === 'auth') actions.openAuth(id)
+    else if (kind === 'secret') actions.openSecret(id, act.getAttribute('data-key') ?? undefined)
     else if (kind === 'widget') {
       const index = Number(act.getAttribute('data-index'))
-      if (Number.isInteger(index)) markBusy(el, actions.pressButton(id, index))
+      if (Number.isInteger(index)) busyWhile(el, id, actions.pressButton(id, index))
     }
     // 可拖拽的网格里「点击卡片」是在指针松开时判定的（没拖动才算）；固定模式没有那条路，在这里接
     else if (fixed && !kind && !event.target.closest(INTERACTIVE)) {
       // 刚拖选完一段文字时松手也会来一次 click，这不是想打开卡片
       let selecting = false
       try { selecting = String(window.getSelection?.() ?? '') !== '' } catch {}
-      if (!selecting) markBusy(el, actions.activate(id))
+      if (!selecting) busyWhile(el, id, actions.activate(id))
     }
   }
 
@@ -339,7 +343,8 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     if (event.key !== 'Enter' && event.key !== ' ') return
     if (!event.target.matches?.('[data-card-id]')) return
     event.preventDefault()
-    markBusy(event.target, actions.activate(event.target.getAttribute('data-card-id')))
+    const id = event.target.getAttribute('data-card-id')
+    busyWhile(event.target, id, actions.activate(id))
   }
 
   const ghost = draft ? draft.items[draft.id] : null

@@ -12,18 +12,30 @@ const SEPARATOR_HEIGHT = 11
 const MENU_CHROME = 12
 
 /**
- * 一张卡片的菜单项。置顶 / 隐藏两项随卡片当前状态换文案；有内容等着授权时最前面多一项「查看并授权（N）」
+ * 菜单里的「立即刷新」。这张卡片正在刷新时改成不可选的「正在刷新…」：再点一次不会更快，只会让人以为上一次没点上
+ * @param {boolean} refreshing
+ * @returns {{ key: 'refresh', icon: string, label: string, disabled?: boolean }}
+ */
+export function refreshItem (refreshing) {
+  return refreshing === true
+    ? { key: 'refresh', icon: 'refresh', label: 'menuRefreshing', disabled: true }
+    : { key: 'refresh', icon: 'refresh', label: 'menuRefresh' }
+}
+
+/**
+ * 一张卡片的菜单项。置顶 / 隐藏两项随卡片当前状态换文案；有内容等着授权时最前面多一项「查看并授权（N）」；正在刷新时「立即刷新」不可选
  * @param {any} card
  * @param {any} [runtime]
- * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, separator?: boolean, more?: boolean }>} label 是文案键，params 是文案里的占位值；more 表示点了会进子菜单
+ * @param {{ refreshing?: boolean }} [state] refreshing 为真表示这张卡片的「立即刷新」还没结束
+ * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, disabled?: boolean, separator?: boolean, more?: boolean }>} label 是文案键，params 是文案里的占位值；more 表示点了会进子菜单
  */
-export function menuItems (card, runtime) {
+export function menuItems (card, runtime, { refreshing = false } = {}) {
   const pinned = card?.pinned === true
   const hidden = card?.hidden === true
   const pending = Array.isArray(runtime?.pendingAuth) ? runtime.pendingAuth.length : 0
   return [
     ...(pending > 0 ? [{ key: 'auth', icon: 'lock', label: 'menuAuth', params: { n: pending } }, { key: 'sep0', separator: true }] : []),
-    { key: 'refresh', icon: 'refresh', label: 'menuRefresh' },
+    refreshItem(refreshing),
     { key: 'ai', icon: 'spark', label: 'menuAi' },
     { key: 'settings', icon: 'gear', label: 'menuSettings' },
     { key: 'duplicate', icon: 'copy', label: 'menuDuplicate' },

@@ -25,7 +25,7 @@ export function Overlays ({ store, actions, notify = notifyStore, overlay, toast
   else if (overlay?.kind === 'projects') layer = <ProjectMenu key='projects' store={store} anchor={overlay.anchor} bounds={overlay.bounds} />
   else if (overlay?.kind === 'confirmRefresh') layer = <RefreshConfirm key={`refresh:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'detail') layer = <DetailDrawer key={`detail:${overlay.id}`} store={store} actions={actions} id={overlay.id} initialRuns={overlay.initial?.runs} />
-  else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
+  else if (overlay?.kind === 'settings') layer = <SettingsDrawer key={`settings:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'confirmDelete') layer = <DeleteConfirm key={`delete:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'create') layer = <CreateDialog key='create' store={store} actions={actions} seeding={seeding} initial={overlay.initial} />
   else if (overlay?.kind === 'aiModify') layer = <ModifyDialog key={`modify:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />

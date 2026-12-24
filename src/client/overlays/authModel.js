@@ -199,18 +199,31 @@ export function toggleChecked (checked, key) {
 }
 
 /**
- * 授权接口的提交体。总是提交用户看到的那几项的指纹，而不是笼统的「全部」：
- * 对话框开着的时候卡片被改了，新冒出来的内容用户没看过，不能顺带授权掉。
- * 只有宿主没给指纹（版本较旧）而用户又选了全部时，才退回 'all'
+ * 授权对话框里那一个提交按钮的样子：按钮说的和它提交的始终是同一批内容。
+ * 只有一项时没有勾选框，提交的就是眼前这一项；多项时提交勾选的那几项——
+ * 全勾着才叫「全部授权」，取消过任何一项就改叫「授权所选（n）」，一项没勾则不能提交
  * @param {ReturnType<typeof authView>[]} views 对话框里列出的全部内容
- * @param {string[] | 'all'} checked 勾选的 key；'all' 表示「全部授权」
- * @returns {{ fingerprints: string[] | 'all' } | null} 没有可提交的内容时返回 null
+ * @param {string[]} checked 勾选的 key
+ * @returns {{ label: 'authOne' | 'authAll' | 'authSelected', n: number, disabled: boolean, keys: string[] }}
+ * label 是文案键，n 是要提交的项数，keys 是要提交的那几项（交给 authorizeBody）
+ */
+export function authSubmitPlan (views, checked) {
+  if (views.length <= 1) return { label: 'authOne', n: views.length, disabled: views.length === 0, keys: views.map(view => view.key) }
+  const keys = views.filter(view => checked.includes(view.key)).map(view => view.key)
+  return { label: keys.length === views.length ? 'authAll' : 'authSelected', n: keys.length, disabled: keys.length === 0, keys }
+}
+
+/**
+ * 授权接口的提交体。只提交用户看到并且选中的那几项的指纹，从不提交笼统的「全部」：
+ * 对话框开着的时候卡片被改了，新冒出来的内容用户没看过；用户取消勾选的内容更不能顺带授权掉
+ * @param {ReturnType<typeof authView>[]} views 对话框里列出的全部内容
+ * @param {string[]} checked 要提交的那几项的 key
+ * @returns {{ fingerprints: string[] } | null} 没有可提交的内容、或其中有哪一项没有指纹（宿主版本较旧，没法逐项指认）时返回 null
  */
 export function authorizeBody (views, checked) {
-  const picked = checked === 'all' ? views : views.filter(view => checked.includes(view.key))
-  if (picked.length === 0) return null
-  if (picked.every(view => view.fingerprint)) return { fingerprints: picked.map(view => view.fingerprint) }
-  return picked.length === views.length ? { fingerprints: 'all' } : null
+  const picked = Array.isArray(checked) ? views.filter(view => checked.includes(view.key)) : []
+  if (picked.length === 0 || !picked.every(view => view.fingerprint)) return null
+  return { fingerprints: picked.map(view => view.fingerprint) }
 }
 
 /**

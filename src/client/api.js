@@ -214,7 +214,7 @@ export function runAction (id, where) {
 /**
  * 授权卡片里需要人工确认的内容
  * @param {string} id
- * @param {string[] | 'all'} fingerprints 逐项的内容指纹，或 'all'
+ * @param {string[]} fingerprints 逐项的内容指纹：页面只提交用户看到并选中的那几项
  * @returns {Promise<{ runtime: any }>}
  */
 export function authorizeCard (id, fingerprints) {

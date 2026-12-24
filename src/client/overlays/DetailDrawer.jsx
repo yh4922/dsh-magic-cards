@@ -20,8 +20,8 @@ import { AuthMark } from './RuleEditor.jsx'
 
 const TABS = ['runs', 'raw', 'sources']
 const TONES = ['ok', 'warn', 'err']
-/** 数据源上次状态的标签颜色：成功绿、失败红、待授权橙，已跳过 / 不可用 / 尚未运行用中性色（它们不是异常） */
-const KIND_TONE = { ok: ' ok', err: ' err', pending: ' warn' }
+/** 数据源上次状态的标签颜色：成功绿、失败红、待授权与待填密钥橙（等用户处理），已跳过 / 不可用 / 尚未运行用中性色（它们不是异常） */
+const KIND_TONE = { ok: ' ok', err: ' err', pending: ' warn', secret: ' warn' }
 
 /**
  * 历史趋势图：纵轴刻度、网格线、折线与填充、最新一个点，底下是起止时间
@@ -276,6 +276,8 @@ export function DetailDrawer ({ store, actions, id, initialTab = 'runs', initial
                       <dd className='mc-row wrap'>
                         <span className={`mc-tag${KIND_TONE[row.kind] ?? ''}`}>{row.label}</span>
                         {row.reason && <span className={row.state === 'err' ? 'mc-err' : undefined}>{row.reason}</span>}
+                        {/* 缺密钥：直接带去设置里那个参数，不用自己找 */}
+                        {row.secretKey !== null && <button className='mc-a mc-linkbtn' type='button' onClick={() => actions.openSecret(id, row.secretKey)}>{t('goFill')}</button>}
                         {row.at !== null && <span className='mc-sub mc-tn'><Ago at={row.at} /></span>}
                       </dd>
                       {auth.has(`sources.${row.id}`) && (

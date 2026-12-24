@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cardClassName, cardFlags, cardScope, cardStyle, countAlerts, latestAt, renderChildren } from '../src/client/board/model.js'
+import { cardClassName, cardFlags, cardScope, cardStyle, countAlerts, latestAt, renderChildren, secretNeeds, statusKind } from '../src/client/board/model.js'
 import {
   agoParts,
   areaPath,
@@ -295,12 +295,12 @@ test('model.countAlerts / latestAt / cardFlags / cardClassName / cardStyle', () 
   assert.equal(latestAt({}), null)
 
   const flags = cardFlags({ skin: 'tint', color: 'c5', showTitle: false, sources: [{ type: 'ai' }] }, runtime, children)
-  assert.deepEqual(flags, { skin: 'tint', color: 'c5', showTitle: false, hidden: false, pending: true, alerts: 3, ai: true, skipped: null, unavailable: null })
+  assert.deepEqual(flags, { skin: 'tint', color: 'c5', showTitle: false, hidden: false, pending: true, needsSecret: null, secretReason: '', alerts: 3, ai: true, skipped: null, unavailable: null })
   assert.equal(cardClassName(flags), 'mc-card sk-tint no-h is-alert is-pending')
   assert.deepEqual(cardStyle(flags, { x: 1, y: 6, w: 6, h: 2 }), { '--x': 1, '--y': 6, '--w': 6, '--h': 2, '--sk': 'var(--mc-c5)' })
 
   const plain = cardFlags({ hidden: true, skin: 'nope', color: 'zz' }, runtime, children)
-  assert.deepEqual(plain, { skin: 'plain', color: 'c1', showTitle: true, hidden: true, pending: true, alerts: 0, ai: false, skipped: null, unavailable: null }, '非法外观与颜色回到默认值，隐藏的卡片不提示异常')
+  assert.deepEqual(plain, { skin: 'plain', color: 'c1', showTitle: true, hidden: true, pending: true, needsSecret: null, secretReason: '', alerts: 0, ai: false, skipped: null, unavailable: null }, '非法外观与颜色回到默认值，隐藏的卡片不提示异常')
   assert.equal(cardClassName(plain), 'mc-card is-pending is-off')
   assert.equal(cardStyle(plain, { x: 2, y: 1, w: 3, h: 2 })['--k'], 'var(--mc-c1)')
   const solid = cardFlags({ skin: 'solid', color: 'c2' }, {}, [])
@@ -308,4 +308,28 @@ test('model.countAlerts / latestAt / cardFlags / cardClassName / cardStyle', () 
   assert.equal(Object.hasOwn(cardStyle(solid, { x: 1, y: 1, w: 3, h: 2 }), '--k'), false, '纯色外观的图表色由样式表决定')
   const image = cardFlags({ skin: 'image' }, {}, [])
   assert.deepEqual(Object.keys(cardStyle(image, { x: 1, y: 1, w: 2, h: 3 })), ['--x', '--y', '--w', '--h'])
+})
+
+test('model：缺密钥的数据源是「待填密钥」而不是异常——不计入异常数、不变红，填好后不再提示', () => {
+  const missing = { ok: false, needsSecret: 'token', error: '密钥「比价接口令牌」未设置' }
+  assert.equal(statusKind(missing), 'secret')
+  assert.equal(statusKind({ ok: false, error: '密钥「token」未设置' }), 'err', '宿主较旧、没带 needsSecret 时仍按失败（没有依据就不改判）')
+  assert.equal(statusKind({ ok: false, pending: true, needsSecret: 'token', error: '待授权' }), 'pending', '待授权优先：先授权才轮得到密钥')
+  assert.equal(statusKind({ ok: false, needsSecret: '' }), 'err')
+
+  const runtime = { status: { main: missing, other: { ok: true, at: '2026-12-24T06:00:00.000Z' }, twin: missing, more: { ok: false, needsSecret: 'pass', error: '密钥「pass」未设置' } }, secrets: { token: false, pass: false } }
+  assert.equal(countAlerts([], runtime), 0, '等着填密钥的数据源不算异常')
+  assert.deepEqual(secretNeeds(runtime), [{ key: 'token', reason: '密钥「比价接口令牌」未设置' }, { key: 'pass', reason: '密钥「pass」未设置' }], '同一个密钥只列一次')
+  const flags = cardFlags({ sources: [] }, runtime, [])
+  assert.deepEqual([flags.needsSecret, flags.secretReason, flags.alerts], ['token', '密钥「比价接口令牌」未设置', 0])
+  assert.equal(cardClassName(flags), 'mc-card', '不带异常的红框')
+  assert.equal(cardFlags({ hidden: true }, runtime, []).needsSecret, null, '隐藏的卡片不刷新，也不提示')
+
+  // 密钥刚填好、数据源还没重跑出结果：状态还是旧的，但已经没有东西要填，标签随之消失
+  const filled = { ...runtime, secrets: { token: true, pass: false } }
+  assert.deepEqual(secretNeeds(filled).map(item => item.key), ['pass'], '填完一个提示下一个')
+  assert.equal(cardFlags({}, { ...runtime, secrets: { token: true, pass: true } }, []).needsSecret, null)
+  // 重跑出了结果：状态里不再有 needsSecret
+  assert.equal(cardFlags({}, { status: { main: { ok: true, at: '2026-12-24T06:00:00.000Z' } }, secrets: { token: true } }, []).needsSecret, null)
+  assert.deepEqual(secretNeeds(undefined), [])
 })

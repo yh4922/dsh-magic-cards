@@ -179,6 +179,13 @@ body[data-ds-dark-theme] .mcx {
 .mcx .mc-card:hover .mc-more, .mcx .mc-card.is-hover .mc-more { display: inline-flex; }
 .mcx .mc-card:hover .mc-grip, .mcx .mc-card.is-hover .mc-grip { display: block; }
 .mcx .mc-card:hover .mc-meta.swap, .mcx .mc-card.is-hover .mc-meta.swap { visibility: hidden; }
+/* 键盘也要够得着「更多」：display: none 的按钮不在 Tab 顺序里，焦点落到卡片（或卡片里的控件）上时把它显示出来，下一次 Tab 就能到。
+   用 :focus-visible 而不是 :focus-within：鼠标点一下、拖一下卡片也会让它拿到焦点，那样「更多」会一直挂在最后碰过的那张卡片上。
+   缩放手柄只是一个图标，不可聚焦，键盘用不上，不跟着显示。两条规则分开写：不认识 :has 的环境只丢第二条 */
+.mcx .mc-card:focus-visible .mc-more { display: inline-flex; }
+.mcx .mc-card:focus-visible .mc-meta.swap { visibility: hidden; }
+.mcx .mc-card:has(:focus-visible) .mc-more { display: inline-flex; }
+.mcx .mc-card:has(:focus-visible) .mc-meta.swap { visibility: hidden; }
 
 /* 数值 */
 .mcx .mc-big { display: flex; align-items: baseline; gap: 3px; font-size: 30px; font-weight: 600; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
@@ -332,8 +339,9 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 .mcx .mc-ni.new p { font-weight: 500; }
 .mcx .mc-ni.new::after { content: ""; width: 6px; height: 6px; flex: none; margin-top: 7px; border-radius: 50%; background: var(--dsh-accent); }
 
-.mcx .mc-toast { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 8px 0 14px; border-radius: 20px; background: var(--dsh-btn); color: var(--dsh-btn-fg); font-size: 13px; box-shadow: var(--mc-shadow); white-space: nowrap; }
-.mcx .mc-toast button { height: 26px; padding: 0 10px; border: 0; border-radius: 13px; background: color-mix(in srgb, var(--dsh-btn-fg) 16%, transparent); color: inherit; font: 500 12px/1 var(--dsh-font); cursor: pointer; }
+/* 文字最多折两行（见下面「看板交互」一节里 .mc-toast > span 的规则），所以高度随内容走：一行时仍是 40px 的胶囊 */
+.mcx .mc-toast { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 7px 8px 7px 14px; border-radius: 20px; background: var(--dsh-btn); color: var(--dsh-btn-fg); font-size: 13px; box-shadow: var(--mc-shadow); }
+.mcx .mc-toast button { flex: none; height: 26px; padding: 0 10px; border: 0; border-radius: 13px; background: color-mix(in srgb, var(--dsh-btn-fg) 16%, transparent); color: inherit; font: 500 12px/1 var(--dsh-font); white-space: nowrap; cursor: pointer; }
 
 /* ---------- 组件库（design/library.html 的样张格子 .mc-lib / .mc-tile 只在设计稿里用，没有带过来） ---------- */
 .mcx .mc-ring .sg { stroke: var(--k); stroke-linecap: butt; }
@@ -371,14 +379,21 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 .mcx .mc-form .full { grid-column: 1 / -1; }
 
 /* ---------- 卡片外观：浅色底、纯色、图片 ---------- */
-.mcx { --mc-s1: oklch(0.46 0.16 262); --mc-s2: oklch(0.44 0.1 165); --mc-s3: oklch(0.48 0.11 62); --mc-s4: oklch(0.47 0.17 27); --mc-s5: oklch(0.44 0.17 296); --mc-s6: #1b1c20; }
+/* 纯色外观的底色，与色板的六个色相一一对应（s6 是「青」，色板里预览的也是青色）。上面压白字：
+   各色与 #fff 的对比度（WCAG）依次约为 7.3、7.3、6.8、7.5、8.4、6.9，84% 白的次要文字也在 5:1 以上；test/client-render.test.js 里按这里的数值换算并断言不低于 4.5 */
+.mcx { --mc-s1: oklch(0.46 0.16 262); --mc-s2: oklch(0.44 0.1 165); --mc-s3: oklch(0.48 0.11 62); --mc-s4: oklch(0.47 0.17 27); --mc-s5: oklch(0.44 0.17 296); --mc-s6: oklch(0.46 0.085 222); }
+/* 深色主题：底色略提亮一档，从深色的看板底上分出来；与白字的对比度依次约为 6.7、6.7、6.5、6.8、7.7、6.4 */
+body[data-ds-dark-theme] .mcx { --mc-s1: oklch(0.48 0.16 262); --mc-s2: oklch(0.46 0.1 165); --mc-s3: oklch(0.49 0.11 62); --mc-s4: oklch(0.49 0.17 27); --mc-s5: oklch(0.46 0.17 296); --mc-s6: oklch(0.48 0.085 222); }
 .mcx .mc-card.sk-tint { --k: var(--sk); background: color-mix(in oklch, var(--sk) 9%, var(--dsh-card)); border-color: color-mix(in oklch, var(--sk) 26%, transparent); }
 .mcx .mc-card.sk-solid, .mcx .mc-card.sk-image { --dsh-fg: #fff; --mc-sub: rgb(255 255 255 / .84); --mc-track: rgb(255 255 255 / .26); --mc-hair: rgb(255 255 255 / .18); --mc-faint: rgb(255 255 255 / .14); --k: #fff; color: #fff; border-color: transparent; }
+/* 深色主题下纯色卡片与图片卡片没有描边会和看板的深色底融在一起：加一圈很细的半透明白 */
+body[data-ds-dark-theme] .mcx .mc-card.sk-solid, body[data-ds-dark-theme] .mcx .mc-card.sk-image { border-color: rgb(255 255 255 / .1); }
 .mcx .mc-card.sk-solid { --dsh-card: var(--sk); background: var(--sk); }
 .mcx .mc-card.sk-solid .mc-more, .mcx .mc-card.sk-image .mc-more { background: rgb(0 0 0 / .3); box-shadow: none; color: #fff; }
 .mcx .mc-card.sk-solid .mc-proj, .mcx .mc-card.sk-image .mc-proj { color: #fff; }
 .mcx .mc-card { isolation: isolate; }
-.mcx .mc-card.sk-image { padding: 0; overflow: hidden; background: var(--mc-s6); text-shadow: 0 1px 2px rgb(0 0 0 / .4); }
+/* 图片还没加载出来时的垫底色：固定的近黑（原先借用 --mc-s6，那个变量现在是纯色外观的青色） */
+.mcx .mc-card.sk-image { padding: 0; overflow: hidden; background: #1b1c20; text-shadow: 0 1px 2px rgb(0 0 0 / .4); }
 .mcx .mc-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .mcx .mc-card.sk-image::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(180deg, rgb(0 0 0 / .42) 0, rgb(0 0 0 / 0) 32%, rgb(0 0 0 / 0) 46%, rgb(0 0 0 / .7) 100%); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .08); pointer-events: none; }
 .mcx .mc-card.sk-image > .mc-ch, .mcx .mc-card.sk-image > .mc-cap, .mcx .mc-card.sk-image > .mc-more, .mcx .mc-card.sk-image > .mc-grip { z-index: 1; }
@@ -488,9 +503,11 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 .mcx .mc-dialog.sm .mc-db { padding-bottom: 4px; }
 .mcx .mc-dialog.sm .mc-df { border-top: 0; }
 .mcx .mc-btn.danger { border-color: color-mix(in oklch, var(--mc-err) 45%, transparent); }
-.mcx .mc-toast { max-width: calc(100% - 48px); }
+/* 绝对定位又 left: 50% 时，自适应宽度最多只有容器的一半，文字会过早折行：按内容取宽，再用 max-width 封顶 */
+.mcx .mc-toast { width: max-content; max-width: min(560px, calc(100% - 48px)); }
 .mcx .mc-toast.plain { padding-right: 14px; }
-.mcx .mc-toast > span { white-space: nowrap; }
+/* 失败原因常常是一长句：允许折到两行，两行还放不下的才截断（完整内容在 title 里） */
+.mcx .mc-toast > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 .mcx .mc-toast button:focus-visible, .mcx .mc-tpl:focus-visible, .mcx .mc-seg > span:focus-visible, .mcx .mc-sws i:focus-visible, .mcx .mc-sw:focus-visible, .mcx .mc-tabs span:focus-visible, .mcx .mc-pillx:focus-visible, .mcx .mc-raw:focus-visible, .mcx .mc-linkbtn:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: 2px; }
 .mcx .mc-linkbtn { margin-left: 4px; padding: 0; border: 0; background: none; font: inherit; }
 .mcx .mc-linkbtn:disabled { opacity: .45; cursor: default; }
@@ -565,8 +582,13 @@ body[data-ds-dark-theme] .mcx .mc-dialog, body[data-ds-dark-theme] .mcx .mc-draw
 .mcx .mc-tagbtn:hover { filter: brightness(.96); }
 .mcx .mc-tagbtn:focus-visible, .mcx .mc-code.full:focus-visible, .mcx .mc-ck:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: 2px; }
 /* 不显示标题栏的卡片：待授权标签单独占一行，放在内容上面 */
-.mcx .mc-card > .mc-pend { position: relative; z-index: 1; display: flex; flex: none; margin-bottom: 6px; }
+.mcx .mc-card > .mc-pend { position: relative; z-index: 1; display: flex; flex: none; gap: 6px; margin-bottom: 6px; }
 .mcx .mc-card.sk-image > .mc-pend { padding: 12px 12px 0; }
+/* 待授权卡片底部的「查看并授权」：贴着卡片底边，内容少时也不跟着往上跑 */
+.mcx .mc-card > .mc-ask-auth { margin-top: auto; padding-top: 8px; }
+.mcx .mc-card.sk-image > .mc-ask-auth { padding-top: 8px; }
+/* 字段下方的说明：这一格只能写什么 */
+.mcx .mc-hintline { font-size: 12px; line-height: 1.5; color: var(--mc-sub); overflow-wrap: anywhere; }
 /* 密钥会被用在哪里：填写之前先看清楚 */
 .mcx .mc-use { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--mc-faint); font-size: 12px; line-height: 1.5; color: var(--mc-sub); }
 .mcx .mc-use ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }

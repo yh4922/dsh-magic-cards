@@ -212,17 +212,17 @@ test('详情抽屉：头部、主数值、趋势图、统计、页签、运行�
   const rows = [...layer.matchAll(/<div class="mc-li"><i class="mc-st([^"]*)"><\/i><span class="nm mc-tn">[^<]+<\/span><span class="v (?:mc-err )?mc-ell" title="[^"]*">(.*?)<\/span>(?:<span class="v">([^<]+)<\/span>)?<\/div>/g)].map(match => [match[1].trim(), match[2], match[3] ?? ''])
   assert.deepEqual(rows, [
     ['', '数据源 main · 成功', '3.2 秒'],
-    ['', '桌面通知（规则 r1 触发） · 已发送通知', ''],
+    ['', '发通知（规则 r1 触发） · 已发送通知', ''],
     ['warn', 'Webhook（规则 r1 触发） · 待授权，没有执行', ''],
     ['err', '数据源 rate · HTTP 502 ×3', '120 毫秒'],
     ['off', '数据源 main · 已跳过：浏览器未运行', ''],
     ['err', '执行命令（点击触发） · &lt;b&gt;退出码 1&lt;/b&gt;', '15 毫秒'],
-    ['', '桌面通知（手动测试） · 成功', '']
+    ['', '发通知（手动测试） · 成功', '']
   ])
   assert.equal(layer.includes('<b>退出码'), false, '运行记录里的文字只当纯文本')
 
   // 告警规则只读；宿主没给规则状态时按「还没有触发过」
-  assert.ok(layer.includes('<h3>告警规则</h3><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span></div><div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 还没有触发过</div></div>'))
+  assert.ok(layer.includes('<h3>告警规则</h3><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price</span><span class="mc-pill">发生变化</span>时<span class="mc-pill">发通知</span><span class="mc-pill">Webhook</span></div><div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 还没有触发过</div></div>'))
   assert.equal(layer.includes('已授权'), false, '宿主没说已授权就不显示')
 
   // 底部：数据里有链接时出现「打开链接」
@@ -257,7 +257,7 @@ test('详情抽屉：规则的触发状态、各处的待授权标记与撤销�
   const html = render('runs')
   assert.ok(html.includes('<span class="mc-pill">Webhook</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">Webhook 待授权</button><span class="mc-tag warn">当前满足</span></div>'), '待授权的动作旁边有标记，规则当前满足时也标出来')
   assert.match(html, /<div class="mc-sub mc-tn mc-s12">冷却 12 小时 · 上次触发 (今天|\d\d-\d\d) \d\d:\d\d<\/div>/)
-  assert.ok(html.includes('<h3>需要授权的动作</h3><div class="mc-row"><span class="mc-s12">点击卡片时</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权</button></div>'), '点击事件上的命令单独列出')
+  assert.ok(html.includes('<h3>需要授权的内容</h3><div class="mc-row"><span class="mc-s12">点击卡片时</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权</button></div>'), '点击事件上的命令单独列出')
   const sources = render('sources')
   assert.ok(sources.includes('<dt>授权</dt><dd class="mc-row"><span class="mc-tag ok"><svg class="mc-i s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>已授权</span><button class="mc-a mc-linkbtn" type="button">撤销授权</button></dd>'), '已授权的数据源可以撤销')
 
@@ -265,7 +265,49 @@ test('详情抽屉：规则的触发状态、各处的待授权标记与撤销�
   const calm = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(priceCard(), { ...priceRuntime(), rules: { r1: { lastFiredAt: null, matched: false } } })] }, storage: null })
   const quiet = renderToStaticMarkup(createElement(ui.DetailDrawer, { store: calm, actions: ui.createBoardActions({ store: calm }), id: 'c_price' }))
   assert.ok(quiet.includes('冷却 12 小时 · 还没有触发过 · 当前未满足</div>'))
-  assert.equal(quiet.includes('需要授权的动作'), false)
+  assert.equal(quiet.includes('需要授权的内容'), false)
+})
+
+test('待填密钥：详情的数据源页签说明原因并给「去填写」；从标签或「去填写」进设置时停在那个密钥参数上', () => {
+  const card = priceCard({
+    sources: [
+      { id: 'main', type: 'http', config: { url: 'https://api.example.com/v1', headers: { authorization: 'Bearer {{secret.token}}' } }, schedule: { mode: 'interval', every: 10, unit: 'm' } },
+      { id: 'rate', type: 'http', config: { url: 'https://api.example.com/rate' }, schedule: { mode: 'manual' } }
+    ]
+  })
+  const runtime = { ...priceRuntime(), status: { main: { ok: false, needsSecret: 'token', error: '密钥「比价接口令牌」未设置' }, rate: { ok: true, at: NOW } }, secrets: { token: false } }
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(card, runtime)] }, storage: null })
+  const actions = ui.createBoardActions({ store })
+  const sources = renderToStaticMarkup(createElement(ui.DetailDrawer, { store, actions, id: 'c_price', initialTab: 'sources', initialRuns: { status: 'ready', list: [], message: '' } }))
+  assert.ok(sources.includes('<dt>上次状态</dt><dd class="mc-row wrap"><span class="mc-tag warn">待填密钥</span><span>密钥「比价接口令牌」未设置</span><button class="mc-a mc-linkbtn" type="button">去填写</button></dd>'), '和卡片上同一个说法：橙色的「待填密钥」而不是红色的「失败」，原因留着，并给出入口')
+  assert.equal(count(sources, '去填写'), 1, '只有缺密钥的那个数据源有入口')
+  assert.equal(sources.includes('class="mc-err"'), false)
+
+  // 入口：打开这张卡片的设置，并带上要填的参数键
+  assert.equal(actions.openSecret('c_price', 'token'), true)
+  assert.deepEqual(store.getState().overlay, { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } })
+  assert.equal(actions.openSecret('不存在', 'token'), false)
+  assert.equal(actions.openSecret('c_price'), true)
+  assert.deepEqual(store.getState().overlay, { kind: 'settings', id: 'c_price' })
+
+  // 设置抽屉：直接展开那个密钥的输入框，初始焦点交给它（标题不再抢焦点）
+  const focused = overlayOf(renderToStaticMarkup(createElement(ui.BoardView, { store: ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(card, runtime)], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } } }, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) }, storage: null }) })))
+  assert.match(focused, /<div class="mc-secret"><input class="mc-in" type="password" autoComplete="new-password" autofocus="" data-autofocus="" placeholder="输入后保存，不会回显" aria-label="比价接口令牌" value=""\/><button class="mc-btn sm pri" type="button" disabled="">保存<\/button><button class="mc-btn sm" type="button">取消<\/button><\/div>/)
+  assert.equal(count(focused, 'data-autofocus=""'), 1, '初始焦点只有一个落点')
+  assert.ok(focused.includes('<input class="mc-in" type="text" aria-label="标题" value="显示器到手价"/>'), '标题输入框不再带 data-autofocus')
+  assert.ok(focused.includes('这个密钥会被用在：') && focused.includes('api.example.com'), '填之前照样能看到密钥会被发到哪里')
+
+  // 密钥其实已经设置（状态是旧的）：不展开输入框，焦点落在「更换」上；参数键不在表单里：照常聚焦标题
+  const already = overlayOf(renderBoard({ list: [entryOf(card, { ...runtime, secrets: { token: true } })], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: 'token' } } }))
+  assert.ok(already.includes('<button class="mc-btn sm" type="button" data-autofocus="">更换</button>'))
+  assert.equal(already.includes('type="password" autoComplete="new-password"'), false)
+  const unknown = overlayOf(renderBoard({ list: [entryOf(card, runtime)], overlay: { kind: 'settings', id: 'c_price', initial: { focusSecret: '不存在的参数' } } }))
+  assert.ok(unknown.includes('<input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
+  assert.equal(count(unknown, 'data-autofocus=""'), 1)
+  // 平常打开设置：和原来一样
+  const normal = overlayOf(renderBoard({ list: [entryOf(card, runtime)], overlay: { kind: 'settings', id: 'c_price' } }))
+  assert.ok(normal.includes('<input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
+  assert.ok(normal.includes('<span class="mc-tag">未设置</span><button class="mc-btn sm" type="button">设置</button>'))
 })
 
 test('详情抽屉：原始数据与数据源页签；没有历史、没有数值、没有链接时相应的部分不出现', () => {
@@ -311,7 +353,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
 
   // 通用
   assert.ok(layer.includes('在卡片上显示<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="在卡片上显示标题" tabindex="0"></span></span><input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
-  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="session">发起 AI 会话<\/option><option value="notify">桌面通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '七种动作都可以选')
+  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="session">发起 AI 会话<\/option><option value="notify">发通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '七种动作都可以选')
   assert.equal(layer.includes('链接地址'), false, '点击动作是「打开详情」时不出地址输入框')
   assert.equal(layer.includes('保存后需要授权才会执行'), false)
   assert.match(layer, /<select class="mc-in" aria-label="关联项目"><option value="" selected="">不关联<\/option><\/select>/, '没有项目列表时只有「不关联」')
@@ -368,7 +410,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
   assert.equal(usage.includes('<b>x</b>'), false)
 
   // 规则列表（收起状态）、底部按钮；没有改动时「保存」不可点
-  assert.match(layer, /<h3>告警规则<span class="mc-sp"><\/span><button class="mc-btn sm" type="button"><svg.*?<\/svg>添加规则<\/button><\/h3><datalist id="mcx-rule-fields"><option value="main.price"><\/option><option value="main.url"><\/option><option value="rate.usd"><\/option><\/datalist><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price<\/span><span class="mc-pill">发生变化<\/span>时<\/div><div class="mc-row"><span class="mc-pill">桌面通知<\/span><span class="mc-pill">Webhook<\/span><span class="mc-sp"><\/span><span class="mc-sub mc-s12">冷却 12 小时<\/span><\/div><div class="mc-row"><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">编辑<\/button><button class="mc-btn sm" type="button">删除规则<\/button><\/div><\/div><\/div>/, '字段候选来自各数据源当前的数据')
+  assert.match(layer, /<h3>告警规则<span class="mc-sp"><\/span><button class="mc-btn sm" type="button"><svg.*?<\/svg>添加规则<\/button><\/h3><datalist id="mcx-rule-fields"><option value="main.price"><\/option><option value="main.url"><\/option><option value="rate.usd"><\/option><\/datalist><div class="mc-rule"><div class="mc-row">当<span class="mc-pill">main.price<\/span><span class="mc-pill">发生变化<\/span>时<\/div><div class="mc-row"><span class="mc-pill">发通知<\/span><span class="mc-pill">Webhook<\/span><span class="mc-sp"><\/span><span class="mc-sub mc-s12">冷却 12 小时<\/span><\/div><div class="mc-row"><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">编辑<\/button><button class="mc-btn sm" type="button">删除规则<\/button><\/div><\/div><\/div>/, '字段候选来自各数据源当前的数据')
   const foot = layer.slice(layer.indexOf('<div class="mc-wf">'))
   assert.match(foot, /^<div class="mc-wf"><button class="mc-btn" type="button"><svg.*?<\/svg>让 AI 修改<\/button><span class="mc-sp"><\/span><button class="mc-btn" type="button">取消<\/button><button class="mc-btn pri" type="button" disabled="">保存<\/button><\/div>/)
   assert.equal(layer.includes('mc-ferr'), false, '规格合法时没有错误提示')
@@ -393,12 +435,12 @@ test('设置抽屉：自定义尺寸、链接动作、间隔低于下限的就�
   assert.match(session, /<option value="session" selected="">发起 AI 会话<\/option>/)
   assert.match(session, /<label class="mc-f"><span>提示词<\/span><textarea class="mc-in mc-ta" placeholder="会带着卡片当前的数据发给 AI">看看 &lt;b&gt;这张&lt;\/b&gt;卡片<\/textarea><\/label>/)
 
-  // 需要授权的动作：就地提示；已保存且待授权 / 已授权的，在旁边标出来
+  // 需要授权的内容：就地提示；已保存且待授权 / 已授权的，在旁边标出来
   const command = priceCard({ onClick: { type: 'command', command: 'git pull', cwd: 'D:\\repo', timeoutMs: 30000 } })
   const pendingClick = overlayOf(renderBoard({ list: [entryOf(command, { ...priceRuntime(), pendingAuth: [{ kind: 'command', where: 'onClick', value: 'git pull\nD:\\repo', fingerprint: 'fp1' }] })], overlay: { kind: 'settings', id: 'c_price' } }))
   assert.match(pendingClick, /<option value="command" selected="">执行命令<\/option>/)
   assert.ok(pendingClick.includes('保存后需要授权才会执行</p>'))
-  assert.match(pendingClick, /<label class="mc-f"><span>命令<\/span><textarea class="mc-in mono mc-ta">git pull<\/textarea><\/label>/)
+  assert.match(pendingClick, /<label class="mc-f"><span>命令<\/span><textarea class="mc-in mono mc-ta">git pull<\/textarea><small class="mc-hintline">只能写死，或用 \{\{params\.参数\}\} 引用卡片参数；不能引用数据源的数据<\/small><\/label>/)
   assert.ok(pendingClick.includes('aria-label="超时（秒）" value="30"/>'))
   assert.ok(pendingClick.includes('<div class="mc-row"><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">待授权</button></div>'))
   const grantedClick = overlayOf(renderBoard({ list: [entryOf(command, { ...priceRuntime(), authorized: [{ kind: 'command', where: 'onClick', value: 'git pull\nD:\\repo', fingerprint: 'fp1' }] })], overlay: { kind: 'settings', id: 'c_price' } }))
@@ -467,9 +509,9 @@ test('新建卡片对话框的各个状态：已选模板、描述为空的就�
   assert.equal(busy.includes('开始创建'), false)
 
   // 接口失败：原因显示在输入框下面，描述还在，可以直接再试
-  const failed = open({ text: '看一下 D 盘', error: '没能创建会话：卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。' })
+  const failed = open({ text: '看一下 D 盘', error: '没能创建会话：服务暂时不可用，请稍后重试；一直这样的话，重新加载插件后再试。' })
   assert.ok(failed.includes('>看一下 D 盘</textarea>'))
-  assert.ok(failed.includes('没能创建会话：卡片接口不存在（404）'))
+  assert.ok(failed.includes('没能创建会话：服务暂时不可用，请稍后重试'))
   assert.ok(failed.includes('<button class="mc-btn pri" type="button">开始创建</button>'))
 
   // 首条消息没能自动发出：说明、原因、可选中的原文、复制与打开会话
@@ -525,13 +567,20 @@ test('删除确认：看板内的小对话框，焦点默认在「取消」上',
   assert.equal(custom.includes('aria-describedby'), false)
 })
 
-test('轻提示：底部一条，可带操作按钮；与浮层同时存在时都在看板根节点内', () => {
+test('轻提示：底部一条，可带操作按钮，文字最多折两行（完整内容在 title 里）；与浮层同时存在时都在看板根节点内', () => {
   const undo = renderBoard({ toast: { id: 1, text: '已隐藏「D 盘空间」，它的定时任务已停止', actionLabel: '撤销', onAction () {}, duration: 6000 } })
-  assert.ok(undo.endsWith('<div class="mc-toast" role="status" aria-live="polite"><span class="mc-ell">已隐藏「D 盘空间」，它的定时任务已停止</span><button type="button">撤销</button></div></div>'))
+  assert.ok(undo.endsWith('<div class="mc-toast" role="status" aria-live="polite"><span class="mc-ell" title="已隐藏「D 盘空间」，它的定时任务已停止">已隐藏「D 盘空间」，它的定时任务已停止</span><button type="button">撤销</button></div></div>'))
   assert.equal(count(undo, 'mc-toast'), 1)
 
   const plain = renderBoard({ toast: { id: 2, text: '设置已保存', duration: 4000 } })
-  assert.ok(plain.endsWith('<div class="mc-toast plain" role="status" aria-live="polite"><span class="mc-ell">设置已保存</span></div></div>'))
+  assert.ok(plain.endsWith('<div class="mc-toast plain" role="status" aria-live="polite"><span class="mc-ell" title="设置已保存">设置已保存</span></div></div>'))
+
+  // 样式：允许折行、最多两行，宽度按内容取、再封顶（不再是一行截断）
+  const css = fs.readFileSync(new URL('../src/client/styles.css', import.meta.url), 'utf8')
+  const toastRules = css.split('\n').filter(line => line.startsWith('.mcx .mc-toast'))
+  assert.equal(toastRules.some(line => /white-space:\s*nowrap/.test(line) && !line.startsWith('.mcx .mc-toast button')), false, '提示文字不再强制单行')
+  assert.ok(toastRules.some(line => line.startsWith('.mcx .mc-toast > span') && line.includes('-webkit-line-clamp: 2') && line.includes('white-space: normal')))
+  assert.ok(toastRules.some(line => line.includes('width: max-content') && line.includes('max-width:')))
 
   const both = renderBoard({ overlay: { kind: 'detail', id: 'c_price' }, toast: { id: 3, text: '已刷新「显示器到手价」', duration: 4000 } })
   assert.ok(both.indexOf('mc-drawer') < both.indexOf('mc-toast'), '提示画在抽屉之后，不会被它盖住')

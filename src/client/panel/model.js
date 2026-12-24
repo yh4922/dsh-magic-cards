@@ -7,6 +7,7 @@
 import { flowLayout } from '../../shared/layout.js'
 import { PANEL_COLS } from '../../shared/limits.js'
 import { GRID_GAP, GRID_ROW_HEIGHT } from '../board/geometry.js'
+import { refreshItem } from '../overlays/menuModel.js'
 import { toErrorState } from '../store.js'
 
 /** 面板网格节点的内联样式：6 列，行高与间距同看板 */
@@ -114,13 +115,14 @@ export function createProjectResolver ({ api, onChange }) {
  * 面板里一张卡片的菜单项。比看板的少：面板不保存位置，也就没有置顶；复制、导出、换一个项目关联都去完整看板做
  * @param {any} card
  * @param {any} [runtime]
- * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, separator?: boolean }>} label 是文案键
+ * @param {{ refreshing?: boolean }} [state] refreshing 为真表示这张卡片的「立即刷新」还没结束
+ * @returns {Array<{ key: string, icon?: string, label?: string, params?: object, danger?: boolean, disabled?: boolean, separator?: boolean }>} label 是文案键
  */
-export function panelMenuItems (card, runtime) {
+export function panelMenuItems (card, runtime, { refreshing = false } = {}) {
   const pending = Array.isArray(runtime?.pendingAuth) ? runtime.pendingAuth.length : 0
   return [
     ...(pending > 0 ? [{ key: 'auth', icon: 'lock', label: 'menuAuth', params: { n: pending } }, { key: 'sep0', separator: true }] : []),
-    { key: 'refresh', icon: 'refresh', label: 'menuRefresh' },
+    refreshItem(refreshing),
     { key: 'ai', icon: 'spark', label: 'menuAi' },
     { key: 'settings', icon: 'gear', label: 'menuSettings' },
     { key: 'sep1', separator: true },

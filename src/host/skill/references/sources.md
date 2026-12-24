@@ -44,7 +44,7 @@
 | 成功 | `{ ok: true, at, ms }`（`static` 没有 `ms`） |
 | 失败 | `{ ok: false, at, error, failures, okAt? }`，`failures` 为连续失败次数；数据保留上一次成功的结果 |
 | 待授权 | `{ ok: false, pending: true, error: '待授权' }`，不执行 |
-| 缺密钥 | `{ ok: false, error: '密钥「参数key」未设置' }`，不执行；用户填好后立即重跑 |
+| 缺密钥 | `{ ok: false, needsSecret: '参数key', error: '密钥「参数名」未设置' }`，不执行，不算失败；卡片上显示「待填密钥」，用户填好后立即重跑 |
 | 已跳过 | `{ ok: false, skipped: true, at, error, okAt? }`，这一次没有执行（浏览器没开、今日 AI 次数用完、排队已满），`error` 是原因；数据保留上一次成功的结果，下个周期照常再试 |
 | 不可用 | `{ ok: false, skipped: true, unavailable: true, at, error, okAt? }`，当前环境做不了（没安装 EGO lite、DSH 没有可用的模型） |
 

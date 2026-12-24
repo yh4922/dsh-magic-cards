@@ -27,7 +27,8 @@ import {
   weekdayName
 } from '../src/client/overlays/detailModel.js'
 import { MENU_WIDTH, menuItems, menuPosition, menuSize, nextMenuIndex } from '../src/client/overlays/menuModel.js'
-import { createBoardStore, normalizeEntry } from '../src/client/store.js'
+import { panelMenuItems } from '../src/client/panel/model.js'
+import { createBoardStore, normalizeEntry, TOAST_ERROR_MS, TOAST_MS } from '../src/client/store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../src/client/undo.js'
 import { hasOverlap } from '../src/shared/layout.js'
 
@@ -52,9 +53,9 @@ const entryOf = (id, extra, runtime) => normalizeEntry({ card: cardOf(id, extra)
 const apiError = (message, detail) => new api.ApiError(message, { kind: 'api', status: 400, ...detail })
 
 /**
- * 搭一个带假接口的看板：接口调用都记在 calls 里，fail 里登记了的方法会抛对应的错误
+ * 搭一个带假接口的看板：接口调用都记在 calls 里，fail 里登记了的方法会抛对应的错误；wait.refreshCard 给了的话刷新接口等它结束才返回
  */
-function setup (list, { fail = {}, now = () => 1000 } = {}) {
+function setup (list, { fail = {}, wait = {}, now = () => 1000 } = {}) {
   const calls = []
   const opened = []
   const downloads = []
@@ -71,7 +72,10 @@ function setup (list, { fail = {}, now = () => 1000 } = {}) {
     deleteCard: async id => call('deleteCard', [id], { id }),
     duplicateCard: async id => call('duplicateCard', [id], { card: cardOf(`${id}_copy`, { title: `卡片 ${id} 副本`, layout: { x: 1, y: 9, w: 3, h: 2 } }), runtime: {} }),
     saveLayout: async items => call('saveLayout', [items], { updated: items.length, ids: items.map(item => item.id) }),
-    refreshCard: async id => call('refreshCard', [id], { runtime: { data: { main: { v: 2 } }, status: { main: { ok: true, at: 5 } }, history: {}, pendingAuth: [] } }),
+    refreshCard: async id => {
+      if (wait.refreshCard) await wait.refreshCard
+      return call('refreshCard', [id], { runtime: { data: { main: { v: 2 } }, status: { main: { ok: true, at: 5 } }, history: {}, pendingAuth: [] } })
+    },
     exportCards: async ids => call('exportCards', [ids], { version: 1, exportedAt: 'now', cards: store.getState().list.filter(entry => !ids || ids.includes(entry.card.id)).map(entry => entry.card) }),
     importCards: async payload => call('importCards', [payload], { imported: 2, cards: [{}, {}], skipped: [{ index: 2, errors: [] }] }),
     clickCard: async id => call('clickCard', [id], { ok: true, message: '' })
@@ -191,7 +195,7 @@ test('撤销栈：几秒内可撤销，过期作废，同一条不会撤销两�
 test('describeError / titleOf', () => {
   assert.equal(describeError({ message: 'HTTP 404', kind: 'http', status: 404 }), zh.errNotFound, '响应不是约定结构的 404：接口不存在')
   assert.equal(describeError({ message: '卡片 x 不存在', kind: 'api', status: 404 }), '卡片 x 不存在', '宿主明确返回的 404 用它自己的原因')
-  assert.equal(describeError({ message: 'Failed to fetch', kind: 'network', status: 0 }), '无法连接到 DSH 宿主：Failed to fetch')
+  assert.equal(describeError({ message: 'Failed to fetch', kind: 'network', status: 0 }), '无法连接到 DSH：Failed to fetch')
   assert.equal(describeError(null), '')
   assert.equal(titleOf({ title: '内存' }), '内存')
   assert.equal(titleOf({ title: '' }), '未命名卡片')
@@ -280,7 +284,7 @@ test('操作：点击卡片 —— 打开详情不问宿主；宿主没有点击
   assert.equal(opened.length, 1, '不安全的地址不打开')
   assert.equal(toast().text, '链接地址不可用，只能打开 http 或 https 地址')
   assert.equal(await actions.activate('d'), false)
-  assert.equal(toast().text, '执行动作失败：卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。', '其余动作宿主做不了就如实提示')
+  assert.equal(toast().text, '执行动作失败：服务暂时不可用，请稍后重试；一直这样的话，重新加载插件后再试。', '其余动作宿主做不了就如实提示')
   assert.equal(await actions.activate('不存在'), false)
   assert.equal('unsupported' in actions, false, '「暂未支持」的占位操作已经删掉')
 })
@@ -423,10 +427,10 @@ test('操作：隐藏立即生效并可撤销；恢复显示；置顶；失败�
   const failing = setup([entryOf('a')], { fail: { updateCard: new api.ApiError('Failed to fetch', { kind: 'network' }) } })
   assert.equal(await failing.actions.setHidden('a', true), false)
   assert.equal(failing.store.getEntry('a').card.hidden, false, '接口失败时改回去')
-  assert.equal(failing.toast().text, '隐藏失败：无法连接到 DSH 宿主：Failed to fetch')
+  assert.equal(failing.toast().text, '隐藏失败：无法连接到 DSH：Failed to fetch')
   assert.equal(await failing.actions.togglePin('a'), false)
   assert.equal(failing.store.getEntry('a').card.pinned, false)
-  assert.equal(failing.toast().text, '置顶失败：无法连接到 DSH 宿主：Failed to fetch')
+  assert.equal(failing.toast().text, '置顶失败：无法连接到 DSH：Failed to fetch')
 })
 
 test('操作：刷新、复制、导出、导入', async () => {
@@ -437,7 +441,7 @@ test('操作：刷新、复制、导出、导入', async () => {
   store.subscribeBoard(() => { boardNotified++ })
   assert.equal(await actions.refresh('a'), true)
   assert.deepEqual(store.getEntry('a').runtime.data, { main: { v: 2 } })
-  assert.equal(cardNotified, 1)
+  assert.equal(cardNotified, 3, '打上忙碌标记、换成新数据、摘掉忙碌标记，各通知一次这张卡片')
   assert.equal(toast().text, '已刷新「显示器到手价」')
 
   assert.equal(await actions.duplicate('a'), true)
@@ -473,6 +477,7 @@ test('操作：刷新、复制、导出、导入', async () => {
   const missing = setup([entryOf('a')], { fail: { refreshCard: new api.ApiError('HTTP 404', { kind: 'http', status: 404 }), duplicateCard: apiError('boom'), exportCards: apiError('boom'), importCards: apiError('导入内容必须包含 cards 数组') } })
   assert.equal(await missing.actions.refresh('a'), false)
   assert.equal(missing.toast().text, `立即刷新失败：${zh.errNotFound}`)
+  assert.equal(zh.errNotFound.includes('404') || zh.errNotFound.includes('接口'), false, '不对用户说「接口（404）」，只说服务暂时不可用、可以重试')
   assert.equal(await missing.actions.duplicate('a'), false)
   assert.equal(missing.toast().text, '复制一张失败：boom')
   assert.equal(await missing.actions.exportCards(), false)
@@ -483,6 +488,72 @@ test('操作：刷新、复制、导出、导入', async () => {
   const empty = setup([])
   assert.equal(await empty.actions.exportCards(), false)
   assert.equal(empty.toast().text, '没有可导出的卡片')
+})
+
+test('操作：立即刷新进行期间卡片带忙碌标记、菜单里的「立即刷新」不可选；成功、失败都会摘掉，进行中不重复发请求', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const { store, actions, calls } = setup([entryOf('a'), entryOf('b')], { wait: { refreshCard: gate } })
+  const refreshOf = id => menuItems(store.getEntry(id).card, store.getEntry(id).runtime, { refreshing: store.isBusy(id) }).find(item => item.key === 'refresh')
+  let cardNotified = 0
+  let otherNotified = 0
+  let boardNotified = 0
+  store.subscribeCard('a', () => { cardNotified++ })
+  store.subscribeCard('b', () => { otherNotified++ })
+  store.subscribeBoard(() => { boardNotified++ })
+  assert.deepEqual(refreshOf('a'), { key: 'refresh', icon: 'refresh', label: 'menuRefresh' }, '没在刷新时菜单项和原来一样')
+
+  const running = actions.refresh('a')
+  assert.deepEqual([store.isBusy('a'), store.isBusy('b')], [true, false], '请求一发出就打上标记，只打这一张')
+  assert.deepEqual([cardNotified, otherNotified, boardNotified], [1, 0, 0], '只通知这张卡片的订阅者，看板不重渲染')
+  assert.deepEqual(refreshOf('a'), { key: 'refresh', icon: 'refresh', label: 'menuRefreshing', disabled: true })
+  assert.equal(zh[refreshOf('a').label], '正在刷新…')
+  const items = menuItems(store.getEntry('a').card, store.getEntry('a').runtime, { refreshing: true })
+  assert.equal(items[nextMenuIndex(items, -1, 'Home')].key, 'ai', '方向键跳过不可选的「正在刷新…」')
+  assert.deepEqual(panelMenuItems(store.getEntry('a').card, store.getEntry('a').runtime, { refreshing: true })[0], { key: 'refresh', icon: 'refresh', label: 'menuRefreshing', disabled: true }, '右侧栏面板的菜单同样')
+  assert.deepEqual(refreshOf('b'), { key: 'refresh', icon: 'refresh', label: 'menuRefresh' }, '别的卡片照常可以刷新')
+
+  assert.equal(await actions.refresh('a'), false, '上一次还没回来：不重复发请求')
+  release()
+  assert.equal(await running, true)
+  assert.equal(calls.filter(call => call[0] === 'refreshCard').length, 1)
+  assert.equal(store.isBusy('a'), false, '请求结束后摘掉')
+  assert.deepEqual(refreshOf('a'), { key: 'refresh', icon: 'refresh', label: 'menuRefresh' })
+  assert.equal(boardNotified, 1, '看板级的变化只有结束时的那条轻提示')
+  assert.equal(await actions.refresh('a'), true, '结束之后可以再刷新')
+
+  // 失败（接口报错、超时断开）同样摘掉，不会留下一张一直转的卡片
+  const broken = setup([entryOf('a')], { fail: { refreshCard: new api.ApiError('Failed to fetch', { kind: 'network' }) } })
+  assert.equal(await broken.actions.refresh('a'), false)
+  assert.equal(broken.store.isBusy('a'), false)
+  assert.equal(broken.toast().text, '立即刷新失败：无法连接到 DSH：Failed to fetch')
+
+  // AI 刷新先弹确认：还没真的发请求，不打标记
+  const ai = setup([entryOf('a', { sources: [{ id: 'main', type: 'ai', config: {} }] })])
+  assert.equal(await ai.actions.refresh('a'), false)
+  assert.deepEqual([ai.store.getState().overlay, ai.store.isBusy('a'), ai.calls.length], [{ kind: 'confirmRefresh', id: 'a' }, false, 0])
+  assert.equal(await ai.actions.refresh('a', { confirmed: true }), true)
+  assert.equal(ai.store.isBusy('a'), false)
+})
+
+test('轻提示：带错误原因的停留约 8 秒，其余 4 秒；显式给了时长的以给的为准', async () => {
+  assert.deepEqual([TOAST_MS, TOAST_ERROR_MS], [4000, 8000])
+  const { store, actions, toast } = setup([entryOf('a')], { fail: { duplicateCard: apiError('卡片数量已达上限，请先删除一些再试'), updateCard: apiError('boom') } })
+  assert.equal(await actions.togglePin('a'), false)
+  assert.deepEqual([toast().text, toast().duration, toast().error], ['置顶失败：boom', TOAST_ERROR_MS, true])
+  assert.equal(await actions.duplicate('a'), false)
+  assert.deepEqual([toast().text, toast().duration], ['复制一张失败：卡片数量已达上限，请先删除一些再试', TOAST_ERROR_MS])
+  actions.notify('布局已锁定，解除后才能拖动')
+  assert.deepEqual([toast().duration, toast().error], [TOAST_MS, undefined], '不带原因的提示照旧 4 秒')
+  actions.notify('清除失败：boom', { error: true })
+  assert.equal(toast().duration, TOAST_ERROR_MS)
+  store.showToast({ text: 'x', error: true, duration: 1234 })
+  assert.equal(toast().duration, 1234)
+
+  // 带「撤销」的提示有自己的时长，并带着 undo 标记（新通知据此不顶替它）
+  const ok = setup([entryOf('a')])
+  assert.equal(await ok.actions.setHidden('a', true), true)
+  assert.deepEqual([ok.toast().actionLabel, ok.toast().undo, ok.toast().duration], ['撤销', true, UNDO_TTL_MS])
 })
 
 test('操作：保存设置 —— 规格走 PUT，尺寸走布局接口并带上被挤开的卡片', async () => {
@@ -633,7 +704,7 @@ test('详情：主数值、数据源状态、告警规则与原始数据', () =>
   assert.deepEqual(describeRule({ id: 'r1', when: { changed: 'main.price' }, actions: [{ type: 'notify' }, { type: 'webhook', url: 'https://x' }, { type: 'future' }, null], cooldownMin: 720 }), {
     id: 'r1',
     when: [{ text: 'main.price', pill: true }, { text: '发生变化', pill: true }],
-    actions: ['桌面通知', 'Webhook', 'future'],
+    actions: ['发通知', 'Webhook', 'future'],
     cooldown: '冷却 12 小时',
     firedAt: null,
     matched: null

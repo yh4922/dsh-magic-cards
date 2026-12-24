@@ -449,7 +449,7 @@ test('项目渲染：筛选栏的下拉、卡片标记、「关联项目」子�
   assert.equal(html.includes('资讯<b>'), false)
   assert.equal(count(html, '<article'), 1)
   assert.ok(html.includes('5 张卡片 · 1 张已隐藏'), '工具栏上的总数不随筛选变')
-  assert.match(html, /<button class="mc-btn" type="button" disabled=""><svg[^>]*>.*?<\/svg>一键排版<\/button>/, '筛选视图下一键排版不可用')
+  assert.match(html, /<button class="mc-btn" type="button" disabled="" title="筛选视图下不能调整位置，请回到「全部」" aria-describedby="mcx-arrange-why"><svg[^>]*>.*?<\/svg>一键排版<\/button><span id="mcx-arrange-why" class="mc-vh">筛选视图下不能调整位置，请回到「全部」<\/span>/, '筛选视图下一键排版不可用，并说明原因：悬停看得到，读屏也读得到')
   store.setProject({ kind: 'id', id: 'ws_b' })
   assert.ok(board().includes('这个筛选下没有卡片。'))
   store.setProject({ kind: 'id', id: 'ws_gone' })

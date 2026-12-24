@@ -484,7 +484,7 @@ export function createAiRunner ({
       creating.then(late => { if (finished && late !== handle) disposeHandle(late) }, () => {})
       handle = await Promise.race([creating, aborted])
       const agent = handle?.agent
-      if (!agent || typeof agent.followup !== 'function' || typeof agent.whenIdle !== 'function') throw new Error('宿主返回的 Agent 不可用')
+      if (!agent || typeof agent.followup !== 'function' || typeof agent.whenIdle !== 'function') throw new Error('DSH 返回的 Agent 不可用')
       if (!lock) throw new Error('只读限制没有生效，已放弃本次刷新')
       controller.signal.addEventListener('abort', () => { try { agent.cancel?.({ kind: 'user' }) } catch {} }, { once: true })
       agent.followup({

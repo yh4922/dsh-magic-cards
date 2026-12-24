@@ -211,16 +211,22 @@ export function createScheduler ({
   }
 
   /**
-   * 引用的密钥还没填：不执行、不再排期，保留之前的数据。用户填好后由 recheckSecrets 重新执行
+   * 引用的密钥还没填：不执行、不再排期，保留之前的数据。用户填好后由 recheckSecrets 重新执行。
+   * 和待授权是一个口径——等的是用户，不是数据源出了错：不累计连续失败、不退避，结果带 skipped 所以不送规则引擎。
+   * 状态里带上 needsSecret（缺的参数键），页面据此显示「待填密钥」并直接带用户去填
    * @param {any} task
    * @param {string} key 缺的那个密钥参数
    */
   function markMissingSecret (task, key) {
-    const error = `密钥「${key}」未设置`
+    const schema = cardsById.get(task.cardId)?.card?.params?.schema
+    const def = (Array.isArray(schema) ? schema : []).find(item => isPlainObject(item) && item.key === key)
+    // 用户在设置里看到的是参数的名称，报错里也用它；没起名称的参数才报键名
+    const label = typeof def?.label === 'string' && def.label.trim() !== '' ? def.label.trim() : key
+    const error = `密钥「${label}」未设置`
     task.dueAt = null
-    task.status = { ok: false, error }
+    task.status = { ok: false, needsSecret: key, error }
     emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
-    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: error })
+    report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: error, needsSecret: key })
   }
 
   /**
@@ -494,6 +500,8 @@ export function createScheduler ({
         scope.secret[name] = secrets.get(task.cardId, name)
         used.push(scope.secret[name])
       }
+      // 密钥刚填好：「待填密钥」不再成立，这次执行出结果之前不留着它（执行慢的话，填密钥的接口会先带着运行态返回）
+      if (task.status?.needsSecret !== undefined) task.status = undefined
     }
     const config = renderDeep(task.source.config, scope)
     const key = `${task.type}\n${stableStringify(config)}`
@@ -1024,7 +1032,7 @@ export function createScheduler ({
 
   /**
    * 订阅每次执行的结果：{ cardId, sourceId, ok, error?, ms?, failures?, data? }；
-   * 没执行而被跳过时为 { cardId, sourceId, ok: false, skipped: 原因 }。给规则引擎与运行记录用
+   * 没执行而被跳过时为 { cardId, sourceId, ok: false, skipped: 原因 }（待授权另带 pending: true，缺密钥另带 needsSecret: 参数键）。给规则引擎与运行记录用
    * @param {(result: object) => void} listener
    * @returns {() => void} 取消订阅
    */

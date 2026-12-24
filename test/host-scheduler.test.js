@@ -11,6 +11,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createAuthz } from '../src/host/authz.js'
 import { createCardService } from '../src/host/cards.js'
+import { createEngine } from '../src/host/engine.js'
 import { createHistory } from '../src/host/history.js'
 import { createRegistry } from '../src/host/registry.js'
 import {
@@ -78,9 +79,9 @@ function fakeClock (start = T0) {
 
 /**
  * 一套调度器 + 桩数据源。桩的行为由 impl[type] 决定，缺省立即返回 { n: 第几次调用 }
- * @param {{ authz?: object, history?: object, impl?: Record<string, Function>, services?: object }} [options]
+ * @param {{ authz?: object, history?: object, impl?: Record<string, Function>, services?: object, secrets?: object }} [options]
  */
-function setup ({ authz = createAuthz(), history, impl = {}, services } = {}) {
+function setup ({ authz = createAuthz(), history, impl = {}, services, secrets } = {}) {
   const clock = fakeClock()
   /** @type {Array<{ type: string, config: any, at: number, signal: AbortSignal, env: any }>} */
   const calls = []
@@ -94,7 +95,7 @@ function setup ({ authz = createAuthz(), history, impl = {}, services } = {}) {
     }
   })))
   const events = []
-  const scheduler = createScheduler({ registry, history, authz, services, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
+  const scheduler = createScheduler({ registry, history, authz, services, secrets, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
   scheduler.on(event => events.push(event))
   const count = type => calls.filter(call => call.type === type).length
   return { clock, calls, events, scheduler, registry, count, impl }
@@ -581,6 +582,67 @@ test('scheduler：闸门放行后才执行；闸门出错按未授权处理', as
   await none.clock.advance(20000)
   assert.equal(none.count('file'), 0, '没有闸门时同样不执行')
   none.scheduler.dispose()
+})
+
+test('scheduler：缺密钥的数据源带 needsSecret，不计失败、不退避、不触发「连续失败」规则；填好后立即重跑并摘掉标记', async () => {
+  const filled = new Map()
+  const secrets = { has: (cardId, key) => filled.has(`${cardId}/${key}`), get: (cardId, key) => filled.get(`${cardId}/${key}`) }
+  const { clock, scheduler, count, calls, events } = setup({ secrets })
+  const item = card(
+    [
+      { type: 'http', config: { url: 'https://api.test/v1', headers: { authorization: 'Bearer {{secret.token}}' } } },
+      { type: 'http', config: { url: 'https://api.test/v2', headers: { 'x-key': '{{secret.plain}}' } } }
+    ],
+    {
+      params: { schema: [{ key: 'token', type: 'secret', label: '比价接口令牌' }, { key: 'plain', type: 'secret' }], values: {} },
+      rules: [{ id: 'down', when: { failures: { source: 'main', count: 1 } }, actions: [{ type: 'notify', title: '接口挂了' }] }]
+    }
+  )
+  // 与宿主入口同样的接法：带 skipped 的结果只进运行记录，不送规则引擎
+  const fired = []
+  const results = []
+  const engine = createEngine({ now: clock.now, getCard: id => scheduler.cardOf(id), run: async (target, action) => { fired.push(action.type) } })
+  scheduler.onResult(result => {
+    results.push(result)
+    if (result.skipped === undefined) engine.handleResult(result)
+  })
+  scheduler.applyCard(item)
+  await clock.advance(120000)
+
+  assert.equal(count('http'), 0, '缺密钥时一次都不执行')
+  let { status } = scheduler.getRuntime(item.id)
+  assert.deepEqual(status.main, { ok: false, needsSecret: 'token', error: '密钥「比价接口令牌」未设置' }, '带上缺的参数键；原因里用参数的名称')
+  assert.deepEqual(status.s1, { ok: false, needsSecret: 'plain', error: '密钥「plain」未设置' }, '参数没起名称时才用键名')
+  assert.equal(Object.hasOwn(status.main, 'failures'), false, '不累计连续失败')
+  assert.equal(scheduler.stats().failed, 0, '不计为失败')
+  assert.deepEqual(results.filter(result => result.sourceId === 'main'), [{ cardId: item.id, sourceId: 'main', ok: false, skipped: '密钥「比价接口令牌」未设置', needsSecret: 'token' }], '两分钟里只报了一次：没有重试，也就没有退避')
+  assert.deepEqual(events.filter(event => event.sourceId === 'main').map(event => event.status.needsSecret), ['token'], '状态推给页面')
+  assert.deepEqual([fired, engine.statesOf(item).down], [[], { lastFiredAt: null, matched: false }], '「连续 1 次失败」的规则没有触发')
+
+  // 手动刷新同样过不去，也不算失败
+  ;({ status } = await scheduler.refresh(item.id, 'main'))
+  assert.equal(status.main.needsSecret, 'token')
+  assert.deepEqual([count('http'), scheduler.stats().failed, fired.length], [0, 0, 0])
+
+  // 填好密钥：立即重跑，标记随之消失；之后按原来的间隔执行，没有留下退避
+  filled.set(`${item.id}/token`, 's3cr3t-value')
+  scheduler.recheckSecrets(item.id, 'token')
+  assert.equal(scheduler.getRuntime(item.id).status.main, undefined, '重跑出结果之前就不再说「待填密钥」')
+  await clock.advance(0)
+  ;({ status } = scheduler.getRuntime(item.id))
+  assert.deepEqual([status.main.ok, Object.hasOwn(status.main, 'needsSecret')], [true, false])
+  assert.equal(status.s1.needsSecret, 'plain', '另一个密钥还没填，它的数据源不受影响')
+  const first = calls.at(-1).at
+  await clock.advance(20000)
+  assert.deepEqual(calls.filter(call => call.at > first).map(call => call.at - first), [10000, 20000])
+
+  // 清除后回到「待填密钥」，仍然不是失败
+  filled.delete(`${item.id}/token`)
+  scheduler.recheckSecrets(item.id, 'token')
+  await clock.advance(60000)
+  assert.equal(scheduler.getRuntime(item.id).status.main.needsSecret, 'token')
+  assert.deepEqual([scheduler.stats().failed, fired.length], [0, 0])
+  scheduler.dispose()
 })
 
 test('scheduler：static 建好即有数据并展开参数，不按间隔重复执行', async () => {

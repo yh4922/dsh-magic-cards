@@ -289,7 +289,7 @@ test('secrets + scheduler：引用的密钥未设置时数据源不执行，填�
   await clock.advance(30000)
   assert.deepEqual([...new Set(calls.map(call => call.config.url))], ['https://api.example.com/open'], '没引用密钥的数据源照常执行，引用了的一次都没执行')
   let runtime = scheduler.getRuntime(card.id)
-  assert.deepEqual(runtime.status.main, { ok: false, error: '密钥「token」未设置' })
+  assert.deepEqual(runtime.status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' })
   assert.equal(runtime.status.plain.ok, true)
   assert.deepEqual(runtime.data.note, { text: '令牌是 {{secret.token}}' }, '静态内容会显示在卡片上，不给它展开密钥')
   assert.ok(events.some(event => event.sourceId === 'main' && event.status.error === '密钥「token」未设置'), '状态变化推给页面')
@@ -298,7 +298,7 @@ test('secrets + scheduler：引用的密钥未设置时数据源不执行，填�
 
   // 手动刷新同样过不去
   runtime = await scheduler.refresh(card.id, 'main')
-  assert.deepEqual(runtime.status.main, { ok: false, error: '密钥「token」未设置' })
+  assert.deepEqual(runtime.status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' })
 
   await secrets.set(card.id, 'token', SECRET)
   const before = calls.length
@@ -315,7 +315,7 @@ test('secrets + scheduler：引用的密钥未设置时数据源不执行，填�
   scheduler.recheckSecrets(card.id, 'token')
   await clock.advance(0)
   const after = calls.length
-  assert.deepEqual(scheduler.getRuntime(card.id).status.main, { ok: false, error: '密钥「token」未设置' })
+  assert.deepEqual(scheduler.getRuntime(card.id).status.main, { ok: false, needsSecret: 'token', error: '密钥「token」未设置' })
   await clock.advance(30000)
   assert.equal(calls.slice(after).filter(call => call.config.url.endsWith('/v1')).length, 0, '清除后不再执行')
 

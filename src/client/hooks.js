@@ -1,5 +1,5 @@
 /*
- * @Description: 界面共用的 Hook：按卡片 id 订阅仓库、浮层的焦点移入与还原、Tab 键在浮层内循环
+ * @Description: 界面共用的 Hook：按卡片 id 订阅仓库（条目、刷新中的忙碌标记）、浮层的焦点移入与还原、Tab 键在浮层内循环
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/hooks.js
@@ -17,6 +17,18 @@ const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), selec
 export function useCardEntry (store, id) {
   const subscribe = useCallback(listener => store.subscribeCard(id, listener), [store, id])
   const getSnapshot = useCallback(() => store.getEntry(id), [store, id])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+/**
+ * 订阅一张卡片是不是正在「立即刷新」。卡片上的忙碌标记和菜单里「立即刷新」的禁用都看它
+ * @param {{ subscribeCard: Function, isBusy?: (id: string) => boolean }} store
+ * @param {string} id
+ * @returns {boolean}
+ */
+export function useCardBusy (store, id) {
+  const subscribe = useCallback(listener => store.subscribeCard(id, listener), [store, id])
+  const getSnapshot = useCallback(() => store.isBusy?.(id) === true, [store, id])
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 

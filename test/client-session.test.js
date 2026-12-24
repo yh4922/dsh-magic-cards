@@ -473,7 +473,7 @@ test('操作：宿主没给首条消息的原文时用用户写的那句兜底�
 
   // 改卡没写要求、宿主也没给内容：没有东西可发
   const nothing = setup({ session: { sessionId: 's_1', sent: false }, plan: res => planNavigation(res, ALL) })
-  assert.deepEqual(await nothing.actions.startAiSession({ kind: 'modify', cardId: 'a' }), { ok: false, message: '宿主没有返回要发送的内容，请重试' })
+  assert.deepEqual(await nothing.actions.startAiSession({ kind: 'modify', cardId: 'a' }), { ok: false, message: 'DSH 没有返回要发送的内容，请重试' })
 
   for (const data of [null, undefined, 'x']) {
     const odd = setup({ session: data, plan: res => planNavigation(res, {}) })
@@ -483,7 +483,7 @@ test('操作：宿主没给首条消息的原文时用用户写的那句兜底�
   const down = setup({ session: new api.ApiError('HTTP 404', { kind: 'http', status: 404 }) })
   const failed = await down.actions.startAiSession({ kind: 'create', prompt: '做一张便签' })
   assert.equal(failed.ok, false)
-  assert.match(failed.message, /接口不存在（404）/, '宿主还没重载插件时说清楚原因')
+  assert.match(failed.message, /服务暂时不可用/, '宿主还没重载插件时说清楚原因')
   assert.equal(down.calls.length, 1, '没有会话就不导航')
 
   const refused = setup({ session: new api.ApiError('会话功能未装配', { kind: 'api', status: 503, code: 1503 }) })

@@ -953,12 +953,13 @@ test('渲染面板：空、无项目、出错、加载中', () => {
   assert.equal(none.includes('data-card-id'), false, '没关联的卡片也不显示')
 
   const resolveFailed = renderPanel(boardState(), { resolve: { status: 'error', sessionId: 's1', projectId: null, error: { message: 'Failed to fetch', kind: 'network', status: 0, code: null } } })
-  assert.ok(resolveFailed.includes('<div class="mc-state" role="alert"><h2>无法确定当前会话所属的项目</h2><p>无法连接到 DSH 宿主：Failed to fetch</p>'))
+  assert.ok(resolveFailed.includes('<div class="mc-state" role="alert"><h2>无法确定当前会话所属的项目</h2><p>无法连接到 DSH：Failed to fetch</p>'))
   assert.ok(resolveFailed.includes('重试</button>'))
 
   const cardsFailed = renderPanel({ status: 'error', list: [], error: { message: 'HTTP 404', kind: 'http', status: 404, code: null }, projects: { status: 'ready', list: PROJECTS } }, { resolve: resolvedTo('ws_a') })
   assert.ok(cardsFailed.includes('<h2>卡片读取失败</h2>'))
-  assert.ok(cardsFailed.includes('卡片接口不存在（404）'))
+  assert.ok(cardsFailed.includes('服务暂时不可用，请稍后重试'))
+  assert.equal(cardsFailed.includes('404'), false, '不对用户说「接口（404）」')
   assert.ok(cardsFailed.includes('title="我的项目"'), '项目已经知道，头部照常显示')
   assert.equal(cardsFailed.includes('张关联卡片'), false, '卡片没读到时不报数量')
 
@@ -1039,7 +1040,7 @@ const FULL = {
   platform: 'win32'
 }
 
-test('渲染设置分区：通知、AI 刷新、浏览器抓取、邮件、已授权的能力、数据、高级', () => {
+test('渲染设置分区：通知、AI 刷新、浏览器抓取、邮件、已授权的内容、数据、高级', () => {
   const grants = {
     status: 'ready',
     error: null,
@@ -1053,7 +1054,7 @@ test('渲染设置分区：通知、AI 刷新、浏览器抓取、邮件、已�
   }
   const html = renderSection(prefsWith(FULL), { grants })
   assert.ok(html.startsWith('<div class="mc-set"><h1>魔法卡片</h1>'))
-  assert.deepEqual([...html.matchAll(/<h3>([^<]+)/g)].map(match => match[1]), ['通知', 'AI 刷新', '浏览器抓取', '邮件', '已授权的能力', '数据', '高级'])
+  assert.deepEqual([...html.matchAll(/<h3>([^<]+)/g)].map(match => match[1]), ['通知', 'AI 刷新', '浏览器抓取', '邮件', '已授权的内容', '数据', '高级'])
 
   // 通知：两个开关如实反映设置，外加测试按钮
   assert.ok(html.includes('<span class="mc-sw on" role="switch" aria-checked="true" aria-label="系统桌面通知" tabindex="0"></span>'))
@@ -1083,7 +1084,7 @@ test('渲染设置分区：通知、AI 刷新、浏览器抓取、邮件、已�
   assert.ok(html.includes('type="password" readOnly="" tabindex="-1" aria-label="密码" placeholder="••••••••" value=""') || /type="password"[^>]*value=""/.test(html))
   assert.equal(/type="password"[^>]*value="[^"]+"/.test(html), false, '密码框里没有值')
 
-  // 已授权的能力：按卡片分组，内容等宽显示并转义
+  // 已授权的内容：按卡片分组，内容等宽显示并转义
   assert.equal(count(html, 'class="mc-grp"'), 2)
   assert.ok(html.includes('<span class="mc-ell">备份&lt;i&gt;笔记&lt;/i&gt;目录</span>'))
   assert.equal(html.includes('<i>笔记</i>'), false)
@@ -1103,7 +1104,7 @@ test('渲染设置分区：通知、AI 刷新、浏览器抓取、邮件、已�
 
   // 高级：诊断开关在最底部
   assert.ok(html.includes('aria-label="开发期诊断"'))
-  assert.ok(html.includes('只影响这台电脑上的日志'))
+  assert.ok(html.includes('排查问题时用：把页面加载时的检查结果记进这台电脑上的日志。只影响本机的日志，平时不必打开'))
   assert.ok(html.lastIndexOf('开发期诊断') > html.lastIndexOf('导出内容不含密钥'))
 })
 
@@ -1118,9 +1119,10 @@ test('渲染设置分区：未设置密码、浏览器未找到、诊断被强�
   assert.ok(bare.includes('在填写的路径上没有找到可执行文件'))
   assert.ok(bare.includes('value="D:\\nope\\ego.exe"'))
   assert.equal(bare.includes('当前使用：'), false)
-  assert.ok(bare.includes('dev-diagnostics.on'))
+  assert.ok(bare.includes('诊断当前被这台电脑上的一个本地标记强制开启，在这里关掉也不会停'))
+  assert.equal(bare.includes('dev-diagnostics'), false, '界面文案里不出现内部的文件名')
   assert.ok(bare.includes('aria-checked="true" aria-label="开发期诊断"'))
-  assert.ok(bare.includes('还没有授权过任何能力'))
+  assert.ok(bare.includes('还没有授权过任何内容。卡片里的本机命令、本地文件、Webhook 地址这些需要授权的内容，在你确认之后才会出现在这里。'))
   assert.equal(bare.includes('mc-grp'), false)
 
   const stopped = renderSection(prefsWith({ ...FULL, browser: { found: true, running: false, version: '' } }), { grants: { status: 'loading', groups: [], error: null } })
@@ -1128,8 +1130,8 @@ test('渲染设置分区：未设置密码、浏览器未找到、诊断被强�
   assert.ok(stopped.includes('已检测到，但没有在运行'))
   assert.ok(stopped.includes('<small role="status">正在读取…</small>'))
 
-  const grantsFailed = renderSection(prefsWith(FULL), { grants: { status: 'error', groups: [], error: '无法连接到 DSH 宿主：boom' } })
-  assert.ok(grantsFailed.includes('已授权的能力读取失败<small>无法连接到 DSH 宿主：boom</small>'))
+  const grantsFailed = renderSection(prefsWith(FULL), { grants: { status: 'error', groups: [], error: '无法连接到 DSH：boom' } })
+  assert.ok(grantsFailed.includes('已授权的内容读取失败<small>无法连接到 DSH：boom</small>'))
   assert.ok(grantsFailed.includes('重试</button>'))
   assert.ok(grantsFailed.includes('导出整个看板'), '授权列表读不到不影响其余设置')
 

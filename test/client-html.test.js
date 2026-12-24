@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { en, zh } from '../src/client/i18n.js'
 import { authView, authViews, describeWhere, isHtmlGranted, parseWhere } from '../src/client/overlays/authModel.js'
 import { buildInnerDoc, buildMessage, buildSrcdoc, CSP, frameMessage, makeTheme, pushDelay, PUSH_INTERVAL_MS, SANDBOX, THEME_KEYS } from '../src/client/widgets/htmlModel.js'
 import { normalizeCard } from '../src/shared/spec.js'
@@ -280,7 +281,9 @@ test('设置与详情抽屉：自定义内容的说明、只读源码与授权�
   const store = ui.createBoardStore({ initial: { status: 'ready', list: [entry] }, storage: null })
   const actions = ui.createBoardActions({ store })
   const settings = renderToStaticMarkup(createElement(ui.SettingsDrawer, { store, actions, id: 'c_html' }))
-  assert.ok(settings.includes('<h3>自定义内容</h3><p class="mc-sub mc-s12 mc-p0">自定义内容由 AI 生成，在沙箱里运行，不能访问 DSH 和本机接口，也不能发起普通的网络请求。</p>'))
+  assert.ok(settings.includes('<h3>自定义内容</h3><p class="mc-sub mc-s12 mc-p0">自定义内容由 AI 生成，在沙箱里运行，会阻止它访问 DSH 和本机接口、发起普通网络请求，但不保证绝对隔离。</p>'), '与授权对话框同一个口径：说清沙箱拦什么，也说清不保证绝对隔离')
+  assert.equal(/不能(访问|联网|发起)/.test(settings), false, '没有残留的绝对化说法')
+  for (const dict of [zh, en]) assert.equal(/不能联网|不能访问|cannot reach|cannot make/i.test(`${dict.htmlNote} ${dict.authHtmlRisk}`), false, '中英文都不留「不能联网」这类绝对化说法')
   assert.equal(settings.includes('不能联网'), false, '不对用户声称绝对不能联网')
   assert.ok(settings.includes('已授权') && settings.includes('撤销授权'))
   assert.ok(settings.includes('<pre class="mc-raw" tabindex="0" aria-label="自定义内容的源码">&lt;div class=&quot;a&quot;'), '源码只读、等宽、可滚动，当纯文本显示')

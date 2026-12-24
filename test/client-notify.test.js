@@ -11,7 +11,7 @@ import { createBoardActions } from '../src/client/board/actions.js'
 import { clickOutcome } from '../src/client/board/model.js'
 import { createHostBridge } from '../src/client/host.js'
 import { badgeText, createNotifyStore, normalizeNotification, NOTIFY_KEEP, sortNotifications } from '../src/client/notify.js'
-import { authByWhere, authorizeBody, authTitle, authViews, describeWhere, grantedItems, parseWhere, pendingItems, revokeBody, toggleChecked } from '../src/client/overlays/authModel.js'
+import { authByWhere, authorizeBody, authSubmitPlan, authTitle, authViews, describeWhere, grantedItems, parseWhere, pendingItems, revokeBody, toggleChecked } from '../src/client/overlays/authModel.js'
 import { elapsedText, runRows } from '../src/client/overlays/detailModel.js'
 import { menuItems } from '../src/client/overlays/menuModel.js'
 import {
@@ -318,7 +318,7 @@ test('操作：点击卡片按宿主返回执行 —— 链接（看板里一律
   assert.ok(panels.includes('session:s9'), '宿主开了会话就跳过去')
 
   assert.equal(await actions.activate('weird'), false)
-  assert.equal(toast().text, '宿主返回了页面不认识的结果，动作可能没有执行')
+  assert.equal(toast().text, 'DSH 返回了页面不认识的结果，动作可能没有执行')
 
   // 防连点：上一次没回来之前再点不重复发；别的卡片不受影响
   const first = actions.activate('slow')
@@ -408,28 +408,40 @@ test('授权：待授权 / 已授权项、位置说明、勾选与提交体', ()
 
   const views = authViews(card, runtime)
   assert.deepEqual(views.map(view => [view.kindText, view.whereText, view.danger]), [
-    ['本机命令', '数据源 main', true], ['本地文件', '数据源 log', false], ['外发地址', '第 1 条告警规则的第 2 个动作', false], ['邮件收件人', '第 2 条告警规则的第 1 个动作', false], ['本机命令', '卡片上的按钮「重启」', true]
+    ['本机命令', '数据源 main', true], ['本地文件', '数据源 log', false], ['Webhook 地址', '第 1 条告警规则的第 2 个动作', false], ['邮件收件人', '第 2 条告警规则的第 1 个动作', false], ['本机命令', '卡片上的按钮「重启」', true]
   ])
   assert.equal(views[0].value, longCommand, '内容完整保留，不截断')
   assert.deepEqual(views[0].details, [{ label: '工作目录', text: 'D:\\build', mono: true }, { label: '超时', text: '30 秒后中止' }, { label: '执行计划', text: '每天 03:00' }])
   assert.deepEqual(views[1].details, [{ label: '执行计划', text: '仅手动刷新' }])
   assert.equal(authTitle(views, '清理构建缓存'), '「清理构建缓存」有 5 项内容等待授权')
   assert.equal(authTitle([views[0]], '清理构建缓存'), '允许这张卡片执行本机命令？')
-  assert.equal(authTitle([views[2]], 'x'), '允许这张卡片向这个地址发送请求？')
+  assert.equal(authTitle([views[2]], 'x'), '允许这张卡片向这个 Webhook 地址发送请求？')
 
-  // 勾选与提交体
+  // 勾选与提交体：对话框只有一个提交按钮，它写的和它提交的是同一批内容
   let checked = views.map(view => view.key)
   assert.deepEqual(checked, ['fp_src', 'fp_file', 'fp_hook', 'fp_mail', 'fp_btn'])
+  let plan = authSubmitPlan(views, checked)
+  assert.deepEqual(plan, { label: 'authAll', n: 5, disabled: false, keys: checked }, '全勾着：按钮叫「全部授权」')
+  assert.deepEqual(authorizeBody(views, plan.keys), { fingerprints: ['fp_src', 'fp_file', 'fp_hook', 'fp_mail', 'fp_btn'] }, '「全部授权」提交的也是逐项的指纹，而不是笼统的 all')
   checked = toggleChecked(checked, 'fp_src')
   checked = toggleChecked(checked, 'fp_btn')
-  assert.deepEqual(authorizeBody(views, checked), { fingerprints: ['fp_file', 'fp_hook', 'fp_mail'] }, '授权所选：只提交勾选的指纹')
+  plan = authSubmitPlan(views, checked)
+  assert.deepEqual([plan.label, plan.n, plan.disabled], ['authSelected', 3, false], '取消勾选过：按钮改叫「授权所选（3）」，界面上不再有「全部授权」')
+  const body = authorizeBody(views, plan.keys)
+  assert.deepEqual(body, { fingerprints: ['fp_file', 'fp_hook', 'fp_mail'] }, '只提交勾选的指纹')
+  assert.equal(body.fingerprints.includes('fp_src') || body.fingerprints.includes('fp_btn'), false, '取消勾选的两条本机命令不在提交体里')
   checked = toggleChecked(checked, 'fp_src')
   assert.deepEqual(authorizeBody(views, checked).fingerprints, ['fp_src', 'fp_file', 'fp_hook', 'fp_mail'], '提交顺序与显示顺序一致')
-  assert.deepEqual(authorizeBody(views, 'all'), { fingerprints: ['fp_src', 'fp_file', 'fp_hook', 'fp_mail', 'fp_btn'] }, '全部授权：提交的是用户看到的那几项，而不是笼统的 all')
   assert.equal(authorizeBody(views, []), null)
-  // 宿主没给指纹（版本较旧）：只有全部授权能退回 'all'，逐项授权做不了
+  assert.deepEqual(authSubmitPlan(views, []), { label: 'authSelected', n: 0, disabled: true, keys: [] }, '一项都没勾：按钮不可用')
+  assert.deepEqual(authSubmitPlan(views, ['fp_file', '对话框打开之后才冒出来、不在列表里的']).keys, ['fp_file'], '只认眼前列着的内容')
+  // 只有一项时没有勾选框：提交的就是眼前这一项，哪怕它是打开之后才换成的新内容（不在最初的勾选里）
+  assert.deepEqual(authSubmitPlan([views[2]], []), { label: 'authOne', n: 1, disabled: false, keys: ['fp_hook'] })
+  // 任何写法都得不到笼统的「全部」：页面从不提交 'all'
+  assert.equal(authorizeBody(views, 'all'), null)
+  // 宿主没给指纹（版本较旧）：没法逐项指认，不提交，由对话框提示重试
   const legacy = authViews(card, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'a' }, { kind: 'file', where: 'sources.log', value: 'b' }] })
-  assert.deepEqual(authorizeBody(legacy, 'all'), { fingerprints: 'all' })
+  assert.equal(authorizeBody(legacy, authSubmitPlan(legacy, legacy.map(view => view.key)).keys), null)
   assert.equal(authorizeBody(legacy, [legacy[0].key]), null)
   assert.notEqual(legacy[0].key, legacy[1].key)
 
@@ -615,11 +627,17 @@ test('操作：通知 —— 打开弹层、点一条定位到卡片、新通知
   actions.openNotification({ id: 'n5', cardId: 't' })
   assert.deepEqual(store.getState().filter, { kind: 'tag', tag: '工作' }, '当前标签下本来就看得到时不换筛选')
 
-  // 卡片已删除、通知不对应卡片：只标已读，弹层不动
+  // 卡片已删除：标为已读，弹层不动，并说一声「这张卡片已删除」（不然点了像没反应）；通知不对应卡片：只标已读
   store.openOverlay({ kind: 'notify' })
   const spot = store.getState().spotlight
+  store.dismissToast()
   assert.equal(actions.openNotification(notify.getState().list.find(item => item.id === 'n3')), 'gone')
+  assert.equal(toast().text, '这张卡片已删除')
+  await tick()
+  assert.deepEqual(notifyCalls.at(-1), ['read', { ids: ['n3'] }], '照样标为已读')
+  store.dismissToast()
   assert.equal(actions.openNotification(notify.getState().list.find(item => item.id === 'n4')), 'none')
+  assert.equal(toast(), null, '本来就不对应卡片的通知不用解释')
   assert.deepEqual(store.getState().overlay, { kind: 'notify' })
   assert.equal(store.getState().spotlight, spot)
   assert.equal(notify.getUnread(), 0)
@@ -637,6 +655,16 @@ test('操作：通知 —— 打开弹层、点一条定位到卡片、新通知
   actions.notifyArrived({ title: '', body: '', cardTitle: '服务可用性' })
   assert.equal(toast().text, '服务可用性')
 
+  // 正显示着带「撤销」的提示：新通知不顶替它（通知照样在铃铛和角标里），撤销的机会留着
+  store.showToast({ text: '已删除「卡片 a」', actionLabel: '撤销', undo: true, duration: 6000 })
+  const undoToast = toast()
+  actions.notifyArrived({ title: '构建机又超时了', body: '', cardTitle: '' })
+  assert.equal(toast(), undoToast, '撤销提示原样留着')
+  // 撤销提示消失之后，新通知照常提示
+  store.dismissToast()
+  actions.notifyArrived({ title: '构建机又超时了', body: '', cardTitle: '' })
+  assert.equal(toast().text, '构建机又超时了')
+
   await actions.markAllNotificationsRead()
   assert.equal(store.locateCard('不存在'), null)
 })
@@ -652,13 +680,13 @@ test('操作：试跑动作与读取运行记录；运行记录的展示行', as
   assert.deepEqual(await actions.testAction('a', 'rules.r1.actions.1'), { ok: false, pending: true, message: '这个动作还没有授权，授权后才会执行' })
   assert.deepEqual(await actions.testAction('a', 'rules.r1.actions.2'), { ok: false, message: 'HTTP 500' })
   assert.deepEqual(await actions.testAction('a', 'onClick'), { ok: true, message: '已执行' }, '页面端动作照常执行')
-  assert.deepEqual(await actions.testAction('a', 'odd'), { ok: false, message: '宿主返回了页面不认识的结果，动作可能没有执行' })
+  assert.deepEqual(await actions.testAction('a', 'odd'), { ok: false, message: 'DSH 返回了页面不认识的结果，动作可能没有执行' })
   assert.deepEqual(calls.filter(call => call[0] === 'runAction').map(call => call[2]), ['rules.r1.actions.0', 'rules.r1.actions.1', 'rules.r1.actions.2', 'onClick', 'odd'])
   assert.deepEqual(await actions.loadRuns('a'), { ok: true, list: [{ kind: 'source', at: '2026-12-24T04:00:00.000Z', sourceId: 'main', ok: true, ms: 3200 }] })
 
   const broken = setupBoard([entryOf('a')], { fail: { runAction: new api.ApiError('HTTP 404', { kind: 'http', status: 404 }), listRuns: new api.ApiError('fetch failed', { kind: 'network' }) } })
-  assert.deepEqual(await broken.actions.testAction('a', 'onClick'), { ok: false, message: '卡片接口不存在（404）。宿主端可能还没有加载新版本的插件，重载插件后再试。' })
-  assert.deepEqual(await broken.actions.loadRuns('a'), { ok: false, message: '无法连接到 DSH 宿主：fetch failed' })
+  assert.deepEqual(await broken.actions.testAction('a', 'onClick'), { ok: false, message: '服务暂时不可用，请稍后重试；一直这样的话，重新加载插件后再试。' })
+  assert.deepEqual(await broken.actions.loadRuns('a'), { ok: false, message: '无法连接到 DSH：fetch failed' })
 
   assert.deepEqual([elapsedText(0), elapsedText(120.4), elapsedText(999), elapsedText(1000), elapsedText(3249), elapsedText(-1), elapsedText('3')], ['0 毫秒', '120 毫秒', '999 毫秒', '1 秒', '3.2 秒', '', ''])
   const rows = runRows([

@@ -2862,7 +2862,7 @@
           },
           "error": {
             "type": "string",
-            "description": "失败、跳过或待授权的原因"
+            "description": "失败、跳过、待授权或缺密钥的原因"
           },
           "failures": {
             "type": "integer",
@@ -2875,6 +2875,10 @@
           "pending": {
             "type": "boolean",
             "description": "待授权"
+          },
+          "needsSecret": {
+            "type": "string",
+            "description": "引用的密钥参数还没填时，缺的那个参数的键（不算失败：不累计连续失败、不退避、不触发规则）；填好后数据源立即重跑，此字段随之消失"
           },
           "skipped": {
             "type": "boolean",

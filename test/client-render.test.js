@@ -137,7 +137,7 @@ test('看板：示例数据渲染出工具栏、筛选计数与全部可见卡�
 test('看板：锁定布局、连接状态、软上限与筛选视图下的工具栏', () => {
   const locked = renderBoard({ status: 'ready', list: sampleEntries(), locked: true, live: { status: 'connected', clientId: 'c1', clockOffset: 0 } })
   assert.match(locked, /<button class="mc-ibtn on" type="button" aria-pressed="true" title="解除布局锁定" aria-label="锁定布局">/)
-  assert.match(locked, /<button class="mc-btn" type="button" disabled="" title="布局已锁定，解除后才能排版">/, '锁定后不能一键排版')
+  assert.match(locked, /<button class="mc-btn" type="button" disabled="" title="布局已锁定，解除后才能排版" aria-describedby="mcx-arrange-why"><svg.*?<\/svg>一键排版<\/button><span id="mcx-arrange-why" class="mc-vh">布局已锁定，解除后才能排版<\/span>/, '锁定后不能一键排版，并说明原因')
   assert.ok(locked.includes('<section class="mc-grid is-locked"'), '锁定后网格带标记，样式据此隐藏缩放手柄')
   assert.ok(locked.includes('<span class="mc-live" role="status">实时更新中</span>'))
 
@@ -147,7 +147,15 @@ test('看板：锁定布局、连接状态、软上限与筛选视图下的工�
   }
 
   const tagged = renderBoard({ status: 'ready', list: sampleEntries(), filter: { kind: 'tag', tag: '资讯' } })
-  assert.match(tagged, /<button class="mc-btn" type="button" disabled=""><svg.*?<\/svg>一键排版<\/button>/, '临时视图下不能一键排版')
+  assert.match(tagged, /<button class="mc-btn" type="button" disabled="" title="筛选视图下不能调整位置，请回到「全部」" aria-describedby="mcx-arrange-why"><svg.*?<\/svg>一键排版<\/button><span id="mcx-arrange-why" class="mc-vh">筛选视图下不能调整位置，请回到「全部」<\/span>/, '临时视图下不能一键排版：置灰的同时给出原因（悬停提示与无障碍描述）')
+  for (const view of [{ filter: { kind: 'hidden', tag: null } }, { project: { kind: 'none', id: null } }]) {
+    assert.ok(renderBoard({ status: 'ready', list: sampleEntries(), ...view }).includes('<span id="mcx-arrange-why" class="mc-vh">筛选视图下不能调整位置，请回到「全部」</span>'), '已隐藏、按项目筛选同样说明')
+  }
+  // 可以排版时、以及根本没有卡片可排时，都不挂原因
+  const free = renderBoard({ status: 'ready', list: sampleEntries() })
+  assert.match(free, /<button class="mc-btn" type="button"><svg.*?<\/svg>一键排版<\/button>/)
+  assert.equal(free.includes('mcx-arrange-why'), false)
+  assert.equal(renderBoard({ status: 'ready', list: [], locked: true }).includes('mcx-arrange-why'), false)
 
   const loading = renderBoard({ status: 'loading' })
   const head = loading.slice(loading.indexOf('<header'), loading.indexOf('</header>'))
@@ -293,29 +301,30 @@ test('看板：加载中、出错（404 / 网络）与空看板', () => {
 
   const notFound = renderBoard({ status: 'error', error: { message: 'HTTP 404', kind: 'http', status: 404, code: null } })
   assert.ok(notFound.includes('卡片读取失败'))
-  assert.ok(notFound.includes('卡片接口不存在（404）'))
+  assert.ok(notFound.includes('服务暂时不可用，请稍后重试；一直这样的话，重新加载插件后再试。'))
+  assert.equal(/404|接口|宿主/.test(notFound), false, '不对用户说「接口（404）」「宿主」这类内部说法')
   assert.match(notFound, /<button class="mc-btn" type="button">.*?重试<\/button>/)
   assert.ok(notFound.includes('role="alert"'))
 
   const offline = renderBoard({ status: 'error', error: { message: 'Failed to fetch', kind: 'network', status: 0, code: null } })
-  assert.ok(offline.includes('无法连接到 DSH 宿主：Failed to fetch'))
+  assert.ok(offline.includes('无法连接到 DSH：Failed to fetch'))
   assert.ok(offline.includes('重试'))
 
   const empty = renderBoard({ status: 'ready', list: [] })
   assert.ok(empty.includes('还没有卡片'))
-  assert.match(empty, /<button class="mc-btn pri" type="button">.*?填充示例卡片<\/button>/)
+  assert.match(empty, /<div class="mc-row"><button class="mc-btn pri" type="button"><svg.*?<\/svg>新建卡片<\/button><button class="mc-btn" type="button">填充示例卡片<\/button><\/div>/, '空看板的主按钮是「新建卡片」，「填充示例卡片」是次要按钮')
   assert.ok(empty.includes('0 张卡片 · 0 张已隐藏'))
   assert.equal(empty.includes('mc-filters'), false)
 
   const seeding = renderBoard({ status: 'ready', list: [], seed: { status: 'running', done: 3, total: 13, error: null } })
   assert.ok(seeding.includes('正在写入示例卡片 3 / 13…'))
-  assert.match(seeding, /<button class="mc-btn pri" type="button" disabled="">/)
+  assert.match(seeding, /<div class="mc-row"><button class="mc-btn pri" type="button" disabled="">.*?新建卡片<\/button><button class="mc-btn" type="button" disabled="">填充示例卡片<\/button>/, '写入示例期间两个按钮都不可用')
 
   const seedFailed = renderBoard({ status: 'ready', list: [], seed: { status: 'error', done: 0, total: 13, error: { message: 'HTTP 404', kind: 'http', status: 404, code: null } } })
-  assert.ok(seedFailed.includes('示例卡片写入中断（已写入 0 / 13）：卡片接口不存在（404）'))
+  assert.ok(seedFailed.includes('示例卡片写入中断（已写入 0 / 13）：服务暂时不可用，请稍后重试'))
 
   const stale = renderBoard({ status: 'ready', list: sampleEntries(), error: { message: 'Failed to fetch', kind: 'network', status: 0, code: null } })
-  assert.ok(stale.includes('卡片读取失败：无法连接到 DSH 宿主：Failed to fetch'), '刷新失败时保留看板并提示')
+  assert.ok(stale.includes('卡片读取失败：无法连接到 DSH：Failed to fetch'), '刷新失败时保留看板并提示')
   assert.equal(articles(stale).length, 11)
 
   const many = renderBoard({ status: 'ready', list: sampleEntries(), softLimit: 5 })
@@ -329,15 +338,24 @@ test('卡片：置顶、项目标记、待授权、AI 刷新、图标与数据�
   assert.ok(pending.includes('mc-pin') && pending.includes('mc-proj') && pending.includes('aria-label="已关联项目"'))
   assert.equal(pending.includes('mc-meta'), false, '待授权时右侧显示标记而不是更新时间')
   assert.match(pending, /<div class="mc-ch"><svg class="mc-i s14" viewBox="0 0 24 24" aria-hidden="true"><rect /)
+  // 设计稿：待授权卡片的底部另有一个明确的「查看并授权」按钮，标题栏上的标签只是状态标记
+  const askRow = '<div class="mc-row mc-ask-auth"><span class="mc-sp"></span><button class="mc-btn sm" type="button" data-act="auth">查看并授权</button></div>'
+  assert.ok(pending.includes(`</div>${askRow}<button class="mc-ibtn sm mc-more"`), '按钮在内容之后、卡片底部')
+  assert.equal(pending.split('data-act="auth"').length - 1, 2, '标签与按钮各一个入口')
   // 不显示标题栏的卡片也要看得出待授权：标签浮在卡片角上；隐藏的卡片不提示
   const bare = renderCard({ title: '清理构建缓存', showTitle: false }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
   assert.match(bare, /^<article class="mc-card no-h is-pending"[^>]*><div class="mc-pend"><button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权<\/button><\/div>/, '标签单独占一行放在内容上面，不盖住内容')
+  assert.ok(bare.includes(askRow), '无标题卡片同样有「查看并授权」按钮')
+  const withBody = renderCard({ title: '清理构建缓存', view: { type: 'stack', children: [{ type: 'caption', text: '每天 03:00' }] } }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
+  assert.ok(withBody.includes(`<div class="mc-cb"><div class="mc-cf"><span class="mc-ell">每天 03:00</span></div></div>${askRow}`), '有内容时排在内容区下面')
   // 等着授权的数据源还没运行过：不算「异常」，不会同时挂一个红色的异常数
   const waiting = renderCard({ title: '清理构建缓存' }, { status: { main: { ok: false, pending: true, error: '待授权' } }, pendingAuth: [{ kind: 'command', where: 'sources.main', value: 'x' }] })
   assert.equal(waiting.includes('项异常'), false)
   assert.equal(waiting.includes('is-alert'), false)
-  assert.equal(renderCard({ title: '清理构建缓存', showTitle: false, hidden: true }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] }).includes('mc-pend'), false)
+  const off = renderCard({ title: '清理构建缓存', showTitle: false, hidden: true }, { pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
+  assert.equal(off.includes('mc-pend') || off.includes('mc-ask-auth'), false)
   assert.equal(renderCard({ title: '普通卡片', showTitle: false }).includes('待授权'), false)
+  assert.equal(renderCard({ title: '普通卡片' }).includes('查看并授权'), false, '没有待授权内容时没有这个按钮')
 
   const plain = renderCard({ title: '没有图标' })
   assert.match(plain, /<div class="mc-ch"><strong>没有图标<\/strong><span class="mc-sp"><\/span><\/div>/)
@@ -353,6 +371,84 @@ test('卡片：置顶、项目标记、待授权、AI 刷新、图标与数据�
   const odd = renderCard({ icon: '不存在的图标', skin: 'neon', color: 'c9' })
   assert.match(odd, /^<article class="mc-card" style="[^"]*--k:var\(--mc-c1\)"/, '非法外观与颜色回到默认')
   assert.ok(odd.includes('<svg class="mc-i s14"'), '不认识的图标名用兜底图标')
+})
+
+test('卡片：缺密钥时显示「待填密钥」标签（与「待授权」同级），不变红；刷新中带忙碌标记', () => {
+  const sources = [{ id: 'main', type: 'http', config: { url: 'https://api.example.com', headers: { authorization: 'Bearer {{secret.token}}' } } }]
+  const needs = { status: { main: { ok: false, needsSecret: 'token', error: '密钥「比价接口令牌」未设置' } }, secrets: { token: false } }
+  const tag = '<button class="mc-tag warn mc-tagbtn" type="button" data-act="secret" data-key="token" title="密钥「比价接口令牌」未设置">待填密钥</button>'
+  const card = renderCard({ title: '显示器到手价', sources }, needs)
+  assert.match(card, /^<article class="mc-card" /, '缺密钥不是异常：没有红框')
+  assert.ok(card.includes(`<span class="mc-sp"></span>${tag}</div>`), '标签在标题栏右侧，带着要填的参数键，悬停是原因')
+  assert.equal(card.includes('项异常') || card.includes('is-alert') || card.includes('mc-meta'), false, '不挂异常数，更新时间的位置让给标签')
+  // 没有标题栏：和待授权一样单独占一行；两种状态都有时并排
+  const bare = renderCard({ title: '显示器到手价', showTitle: false, sources }, needs)
+  assert.ok(bare.includes(`<div class="mc-pend">${tag}</div>`))
+  const both = renderCard({ title: '显示器到手价', showTitle: false, sources }, { ...needs, pendingAuth: [{ kind: 'command', where: 'onClick', value: 'x' }] })
+  assert.ok(both.includes(`<div class="mc-pend"><button class="mc-tag warn mc-tagbtn" type="button" data-act="auth" title="查看并授权">待授权</button>${tag}</div>`))
+  // 宿主没给原因时悬停说怎么办；隐藏的卡片、密钥已经填好的卡片不提示
+  assert.ok(renderCard({ sources }, { status: { main: { ok: false, needsSecret: 'token' } } }).includes('title="去卡片设置里填写密钥">待填密钥</button>'))
+  assert.equal(renderCard({ sources, hidden: true }, needs).includes('待填密钥'), false)
+  assert.equal(renderCard({ sources }, { ...needs, secrets: { token: true } }).includes('待填密钥'), false, '密钥填好后标签随之消失')
+  assert.equal(renderCard({ sources }, { status: { main: { ok: true, at: new Date(NOW).toISOString() } }, secrets: { token: true } }).includes('待填密钥'), false)
+
+  // 「立即刷新」进行中：卡片带 data-busy（与动作执行期间的忙碌样式是同一条规则），视口外的外壳也带
+  const full = { id: 'c_test', title: '测试卡片', showTitle: true, icon: null, tags: [], skin: 'plain', color: 'c1', sources: [], params: { schema: [], values: {} }, view: { type: 'stack', children: [] } }
+  const render = props => renderToStaticMarkup(createElement(ui.Card, { entry: entryOf(full), layout: { x: 1, y: 1, w: 3, h: 2 }, ...props }))
+  assert.match(render({ busy: true }), /^<article class="mc-card"[^>]* tabindex="0" data-busy="" aria-busy="true">/)
+  assert.match(render({ busy: true, inView: false }), /^<article class="mc-card is-idle"[^>]* data-busy="" aria-busy="true"><\/article>$/)
+  assert.equal(render({}).includes('data-busy'), false)
+  assert.equal(render({ busy: false }).includes('aria-busy'), false)
+  const store = ui.createBoardStore({ initial: { status: 'ready', list: [entryOf(full)] }, api: { listCards: async () => ({ list: [] }), createCard: async () => ({}) }, storage: null })
+  store.setBusy('c_test', true)
+  assert.ok(renderToStaticMarkup(createElement(ui.BoardView, { store })).includes('data-busy=""'), '看板里的卡片按仓库里的刷新标记渲染')
+  store.setBusy('c_test', false)
+  assert.equal(renderToStaticMarkup(createElement(ui.BoardView, { store })).includes('data-busy'), false)
+})
+
+/** oklch 颜色与白色的 WCAG 对比度（OKLab → 线性 sRGB → 相对亮度） */
+function contrastWithWhite ([l, c, h]) {
+  const a = c * Math.cos(h * Math.PI / 180)
+  const b = c * Math.sin(h * Math.PI / 180)
+  const lms = [l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.2914855480 * b].map(v => v ** 3)
+  const rgb = [
+    4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2],
+    -1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2],
+    -0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.7076147010 * lms[2]
+  ].map(v => Math.min(1, Math.max(0, v)))
+  return 1.05 / (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] + 0.05)
+}
+
+test('样式：纯色外观的六个底色在浅色与深色主题下都有定义，白字对比度不低于 4.5:1；s6 是青色；深色主题下纯色与图片卡片有细描边；键盘聚焦时「更多」可见', () => {
+  const css = fs.readFileSync(path.join(root, 'src', 'client', 'styles.css'), 'utf8')
+  const lines = css.split('\n')
+  const palette = prefix => {
+    const line = lines.find(text => text.startsWith(prefix) && text.includes('--mc-s1:'))
+    assert.ok(line, `缺少 ${prefix} 下的 --mc-s1…s6`)
+    return Object.fromEntries([...line.matchAll(/--mc-(s\d): oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g)].map(match => [match[1], match.slice(2).map(Number)]))
+  }
+  const light = palette('.mcx {')
+  const dark = palette('body[data-ds-dark-theme] .mcx {')
+  for (const [name, colors] of [['浅色', light], ['深色', dark]]) {
+    assert.deepEqual(Object.keys(colors), ['s1', 's2', 's3', 's4', 's5', 's6'], `${name}主题六个底色齐全，且都写成 oklch`)
+    for (const key of Object.keys(colors)) {
+      const ratio = contrastWithWhite(colors[key])
+      assert.ok(ratio >= 4.5, `${name}主题 --mc-${key} 与白字的对比度 ${ratio.toFixed(2)} 低于 4.5`)
+    }
+  }
+  // s6 与色板里「青」的预览（--mc-c6，色相 222）同一个色相，不再是近黑
+  const c6 = /--mc-c6: oklch\([\d.]+ [\d.]+ ([\d.]+)\)/.exec(css)
+  assert.deepEqual([light.s6[2], dark.s6[2]], [Number(c6[1]), Number(c6[1])])
+  assert.ok(light.s6[1] >= 0.05 && dark.s6[1] >= 0.05, '有足够的彩度，看得出是青色')
+  assert.equal(/--mc-s6:\s*#/.test(css), false)
+  assert.ok(css.includes('.mcx .mc-card.sk-image { padding: 0; overflow: hidden; background: #1b1c20;'), '图片卡片的垫底色不再借用 --mc-s6')
+  // 深色主题下的细描边：半透明白，8%–12%
+  const border = /body\[data-ds-dark-theme\] \.mcx \.mc-card\.sk-solid, body\[data-ds-dark-theme\] \.mcx \.mc-card\.sk-image \{ border-color: rgb\(255 255 255 \/ (\.\d+)\); \}/.exec(css)
+  assert.ok(border && Number(border[1]) >= 0.08 && Number(border[1]) <= 0.12)
+  // 「更多」按钮默认 display: none（不在 Tab 顺序里）：键盘聚焦到卡片或卡片里的控件时显示出来
+  assert.ok(css.includes('.mcx .mc-card:focus-visible .mc-more { display: inline-flex; }'))
+  assert.ok(css.includes('.mcx .mc-card:has(:focus-visible) .mc-more { display: inline-flex; }'))
+  assert.match(renderCard({ title: '可聚焦' }), /^<article [^>]*tabindex="0"/, '卡片本身就是键盘焦点的落点')
 })
 
 test('卡片：未知组件、残缺属性与 html 视图都不抛错', () => {

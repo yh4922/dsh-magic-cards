@@ -1,18 +1,18 @@
 /*
- * @Description: 卡片：四种外观、标题栏开关、置顶与项目标记、异常 / 待授权 / 已跳过 / 不可用 / 已隐藏状态、自定义 HTML 视图（授权后才进沙箱）；视口外只留外壳，按卡片 id 订阅数据
+ * @Description: 卡片：四种外观、标题栏开关、置顶与项目标记、异常 / 待授权 / 待填密钥 / 已跳过 / 不可用 / 已隐藏状态、刷新中的忙碌标记、自定义 HTML 视图（授权后才进沙箱）；视口外只留外壳，按卡片 id 订阅数据
  * @Author: Yohann
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Card.jsx
  */
 import { memo, useCallback, useSyncExternalStore } from 'react'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
-import { useCardEntry } from '../hooks.js'
+import { useCardBusy, useCardEntry } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { HTML_WHERE, isHtmlGranted, pendingItems } from '../overlays/authModel.js'
 import { projectMark } from '../store.js'
 import { Ago } from '../widgets/Ago.jsx'
-import { dateTimeText, toText } from '../widgets/calc.js'
+import { albumSlides, dateTimeText, toText } from '../widgets/calc.js'
 import { HtmlView } from '../widgets/HtmlView.jsx'
 import { Cover } from '../widgets/Image.jsx'
 import { resolveWidget } from '../widgets/registry.js'
@@ -20,13 +20,23 @@ import { cardClassName, cardFlags, cardStyle, latestAt, renderChildren } from '.
 import { useInView } from './viewport.js'
 
 /**
- * 标题栏：图标、标题、置顶与项目标记、状态标签，右侧是更新时间（或待授权 / 已跳过 / 已暂停）
+ * 「待填密钥」标签：样式与「待授权」同级，点它直接打开这张卡片的设置并停在要填的那个密钥上（点击由网格统一处理）
+ * @param {{ flags: ReturnType<typeof cardFlags> }} props
+ */
+function SecretTag ({ flags }) {
+  return <button className='mc-tag warn mc-tagbtn' type='button' data-act='secret' data-key={flags.needsSecret} title={flags.secretReason || t('needsSecretTip')}>{t('needsSecret')}</button>
+}
+
+/**
+ * 标题栏：图标、标题、置顶与项目标记、状态标签，右侧是更新时间（或待授权 / 待填密钥 / 已跳过 / 已暂停）
  * @param {{ card: any, runtime: any, flags: ReturnType<typeof cardFlags>, projectName?: string | null, projectGone?: boolean }} props
  * projectName 是关联项目的标题（项目列表还没读到时为空）；projectGone 表示关联的项目已经不存在
  */
 function CardHead ({ card, runtime, flags, projectName, projectGone }) {
   const at = latestAt(runtime)
   const projectText = projectGone ? t('projectGone') : (projectName ? t('projectLinkedTo', { name: projectName }) : t('projectLinked'))
+  // 等着用户处理的事（授权、填密钥）占着右侧的位置，更新时间与「已跳过」让给它
+  const waiting = flags.pending || flags.needsSecret !== null
   return (
     <div className='mc-ch'>
       {card.icon && <Icon name={card.icon} size={14} />}
@@ -37,13 +47,31 @@ function CardHead ({ card, runtime, flags, projectName, projectGone }) {
       {flags.ai && <span className='mc-tag acc'>{t('aiRefresh')}</span>}
       <span className='mc-sp' />
       {flags.hidden && <span className='mc-tag'>{t('paused')}</span>}
-      {/* 标签本身就是入口：点它打开授权确认（点击由网格统一处理） */}
+      {/* 状态标记，同时也能点：打开授权确认（点击由网格统一处理）。更显眼的入口是内容区底部的「查看并授权」按钮 */}
       {!flags.hidden && flags.pending && <button className='mc-tag warn mc-tagbtn' type='button' data-act='auth' title={t('menuAuthPlain')}>{t('pendingAuth')}</button>}
+      {flags.needsSecret !== null && <SecretTag flags={flags} />}
       {/* 被跳过不是异常：占着更新时间的位置说一声，原因悬停可见，上次成功的数据照常显示 */}
-      {!flags.hidden && !flags.pending && flags.skipped !== null && <span className='mc-meta swap' title={flags.skipped || undefined}>{t('runSkipped')}</span>}
-      {!flags.hidden && !flags.pending && flags.skipped === null && at !== null && <span className='mc-meta swap'><Ago at={at} /></span>}
+      {!flags.hidden && !waiting && flags.skipped !== null && <span className='mc-meta swap' title={flags.skipped || undefined}>{t('runSkipped')}</span>}
+      {!flags.hidden && !waiting && flags.skipped === null && at !== null && <span className='mc-meta swap'><Ago at={at} /></span>}
     </div>
   )
+}
+
+/**
+ * 卡片内容里是不是已经带着「查看并授权」按钮：等着授权的自定义内容的占位、还读不到图片的相册各有一个。
+ * 带着就不在卡片底部再放一个一样的
+ * @param {any} card
+ * @param {any} runtime
+ * @param {Array<Record<string, any>>} children renderChildren 的结果
+ * @returns {boolean}
+ */
+function contentAsksAuth (card, runtime, children) {
+  if (card.view?.type === 'html') {
+    if (typeof card.view.html !== 'string' || card.view.html.trim() === '') return false
+    return !isHtmlGranted(card, runtime) && pendingItems(runtime).some(item => item.where === HTML_WHERE)
+  }
+  // 与图片组件自己的判断一致：待授权且一张图都没有时，它在图片的位置上给出授权引导
+  return children.some(child => child.type === 'image' && albumSlides(child).length === 0)
 }
 
 /**
@@ -65,9 +93,10 @@ function HtmlSlot ({ card, runtime, hidden }) {
 
 /**
  * 卡片本体
- * @param {{ entry: { card: any, runtime: any }, layout: { x: number, y: number, w: number, h: number }, inView: boolean, menuOpen: boolean, observe?: (node: Element | null) => unknown, projectName?: string | null, projectGone?: boolean }} props
+ * @param {{ entry: { card: any, runtime: any }, layout: { x: number, y: number, w: number, h: number }, inView: boolean, menuOpen: boolean, busy?: boolean, observe?: (node: Element | null) => unknown, projectName?: string | null, projectGone?: boolean }} props
+ * busy 为真表示这张卡片正在「立即刷新」：打上 data-busy（和动作执行期间的忙碌标记是同一个样式），请求结束后摘掉
  */
-function CardBody ({ entry, layout, inView, menuOpen, observe, projectName, projectGone }) {
+function CardBody ({ entry, layout, inView, menuOpen, busy, observe, projectName, projectGone }) {
   const { card, runtime } = entry
   // 视口外不展开模板、不渲染组件：外壳的类名、位置、尺寸照旧，滚进视口再补内容
   const children = inView ? renderChildren(card, runtime) : []
@@ -75,8 +104,10 @@ function CardBody ({ entry, layout, inView, menuOpen, observe, projectName, proj
   const title = toText(card.title)
   let className = cardClassName(flags)
   if (menuOpen) className += ' is-menu'
+  // 属性不存在与存在两种取值：没在刷新时不输出这个属性，样式表按属性在不在来判断
+  const busyMark = busy ? { 'data-busy': '', 'aria-busy': true } : null
   if (!inView) {
-    return <article className={`${className} is-idle`} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe} />
+    return <article className={`${className} is-idle`} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe} {...busyMark} />
   }
   const ctx = { history: runtime?.history, skin: flags.skin, pending: flags.pending }
   // 图片外观：第一个图片组件升级成铺满卡片的底图，其余组件照常排在内容区
@@ -84,6 +115,8 @@ function CardBody ({ entry, layout, inView, menuOpen, observe, projectName, proj
   const cover = coverIndex === -1 ? null : children[coverIndex]
   const rest = children.map((item, index) => ({ item, index })).filter(({ index }) => index !== coverIndex)
   const isHtml = card.view?.type === 'html'
+  // 待授权的卡片在底部给一个明确的按钮（设计稿如此）：标题栏上的标签只是状态标记，不像能点的东西
+  const askAuth = flags.pending && !flags.hidden && !contentAsksAuth(card, runtime, children)
   const body = (rest.length > 0 || isHtml) && (
     <div className='mc-cb'>
       {isHtml && <HtmlSlot card={card} runtime={runtime} hidden={flags.hidden} />}
@@ -95,10 +128,15 @@ function CardBody ({ entry, layout, inView, menuOpen, observe, projectName, proj
     </div>
   )
   return (
-    <article className={className} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe}>
+    <article className={className} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe} {...busyMark}>
       {flags.showTitle && <CardHead card={card} runtime={runtime} flags={flags} projectName={projectName} projectGone={projectGone} />}
-      {/* 不显示标题栏的卡片没有地方放「待授权」标签：单独占一行放在内容上面，不盖住内容 */}
-      {!flags.showTitle && flags.pending && !flags.hidden && <div className='mc-pend'><button className='mc-tag warn mc-tagbtn' type='button' data-act='auth' title={t('menuAuthPlain')}>{t('pendingAuth')}</button></div>}
+      {/* 不显示标题栏的卡片没有地方放「待授权」「待填密钥」标签：单独占一行放在内容上面，不盖住内容 */}
+      {!flags.showTitle && !flags.hidden && (flags.pending || flags.needsSecret !== null) && (
+        <div className='mc-pend'>
+          {flags.pending && <button className='mc-tag warn mc-tagbtn' type='button' data-act='auth' title={t('menuAuthPlain')}>{t('pendingAuth')}</button>}
+          {flags.needsSecret !== null && <SecretTag flags={flags} />}
+        </div>
+      )}
       {/* 数据源用不了（缺浏览器、模型不可用）：弱化的一行说明，不变红；上次成功的数据照常显示 */}
       {flags.unavailable !== null && <div className='mc-una' title={flags.unavailable || undefined}><Icon name='warn' size={12} /><span className='mc-ell'>{flags.unavailable || t('unavailable')}</span></div>}
       {/*
@@ -108,6 +146,12 @@ function CardBody ({ entry, layout, inView, menuOpen, observe, projectName, proj
       {isHtml && !flags.showTitle && !flags.hidden && <div className='mc-hold' title={t('htmlHandle')} />}
       {/* 铺满卡片的图片：底图、其余组件、压在渐变上的说明都是卡片的直接子节点，其余组件夹在中间 */}
       {cover ? <Cover item={cover} ctx={ctx}>{body}</Cover> : body}
+      {askAuth && (
+        <div className='mc-row mc-ask-auth'>
+          <span className='mc-sp' />
+          <button className='mc-btn sm' type='button' data-act='auth'>{t('menuAuthPlain')}</button>
+        </div>
+      )}
       {flags.hidden && (
         <div className='mc-row'>
           <span className='mc-sub mc-tn mc-s12 mc-ell'>{t('pausedAt', { time: dateTimeText(card.updatedAt) })}</span>
@@ -131,10 +175,10 @@ const sameLayout = (a, b) => a === b || (a.x === b.x && a.y === b.y && a.w === b
 
 /**
  * 一张卡片。外面包一层错误边界：这张卡片的规格或数据有问题时只影响它自己，原位显示一行提示
- * @param {{ entry: { card: any, runtime: any }, layout: { x: number, y: number, w: number, h: number }, inView?: boolean, menuOpen?: boolean, observe?: (node: Element | null) => unknown, lang?: unknown, projectName?: string | null, projectGone?: boolean }} props
- * inView 缺省为真（单独渲染一张卡片时没有视口跟踪）；lang 只用来在切换语言时让卡片重渲染；projectName / projectGone 见标题栏
+ * @param {{ entry: { card: any, runtime: any }, layout: { x: number, y: number, w: number, h: number }, inView?: boolean, menuOpen?: boolean, busy?: boolean, observe?: (node: Element | null) => unknown, lang?: unknown, projectName?: string | null, projectGone?: boolean }} props
+ * inView 缺省为真（单独渲染一张卡片时没有视口跟踪）；busy 表示正在「立即刷新」；lang 只用来在切换语言时让卡片重渲染；projectName / projectGone 见标题栏
  */
-export const Card = memo(function Card ({ entry, layout, inView = true, menuOpen = false, observe, projectName = null, projectGone = false }) {
+export const Card = memo(function Card ({ entry, layout, inView = true, menuOpen = false, busy = false, observe, projectName = null, projectGone = false }) {
   const position = { '--x': layout.x, '--y': layout.y, '--w': layout.w, '--h': layout.h }
   return (
     <ErrorBoundary
@@ -147,12 +191,12 @@ export const Card = memo(function Card ({ entry, layout, inView = true, menuOpen
         </article>
       )}
     >
-      <CardBody entry={entry} layout={layout} inView={inView} menuOpen={menuOpen} observe={observe} projectName={projectName} projectGone={projectGone} />
+      <CardBody entry={entry} layout={layout} inView={inView} menuOpen={menuOpen} busy={busy} observe={observe} projectName={projectName} projectGone={projectGone} />
     </ErrorBoundary>
   )
 }, (prev, next) => (
   prev.entry === next.entry && sameLayout(prev.layout, next.layout) && prev.inView === next.inView &&
-  prev.menuOpen === next.menuOpen && prev.observe === next.observe && prev.lang === next.lang &&
+  prev.menuOpen === next.menuOpen && prev.busy === next.busy && prev.observe === next.observe && prev.lang === next.lang &&
   prev.projectName === next.projectName && prev.projectGone === next.projectGone
 ))
 
@@ -164,6 +208,8 @@ export const Card = memo(function Card ({ entry, layout, inView = true, menuOpen
 export const CardSlot = memo(function CardSlot ({ store, tracker, id, layout, menuOpen = false, lang }) {
   const entry = useCardEntry(store, id)
   const inView = useInView(tracker, id)
+  // 「立即刷新」进行中的标记同样按卡片 id 订阅：只有这一张卡片跟着重渲染
+  const busy = useCardBusy(store, id)
   // 项目列表是看板级的状态；快照对象没换就不会重渲染，卡片数据推送也不会走到这里
   const getProjects = useCallback(() => store.getBoardState().projects, [store])
   const projects = useSyncExternalStore(store.subscribeBoard, getProjects, getProjects)
@@ -172,7 +218,7 @@ export const CardSlot = memo(function CardSlot ({ store, tracker, id, layout, me
   // 卡片刚被删除、看板还没来得及重渲染的那一下
   if (!entry) return null
   const mark = projectMark(entry.card.projectId, projects)
-  return <Card entry={entry} layout={layout} inView={inView} menuOpen={menuOpen} observe={observe} lang={lang} projectName={mark.name} projectGone={mark.gone} />
+  return <Card entry={entry} layout={layout} inView={inView} menuOpen={menuOpen} busy={busy} observe={observe} lang={lang} projectName={mark.name} projectGone={mark.gone} />
 }, (prev, next) => (
   prev.store === next.store && prev.tracker === next.tracker && prev.id === next.id &&
   sameLayout(prev.layout, next.layout) && prev.menuOpen === next.menuOpen && prev.lang === next.lang

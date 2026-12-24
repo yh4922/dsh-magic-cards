@@ -27,6 +27,10 @@ export const PROJECT_NONE = Object.freeze({ kind: 'none', id: null })
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const cardProject = card => (typeof card?.projectId === 'string' && card.projectId ? card.projectId : null)
 
+/** 轻提示停留多久（毫秒）：一般的 4 秒；带错误原因的要读得完，给 8 秒 */
+export const TOAST_MS = 4000
+export const TOAST_ERROR_MS = 8000
+
 /**
  * 把宿主返回的运行时信息整理成固定形状
  * @param {unknown} runtime
@@ -368,7 +372,7 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     draft: null,
     /** 当前打开的浮层：{ kind: 'menu' | 'detail' | 'settings' | 'create' | 'aiModify' | 'confirmDelete', id?, anchor? }，同一时间只有一个 */
     overlay: null,
-    /** 底部的轻提示：{ id, text, actionLabel?, onAction?, duration }，同一时间只有一条 */
+    /** 底部的轻提示：{ id, text, actionLabel?, onAction?, duration, error?, undo? }，同一时间只有一条 */
     toast: null,
     /** 要滚动到可见并高亮的卡片（AI 刚建好的）：{ id, seq }，高亮结束后清空 */
     spotlight: null,
@@ -389,6 +393,8 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
   let index = new Map(state.list.map(entry => [entry.card.id, entry]))
   /** 已乐观应用、宿主还没确认的布局改动涉及的卡片：id → 进行中的提交次数 */
   const pendingLayout = new Map()
+  /** 正在「立即刷新」的卡片。不放进状态快照：它只影响这一张卡片的忙碌标记，不该让看板重渲染 */
+  const busyCards = new Set()
   // 只认最后一次发起的加载：连点「重试」时，慢的旧响应不能覆盖新的结果
   let loadSeq = 0
   let toastSeq = 0
@@ -604,6 +610,20 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
   }
 
   /**
+   * 标记 / 取消标记一张卡片「正在刷新」。只通知这张卡片的订阅者（卡片上的忙碌标记、菜单里的「立即刷新」）
+   * @param {string} id
+   * @param {boolean} busy
+   */
+  function setBusy (id, busy) {
+    if (typeof id !== 'string' || busyCards.has(id) === (busy === true)) return
+    if (busy === true) busyCards.add(id)
+    else busyCards.delete(id)
+    const set = cardListeners.get(id)
+    if (set) notify(set)
+    notify(listeners)
+  }
+
+  /**
    * 合并一条 card.data 推送。只通知对应卡片的订阅者，看板不重渲染
    * @param {{ id: string, sourceId?: string, data?: unknown, status?: unknown, history?: unknown }} frame
    * @returns {boolean} 是否有变化（卡片不存在时为 false）
@@ -693,12 +713,13 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
 
   /**
    * 显示一条轻提示，替换正在显示的那条
-   * @param {{ text: string, actionLabel?: string, onAction?: () => unknown, duration?: number }} toast
+   * @param {{ text: string, actionLabel?: string, onAction?: () => unknown, duration?: number, error?: boolean, undo?: boolean }} toast
+   * error 为真表示这是带原因的失败提示，没指定 duration 时停留得久一些；undo 为真表示它带着「撤销」按钮
    * @returns {number} 提示的 id
    */
   function showToast (toast) {
     const id = ++toastSeq
-    setState({ toast: { duration: 4000, ...toast, id } })
+    setState({ toast: { duration: toast?.error === true ? TOAST_ERROR_MS : TOAST_MS, ...toast, id } })
     return id
   }
 
@@ -794,6 +815,9 @@ export function createBoardStore ({ api = defaultApi, initial, samples = sampleC
     removeEntry,
     setRuntime,
     setSecretFlag,
+    setBusy,
+    /** 这张卡片是不是正在「立即刷新」 */
+    isBusy: id => busyCards.has(id),
     applyCardData,
     applyLayouts,
     markLayoutPending,

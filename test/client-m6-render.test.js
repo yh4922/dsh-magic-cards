@@ -194,7 +194,7 @@ test('待授权的卡片：虚线样式、可点的标签、菜单里的「查�
   assert.equal(calm.includes('查看并授权'), false, '没有待授权内容时菜单里没有这一项')
 })
 
-test('授权确认对话框：逐项列出类型、位置、完整内容；命令有风险提示；可勾选，授权所选 / 全部授权 / 暂不授权', () => {
+test('授权确认对话框：逐项列出类型、位置、完整内容；命令有风险提示；可勾选，只有一个跟着勾选变的提交按钮', () => {
   const html = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'auth', id: 'c_ops' } }))
   assert.match(html, /^<div class="mc-ov"><div class="mc-scrim"><\/div><div class="mc-dialog" role="dialog" aria-modal="true" aria-labelledby="mcx-auth-title" tabindex="-1"><div class="mc-dh"><h2 id="mcx-auth-title">「清理构建缓存」有 4 项内容等待授权<\/h2>/)
   assert.ok(html.includes('<p>「清理构建缓存」由 AI 创建，下列内容需要你确认一次。授权后它会按计划自动执行，不再逐次询问；内容一旦改动，需要重新授权。</p>'), '说明：授权后自动执行不再询问，内容改动要重新授权')
@@ -202,7 +202,7 @@ test('授权确认对话框：逐项列出类型、位置、完整内容；命�
   assert.deepEqual(items.map(item => [item[0], item[1], item[2], item[3]]), [
     ['mc-tag err', '本机命令', '数据源 main', '本机命令的完整内容'],
     ['mc-tag warn', '本地文件', '数据源 log', '本地文件的完整内容'],
-    ['mc-tag warn', '外发地址', '第 1 条告警规则的第 2 个动作', '外发地址的完整内容'],
+    ['mc-tag warn', 'Webhook 地址', '第 1 条告警规则的第 2 个动作', 'Webhook 地址的完整内容'],
     ['mc-tag warn', '邮件收件人', '第 2 条告警规则的第 1 个动作', '邮件收件人的完整内容']
   ], '默认全部勾选')
   assert.equal(items[0][4], 'Remove-Item &#x27;D:\\build\\.cache&#x27; -Recurse -Force\nD:\\build', '命令原文完整显示，换行保留')
@@ -210,20 +210,25 @@ test('授权确认对话框：逐项列出类型、位置、完整内容；命�
   assert.ok(html.includes('<dl class="mc-kv"><dt>工作目录</dt><dd class="mc-mono">D:\\build</dd><dt>超时</dt><dd>30 秒后中止</dd><dt>执行计划</dt><dd>每天 03:00</dd></dl>'), '从规格里补充工作目录、超时与执行计划')
   assert.equal(count(html, '<div class="mc-note" role="note">'), 1, '只有命令类给出风险提示')
   assert.match(html, /<div class="mc-note" role="note"><svg.*?<\/svg><span>本机命令以你的账户权限直接运行，可能修改或删除文件、访问网络。请逐字确认上面的内容，看不懂的命令不要授权。<\/span><\/div>/)
-  assert.ok(html.includes('<div class="mc-df"><span class="mc-sp"></span><button class="mc-btn" type="button" data-autofocus="">暂不授权</button><button class="mc-btn" type="button">授权所选（4）</button><button class="mc-btn pri" type="button">全部授权</button></div></div></div>'), '焦点默认落在「暂不授权」上')
+  assert.ok(html.includes('<div class="mc-df"><span class="mc-sp"></span><button class="mc-btn" type="button" data-autofocus="">暂不授权</button><button class="mc-btn pri" type="button">全部授权</button></div></div></div>'), '全勾着时唯一的提交按钮是「全部授权」；焦点默认落在「暂不授权」上')
+  assert.equal(html.includes('授权所选'), false)
 
-  // 只勾了一部分、一个都没勾
+  // 只勾了一部分：主按钮改成「授权所选（n）」，不再有一个不看勾选的「全部授权」
   const some = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'auth', id: 'c_ops', initial: { checked: ['fp_file', 'fp_mail'] } } }))
   assert.deepEqual([...some.matchAll(/<input class="mc-ck" type="checkbox"( checked="")?\/>/g)].map(match => match[1] !== undefined), [false, true, false, true])
-  assert.ok(some.includes('<button class="mc-btn" type="button">授权所选（2）</button>'))
+  assert.ok(some.includes('<button class="mc-btn" type="button" data-autofocus="">暂不授权</button><button class="mc-btn pri" type="button">授权所选（2）</button></div>'))
+  assert.equal(some.includes('全部授权'), false, '取消勾选过任何一项，界面上就没有「全部授权」可点')
+  assert.equal(count(some.slice(some.indexOf('<div class="mc-df">')), '<button'), 2, '底部只有「暂不授权」和一个提交按钮')
+  // 一个都没勾：提交按钮不可用
   const none = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'auth', id: 'c_ops', initial: { checked: [] } } }))
-  assert.ok(none.includes('<button class="mc-btn" type="button" disabled="">授权所选（0）</button><button class="mc-btn pri" type="button">全部授权</button>'))
+  assert.ok(none.includes('<button class="mc-btn pri" type="button" disabled="">授权所选（0）</button></div>'))
+  assert.equal(none.includes('全部授权'), false)
 
   // 提交中、提交失败
   const busy = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'auth', id: 'c_ops', initial: { busy: true } } }))
   assert.ok(busy.includes('aria-busy="true"'))
   assert.ok(busy.includes('<button class="mc-btn pri" type="button" disabled="">正在授权…</button>'))
-  assert.equal(count(busy, 'disabled=""'), 8, '提交期间关闭、勾选与三个按钮都不可用')
+  assert.equal(count(busy, 'disabled=""'), 7, '提交期间关闭、四个勾选与两个按钮都不可用')
   assert.ok(busy.includes('role="progressbar" aria-label="正在授权…"'))
   const failed = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: pendingAuth() }), { overlay: { kind: 'auth', id: 'c_ops', initial: { error: '授权失败：指纹已过期' } } }))
   assert.match(failed, /<small class="mc-ferr" role="alert"><svg.*?<\/svg>授权失败：指纹已过期<\/small>/)
@@ -239,7 +244,7 @@ test('授权确认对话框：只有一项时直接问这一类能力，不出�
   assert.equal(html.includes('授权所选'), false)
   assert.ok(html.includes('<button class="mc-btn pri" type="button">授权执行</button>'))
   assert.equal(html.includes('<dl'), false, '按钮动作没有工作目录、超时、执行计划时不出说明表')
-  for (const [kind, where, title] of [['file', 'sources.log', '允许这张卡片读取本地文件？'], ['webhook', 'rules.r1.actions.1', '允许这张卡片向这个地址发送请求？'], ['email', 'rules.r2.actions.0', '允许这张卡片向这些收件人发邮件？']]) {
+  for (const [kind, where, title] of [['file', 'sources.log', '允许这张卡片读取本地文件？'], ['webhook', 'rules.r1.actions.1', '允许这张卡片向这个 Webhook 地址发送请求？'], ['email', 'rules.r2.actions.0', '允许这张卡片向这些收件人发邮件？']]) {
     const single = overlayOf(boardWith(opsCard(), runtimeOf({ pendingAuth: [{ kind, where, value: 'x', fingerprint: 'fp' }] }), { overlay: { kind: 'auth', id: 'c_ops' } }))
     assert.ok(single.includes(`>${title}</h2>`))
     assert.equal(single.includes('mc-note'), false)
@@ -269,7 +274,7 @@ test('规则编辑器：收起的列表 —— 条件摘要、动作、冷却、
   assert.match(html, /^<div class="mc-sec"><h3>告警规则<span class="mc-sp"><\/span><button class="mc-btn sm" type="button"><svg.*?<\/svg>添加规则<\/button><\/h3><datalist id="mcx-rule-fields"><option value="main.size"><\/option><option value="main.path"><\/option><option value="log.tail"><\/option><\/datalist>/)
   assert.equal(count(html, '<div class="mc-rule">'), 3)
   assert.ok(html.includes('当<span class="mc-pill">main.size</span><span class="mc-pill">大于 50</span>时</div>'))
-  assert.ok(html.includes('<span class="mc-pill">桌面通知</span><span class="mc-pill">Webhook</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">Webhook 待授权</button><span class="mc-sp"></span><span class="mc-sub mc-s12">冷却 12 小时</span>'), '设计稿：动作旁边标「Webhook 待授权」')
+  assert.ok(html.includes('<span class="mc-pill">发通知</span><span class="mc-pill">Webhook</span><button class="mc-tag warn mc-tagbtn" type="button" title="查看并授权">Webhook 待授权</button><span class="mc-sp"></span><span class="mc-sub mc-s12">冷却 12 小时</span>'), '设计稿：动作旁边标「Webhook 待授权」')
   assert.ok(html.includes('当<span class="mc-pill">main</span><span class="mc-pill">连续 3 次抓取失败</span><span>或</span><span class="mc-pill">main.size</span><span class="mc-pill">不小于 80</span><span class="mc-pill">持续 10 分钟</span><span>或</span><span class="mc-pill">log.tail</span><span class="mc-pill">发生变化</span>时</div>'))
   assert.match(html, /<span class="mc-pill">发送邮件<\/span><span class="mc-tag ok"><svg.*?<\/svg>已授权<\/span><button class="mc-a mc-linkbtn" type="button">撤销授权<\/button>/)
   assert.ok(html.includes('<span class="mc-sub mc-s12">无冷却</span>'))
@@ -300,7 +305,7 @@ test('规则编辑器：展开比较条件 —— 字段候选、运算符、阈
   assert.equal(count(html, '<div class="mc-act">'), 2)
   assert.match(html, /<b class="mc-s12">动作 1<\/b><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">测试<\/button><button class="mc-ibtn sm up" type="button" aria-label="上移" title="上移" disabled="">.*?<\/button><button class="mc-ibtn sm" type="button" aria-label="下移" title="下移">.*?<\/button><button class="mc-ibtn sm" type="button" aria-label="删除这个动作" title="删除这个动作">/)
   assert.match(html, /<b class="mc-s12">动作 2<\/b><span class="mc-sp"><\/span><button class="mc-btn sm" type="button">测试<\/button><button class="mc-ibtn sm up" type="button" aria-label="上移" title="上移">.*?<\/button><button class="mc-ibtn sm" type="button" aria-label="下移" title="下移" disabled="">/)
-  assert.match(html, /<select class="mc-in" aria-label="动作">.*?<option value="notify" selected="">桌面通知<\/option>/)
+  assert.match(html, /<select class="mc-in" aria-label="动作">.*?<option value="notify" selected="">发通知<\/option>/)
   assert.ok(html.includes('<label class="mc-f"><span>通知标题</span><input class="mc-in" type="text" value="缓存过大"/></label>'))
   assert.match(html, /<select class="mc-in w96" aria-label="级别"><option value="info" selected="">一般<\/option><option value="ok">好消息<\/option><option value="warn">提醒<\/option><option value="err">异常<\/option><\/select>/)
   assert.ok(html.includes('<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="同时发系统桌面通知" tabindex="0"></span>'))
@@ -343,7 +348,7 @@ test('规则编辑器：且 / 或组合、连续失败、持续满足、内容�
   assert.match(inner, /<button class="mc-btn sm" type="button"><svg.*?<\/svg>添加条件<\/button>/)
   // 邮件动作的表单
   assert.match(group, /<option value="email" selected="">发送邮件<\/option>/)
-  assert.ok(group.includes('<label class="mc-f"><span>收件人</span><input class="mc-in" type="text" placeholder="多个收件人用逗号分隔" value="ops@example.com"/></label>'))
+  assert.ok(group.includes('<label class="mc-f"><span>收件人</span><input class="mc-in" type="text" placeholder="多个收件人用逗号分隔" value="ops@example.com"/><small class="mc-hintline">只能写死，或用 {{params.参数}} 引用卡片参数；不能引用数据源的数据</small></label>'), '收件人是授权的对象：就地说明不能引用数据源的数据')
   assert.ok(group.includes('<label class="mc-f"><span>正文</span><textarea class="mc-in mc-ta">请检查</textarea></label>'))
 
   // 组合里某一项有错：标在那一项下面
@@ -389,6 +394,24 @@ test('动作表单：七种类型各自的字段；需要授权的类型就地�
   assert.ok(command.includes('<span>工作目录（可不填）</span><input class="mc-in mono" type="text" value="D:\\repo"/>'))
   assert.ok(command.includes('aria-label="超时（秒）" aria-invalid="true" value="1.5"/>'))
   assert.equal(count(command, 'mc-ferr'), 2, '动作类型上的错误显示在类型下拉下面')
+
+  // 字段下方的提示按宿主的实际规则分开写，不笼统地说「可以引用数据」
+  const trusted = '<small class="mc-hintline">只能写死，或用 {{params.参数}} 引用卡片参数；不能引用数据源的数据</small>'
+  assert.equal(count(command, trusted), 2, '命令与工作目录：只能写死或引用参数')
+  assert.ok(command.includes('</textarea><small class="mc-hintline">只能写死'), '提示紧跟在命令输入框下面')
+  assert.ok(command.includes('<p class="mc-sub mc-s12 mc-p0">卡片的数据不拼进命令，而是通过环境变量交给它：MCX_DATA（各数据源当前数据的 JSON；过大时不提供，改设 MCX_DATA_TRUNCATED=1），另有 MCX_CARD_ID、MCX_CARD_TITLE、MCX_TRIGGER、MCX_RULE_ID</p>'), '命令动作另说明数据从环境变量来')
+  assert.equal(command.includes('{{数据源.字段}}'), false, '命令动作没有哪个字段能引用数据源的数据，不出现那句提示')
+  const hook = fields({ type: 'webhook', url: 'https://hooks.example.com/{{main.id}}' })
+  assert.ok(hook.includes('<span>Webhook 地址</span><input class="mc-in mono" type="text" inputMode="url" placeholder="https://" value="https://hooks.example.com/{{main.id}}"/><small class="mc-hintline">主机必须写死，或来自参数、密钥；{{数据源.字段}} 只能出现在路径和查询串里</small>'))
+  assert.ok(hook.includes('<p class="mc-sub mc-s12 mc-p0">其余字段可以用 {{数据源.字段}}、{{params.参数}} 引用卡片的数据</p>'), '请求头与请求体照常可以引用数据')
+  assert.equal(hook.includes(trusted), false)
+  const mail = fields({ type: 'email', to: 'a@x.com' })
+  assert.equal(count(mail, trusted), 1, '邮件只有收件人受限')
+  assert.ok(mail.includes('<p class="mc-sub mc-s12 mc-p0">其余字段可以用 {{数据源.字段}}、{{params.参数}} 引用卡片的数据</p>'))
+  for (const html of [link, notify, fields({ type: 'session', prompt: '看看' })]) {
+    assert.ok(html.includes('<p class="mc-sub mc-s12 mc-p0">可以用 {{数据源.字段}}、{{params.参数}} 引用卡片的数据</p>'), '其余动作保持原来的提示')
+    assert.equal(html.includes('mc-hintline'), false)
+  }
 
   // 规格比页面新：不认识的类型列在下拉里，不丢
   const future = fields({ type: 'sms', to: '10086' })
