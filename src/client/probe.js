@@ -70,6 +70,39 @@ export function reportClientApply (ctx, slots) {
       data => hello({ event: 'probe.cards', ok: true, count: Array.isArray(data?.list) ? data.list.length : null }),
       err => hello({ event: 'probe.cards', ok: false, status: err?.status ?? null, code: err?.code ?? null, message: String(err?.message ?? err).slice(0, 200) })
     )
+    request('/stats').then(
+      data => hello({ event: 'probe.stats', ok: true, stats: data }),
+      err => hello({ event: 'probe.stats', ok: false, status: err?.status ?? null, code: err?.code ?? null, message: String(err?.message ?? err).slice(0, 200) })
+    )
+    probeRealtime()
+  } catch {}
+}
+
+/**
+ * 探测实时通道：连上并收到 hello 帧即算可用，随后立刻断开。
+ * 宿主对 WebSocket 升级的鉴权只有在真实环境里才能确认，所以放在加载时自动做一次。
+ */
+function probeRealtime () {
+  try {
+    if (typeof WebSocket !== 'function' || typeof location === 'undefined') return
+    const url = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/dsh-magic-cards/ws`
+    const socket = new WebSocket(url)
+    let done = false
+    const finish = payload => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      hello({ event: 'probe.ws', ...payload })
+      try { socket.close() } catch {}
+    }
+    const timer = setTimeout(() => finish({ ok: false, message: '5 秒内没有收到 hello 帧' }), 5000)
+    socket.onmessage = event => {
+      let frame = null
+      try { frame = JSON.parse(String(event.data)) } catch {}
+      if (frame?.type === 'hello') finish({ ok: true, clientId: frame.clientId ?? null })
+    }
+    socket.onerror = () => finish({ ok: false, message: '连接出错' })
+    socket.onclose = event => finish({ ok: false, message: `连接被关闭 code=${event?.code ?? ''}` })
   } catch {}
 }
 

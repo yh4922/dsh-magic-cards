@@ -122,11 +122,15 @@ test('工厂与 apply：导出 inject/apply，注册两个槽位、注入并可�
   assert.equal(typeof page.props.children.props.fallback, 'function')
 
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(seen.posts.length, 1)
-  assert.equal(seen.posts[0].url, '/api/dsh-magic-cards/dev/client-hello')
-  assert.equal(seen.posts[0].method, 'POST')
-  const body = seen.posts[0].body
+  // 加载时除了上报 client.apply，还会探测卡片接口与调度统计，并把探测结果再上报回来
+  const hellos = seen.posts.filter(post => post.url === '/api/dsh-magic-cards/dev/client-hello')
+  assert.ok(hellos.length >= 1)
+  assert.equal(hellos[0].method, 'POST')
+  const body = hellos[0].body
   assert.equal(body.event, 'client.apply')
+  const probed = seen.posts.filter(post => post.url !== '/api/dsh-magic-cards/dev/client-hello').map(post => post.url).sort()
+  assert.deepEqual(probed, ['/api/dsh-magic-cards/cards', '/api/dsh-magic-cards/stats'])
+  assert.deepEqual(hellos.slice(1).map(post => post.body.event).sort(), ['probe.cards', 'probe.stats'])
   assert.deepEqual(body.slots, ['sidebar.panellist', 'main'])
   assert.equal(body.reactVersion, '0.0.0-stub')
   assert.equal(body.clientVersion, pkg.version)

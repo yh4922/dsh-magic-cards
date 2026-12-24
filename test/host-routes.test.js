@@ -554,7 +554,7 @@ test('host 入口：装配调度器与实时通道，页面经 WebSocket 收到�
   // 相当于宿主的 HTTP 服务器：先匹配精确路由，再匹配前缀路由；升级请求按路径交给升级路由
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://local').pathname
-    const route = ctx.routes.get(`exact ${pathname}`) ?? ctx.routes.get(`prefix ${API_BASE}/`)
+    const route = ctx.routes.get(`exact ${pathname}`) ?? ctx.routes.get(`prefix ${API_BASE}`)
     if (!route) { res.writeHead(404); return res.end() }
     route.handler(req, res)
   })
@@ -632,7 +632,7 @@ test('host 入口：装配调度器与实时通道，页面经 WebSocket 收到�
     while (!upgrades.has(WS_PATH) && Date.now() < deadline + 5000) await delay(10)
     assert.equal(upgrades.size, 1)
     const res = fakeRes()
-    await again.routes.get(`prefix ${API_BASE}/`).handler(fakeReq('GET', `${API_BASE}/cards`), res)
+    await again.routes.get(`prefix ${API_BASE}`).handler(fakeReq('GET', `${API_BASE}/cards`), res)
     assert.equal(res.json().data.list[0].runtime.history['main.price'].length, 1)
     for (const dispose of again.effects) dispose()
     assert.equal(upgrades.size, 0)
