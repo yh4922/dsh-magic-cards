@@ -98,7 +98,7 @@ test('常量：枚举与文档一致', () => {
   assert.equal(WIDGET_TYPES.length, 20)
   assert.equal(new Set(WIDGET_TYPES).size, 20)
   for (const type of ['metrics', 'caption', 'spacer']) assert.ok(WIDGET_TYPES.includes(type), `组件类型应包含 ${type}`)
-  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'session', 'notify', 'webhook', 'email', 'command'])
+  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'openSession', 'session', 'notify', 'webhook', 'email', 'command'])
 })
 
 test('createId：前缀 + 下划线 + 8 位小写字母数字', () => {

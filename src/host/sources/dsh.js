@@ -8,6 +8,9 @@ import { isPlainObject } from '../../shared/util.js'
 import { clampInt } from '../fetching.js'
 
 export const KINDS = ['schedules', 'workspaces', 'sessions', 'plugins']
+/** 会话的排序：只按最近更新，或运行中的排在前面、同组内再按最近更新 */
+export const SESSION_SORTS = ['updated', 'running-updated']
+const UNTITLED = '未命名会话'
 const LIMIT_DEFAULT = 20
 const LIMIT_MAX = 100
 // 向宿主要数据时的上限：只为统计计数，不需要更多
@@ -111,21 +114,59 @@ async function workspaces (ctx, limit) {
 /** origin 可能是字符串，也可能是带 kind / type 的对象 */
 const originOf = origin => (isPlainObject(origin) ? (text(origin.kind) ?? text(origin.type)) : text(origin))
 
-/** 会话（不含子代理的会话） */
-async function sessions (ctx, limit, signal) {
+/**
+ * 会话标题。真实宿主的列表项没有 title 字段，标题在投影 projections.values.title 里（字符串或 null）。
+ * 没打开过的会话只读缓存里的投影，缓存没命中时整个 projections 都可能缺；不为此逐条再去查，列表每隔几秒就要刷一次
+ */
+function sessionTitle (item) {
+  const values = isPlainObject(item.projections) ? item.projections.values : undefined
+  for (const value of [isPlainObject(values) ? values.title : undefined, item.title]) {
+    const title = (text(value) ?? '').trim()
+    if (title !== '') return title
+  }
+  return UNTITLED
+}
+
+/**
+ * 会话（不含子代理的会话）。先过滤、再排序、最后截取：反过来的话，空白会话会占掉名额，正在运行的老会话会被截掉
+ * @param {any} ctx
+ * @param {number} limit
+ * @param {{ sort: string, excludeBlank: boolean }} options
+ * @param {AbortSignal} [signal]
+ */
+async function sessions (ctx, limit, { sort, excludeBlank }, signal) {
   const all = itemsOf(await call(service(ctx, 'sessionController'), 'list', [{}, signal]))
-    .map(item => ({
-      id: text(item.sessionId) ?? text(item.id),
-      title: text(item.title) ?? '',
-      cwd: text(item.cwd),
-      updatedAt: toIso(item.updatedAt),
-      running: item.running === true,
-      blank: item.blank === true,
-      origin: originOf(item.origin)
-    }))
+    .map(item => {
+      const updatedAt = toIso(item.updatedAt)
+      return {
+        id: text(item.sessionId) ?? text(item.id),
+        title: sessionTitle(item),
+        cwd: text(item.cwd),
+        updatedAt,
+        // 与 updatedAt 相同：feed 组件认的字段名是 time，有了它 items 可以原样交给 feed
+        time: updatedAt,
+        running: item.running === true,
+        blank: item.blank === true,
+        origin: originOf(item.origin)
+      }
+    })
     .filter(item => item.origin !== 'subagent')
-  const items = [...all].sort((a, b) => sortTime(b.updatedAt) - sortTime(a.updatedAt)).slice(0, limit)
+  const runningFirst = sort === 'running-updated'
+  const items = all
+    .filter(item => !excludeBlank || !item.blank)
+    .sort((a, b) => (runningFirst ? Number(b.running) - Number(a.running) : 0) || sortTime(b.updatedAt) - sortTime(a.updatedAt))
+    .slice(0, limit)
+  // 计数按过滤前的全量算：不随 excludeBlank 与 limit 变化
   return { items, total: all.length, running: all.filter(item => item.running).length, blank: all.filter(item => item.blank).length }
+}
+
+/** 会话的可选配置。写错时报错而不是悄悄退回缺省：不然用户看到的顺序不对，却无从知道是哪里写错了 */
+function sessionOptions (config) {
+  const sort = config.sort ?? 'updated'
+  if (!SESSION_SORTS.includes(sort)) throw new Error(`sort 必须是 ${SESSION_SORTS.join('、')} 之一`)
+  const excludeBlank = config.excludeBlank ?? false
+  if (typeof excludeBlank !== 'boolean') throw new Error('excludeBlank 必须是 true 或 false')
+  return { sort, excludeBlank }
 }
 
 /** 插件与插件包 */
@@ -157,9 +198,11 @@ export default {
     summary: '读取 DSH 内部数据：自动化任务、工作区、会话、插件。当前 DSH 版本不提供某类数据时会报错',
     config: [
       { key: 'kind', type: "'schedules' | 'workspaces' | 'sessions' | 'plugins'", required: true, description: '要读取的数据种类' },
-      { key: 'limit', type: 'number', required: false, description: '列表最多返回几项，缺省 20，上限 100；计数字段不受影响' }
+      { key: 'limit', type: 'number', required: false, description: '列表最多返回几项，缺省 20，上限 100；计数字段不受影响' },
+      { key: 'sort', type: "'updated' | 'running-updated'", required: false, description: '仅 sessions：updated（缺省）按最近更新；running-updated 运行中的在前，同组内按最近更新' },
+      { key: 'excludeBlank', type: 'boolean', required: false, description: '仅 sessions：true 时列表里不含还没有消息的空白会话，缺省 false；计数字段不受影响' }
     ],
-    output: 'schedules：{ items: [{ id, title, kind, status, scheduledAt, lastDeliveredAt, running }], total, active, paused, ended, running }；workspaces：{ items: [{ id, title, path, createdAt, updatedAt, sessions }], total }；sessions：{ items: [{ id, title, cwd, updatedAt, running, blank, origin }], total, running, blank }；plugins：{ plugins: [{ id, name, version, enabled }], bundles: [...], pluginCount, bundleCount, enabled }。时间均为 ISO 串'
+    output: 'schedules：{ items: [{ id, title, kind, status, scheduledAt, lastDeliveredAt, running }], total, active, paused, ended, running }；workspaces：{ items: [{ id, title, path, createdAt, updatedAt, sessions }], total }；sessions：{ items: [{ id, title, cwd, updatedAt, time, running, blank, origin }], total, running, blank }（time 等于 updatedAt，items 可直接交给 feed；拿不到标题时为「未命名会话」）；plugins：{ plugins: [{ id, name, version, enabled }], bundles: [...], pluginCount, bundleCount, enabled }。时间均为 ISO 串'
   },
   /**
    * @param {any} config
@@ -172,7 +215,7 @@ export default {
     const limit = clampInt(config.limit, { min: 1, max: LIMIT_MAX, fallback: LIMIT_DEFAULT })
     if (kind === 'schedules') return schedules(ctx, limit)
     if (kind === 'workspaces') return workspaces(ctx, limit)
-    if (kind === 'sessions') return sessions(ctx, limit, signal)
+    if (kind === 'sessions') return sessions(ctx, limit, sessionOptions(config), signal)
     return plugins(ctx, limit)
   }
 }

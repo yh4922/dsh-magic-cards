@@ -277,17 +277,20 @@ export function createApiDispatcher (rt) {
 
   /**
    * 执行卡片上某一处的动作并整理成给页面的结果：
-   * 页面端动作（detail、link、refresh、popup）只回 { client }；宿主端动作回 { ok, message, … }，待授权时带 pending: true。
-   * where 可以是 onClick、规则动作、正文或弹窗里任意组件上的动作（见 authz.js 的 locate）。
+   * 页面端动作（detail、link、refresh、popup、openSession）只回 { client }；宿主端动作回 { ok, message, … }，待授权时带 pending: true。
+   * where 可以是 onClick、规则动作、正文或弹窗里任意组件上的动作、feed 的行级动作（见 authz.js 的 locate）。
    * 动作自身的失败是正常结果（HTTP 200、code 0），页面按 ok 提示。
    * @param {string} id
    * @param {unknown} where
    * @param {'click' | 'test'} trigger
+   * @param {unknown} [rowId] 行级动作里被点那一行的 id
    */
-  async function runActionAt (id, where, trigger) {
+  async function runActionAt (id, where, trigger, rowId) {
     const runner = must('actions', '动作功能')
-    const target = cards.actionAt(id, where)
-    const result = await runner.run(target.card, target.action, { trigger, ruleId: target.ruleId, where: target.where, data: target.data })
+    const target = cards.actionAt(id, where, rowId)
+    // 点下去的那一刻数据已经换了一批：不去猜用户想点的是哪一行
+    if (target.row === null) return { ok: false, message: '列表已更新，请再点一次' }
+    const result = await runner.run(target.card, target.action, { trigger, ruleId: target.ruleId, where: target.where, data: target.data, row: target.row })
     return isPlainObject(result?.client) ? { client: result.client } : result
   }
 
@@ -376,8 +379,8 @@ export function createApiDispatcher (rt) {
     }
     if (head === 'cards' && segments.length === 4 && third === 'actions' && fourth === 'run') {
       if (method !== 'POST') throw badMethod('POST')
-      const body = await readObjectBody(req, '{ where }')
-      return runActionAt(second, body.where, 'test')
+      const body = await readObjectBody(req, '{ where, row? }')
+      return runActionAt(second, body.where, 'test', body.row)
     }
     if (head === 'cards' && segments.length === 3 && third === 'authorize') {
       if (method !== 'POST') throw badMethod('POST')

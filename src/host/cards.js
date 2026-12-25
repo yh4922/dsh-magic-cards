@@ -5,8 +5,9 @@
  * @FilePath: /src/host/cards.js
  */
 import { clampItem, collides, placeNew } from '../shared/layout.js'
-import { CARD_SOFT_LIMIT, GRID_COLS, TITLE_MAX } from '../shared/limits.js'
+import { CARD_SOFT_LIMIT, GRID_COLS, ROW_ID_MAX, TITLE_MAX } from '../shared/limits.js'
 import { BROWSER_KIND, browserTarget, createId, normalizeCard, publicCard, validateCard } from '../shared/spec.js'
+import { renderDeep } from '../shared/template.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { describeItems, locate, SECRET_KIND } from './authz.js'
 
@@ -584,18 +585,47 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
   }
 
   /**
+   * 从列表组件的当前数据里按 id 找到一行。items 的展开与页面渲染它时同一套规则（数据源数据 + 参数，只展开一遍）：
+   * 行数据里若写着 {{…}}，它是数据、不是模板，原样留着
+   * @param {any} card
+   * @param {any} widget 列表组件（feed）
+   * @param {Record<string, unknown>} data
+   * @param {string} rowId
+   * @returns {Record<string, unknown> | null}
+   */
+  function rowAt (card, widget, data, rowId) {
+    const params = isPlainObject(card.params?.values) ? card.params.values : {}
+    const items = renderDeep(widget.items, { ...data, params })
+    const hit = (Array.isArray(items) ? items : []).find(item => isPlainObject(item) && item.id !== undefined && item.id !== null && String(item.id) === rowId)
+    return hit ?? null
+  }
+
+  /**
    * 取出卡片里某一处的动作，连同各数据源的当前数据（执行动作时展开模板用）
    * @param {string} id
    * @param {unknown} where 'onClick'、'rules.<规则 id>.actions.<序号>'、'view.children.<序号>.action'（正文里任意组件上的动作）
    *   或 'popups.<弹窗 id>.view.children.<序号>.action'（弹窗里组件上的动作）
-   * @returns {{ card: any, action: any, ruleId?: string, where: string, data: Record<string, unknown> }}
+   *   或以 '.rowAction' 结尾的同类写法（feed 的行级动作）
+   * @param {unknown} [rowId] 被点的那一行的 id，行级动作必须带、其他动作不能带。页面只给 id，行的内容由宿主从当前数据里取：
+   *   列表随时会重新排序，按序号找会跳到别的行；而页面传来的内容不可信
+   * @returns {{ card: any, action: any, ruleId?: string, where: string, data: Record<string, unknown>, row?: Record<string, unknown> | null }}
+   *   row 只有行级动作才有；为 null 表示当前数据里已经没有这一行
    */
-  function actionAt (id, where) {
+  function actionAt (id, where, rowId) {
     const card = mustGet(id)
     if (typeof where !== 'string' || where === '') throw cardError(ERR.BAD_REQUEST, 'where 必须是字符串')
     const hit = locate(card, where)
     if (!hit || hit.scope !== 'action') throw cardError(ERR.BAD_REQUEST, `卡片上没有这个动作：${where}`)
-    return { card, action: hit.action, ruleId: hit.ruleId, where, data: baseRuntime(card).data }
+    const target = { card, action: hit.action, ruleId: hit.ruleId, where, data: baseRuntime(card).data }
+    const given = rowId !== undefined && rowId !== null
+    if (!hit.rowOf) {
+      if (given) throw cardError(ERR.BAD_REQUEST, `row 只能用于行级动作（rowAction）：${where}`)
+      return target
+    }
+    // 校验只放行 feed；绕过校验的老数据在这里再拦一次
+    if (hit.rowOf.type !== 'feed') throw cardError(ERR.BAD_REQUEST, `只有 feed 组件支持行级动作：${where}`)
+    if (typeof rowId !== 'string' || rowId === '' || rowId.length > ROW_ID_MAX) throw cardError(ERR.BAD_REQUEST, `行级动作必须带 row（被点那一行的 id，不超过 ${ROW_ID_MAX} 个字符的非空字符串）`)
+    return { ...target, row: rowAt(card, hit.rowOf, target.data, rowId) }
   }
 
   return {

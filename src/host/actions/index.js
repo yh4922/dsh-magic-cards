@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/actions/index.js
  */
-import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage } from '../../shared/spec.js'
+import { pinnedOrigin, ROW_ACTION_TYPES, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage } from '../../shared/spec.js'
 import { expandParams, expandSecrets, renderRest } from '../../shared/template.js'
 import { deepEqual, isPlainObject } from '../../shared/util.js'
 import { GATED_ACTION_TYPES, locate } from '../authz.js'
@@ -14,6 +14,7 @@ import detail from './detail.js'
 import email from './email.js'
 import link from './link.js'
 import notify from './notify.js'
+import openSession from './openSession.js'
 import popup from './popup.js'
 import refresh from './refresh.js'
 import session from './session.js'
@@ -21,7 +22,7 @@ import { untrustedRoots } from './util.js'
 import webhook from './webhook.js'
 
 /** 内置动作，顺序即能力清单里的顺序。新增类型只需加一个模块并在这里登记 */
-export const BUILTIN_ACTIONS = [detail, link, refresh, popup, session, notify, webhook, email, command]
+export const BUILTIN_ACTIONS = [detail, link, refresh, popup, openSession, session, notify, webhook, email, command]
 export const ACTION_TRIGGERS = Object.freeze(['click', 'rule', 'test'])
 /** 规则触发的动作每分钟最多执行这么多次，超出的丢弃 */
 export const STORM_LIMIT = 30
@@ -96,12 +97,13 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
    * 执行一个动作。永不抛错：失败原因就是结果的一部分。
    * @param {any} card 动作所属的卡片
    * @param {any} action 规格里的动作对象（未展开模板）
-   * @param {{ trigger?: 'click' | 'rule' | 'test', ruleId?: string, where?: string, data?: Record<string, unknown>, bypassAuth?: boolean }} [options]
+   * @param {{ trigger?: 'click' | 'rule' | 'test', ruleId?: string, where?: string, data?: Record<string, unknown>, row?: Record<string, unknown>, bypassAuth?: boolean }} [options]
    *   where 为动作在卡片里的定位（onClick、规则动作、正文或弹窗里组件上的动作），授权按它核对；data 为各数据源的当前数据；bypassAuth 只给开发期自检用
+   *   row 只有行级动作才有：被点的那一行，由 cards.actionAt 从当前数据里找出来，模板里写 {{row.字段}}
    * @returns {Promise<{ client: object } | { ok: boolean, message: string, pending?: boolean, skipped?: boolean }>}
-   *   页面端动作（detail、link、refresh、popup）返回 { client }；宿主端动作返回 { ok, message }，各类型另带自己的附加字段
+   *   页面端动作（detail、link、refresh、popup、openSession）返回 { client }；宿主端动作返回 { ok, message }，各类型另带自己的附加字段
    */
-  async function run (card, action, { trigger = 'click', ruleId, where = '', data, bypassAuth = false } = {}) {
+  async function run (card, action, { trigger = 'click', ruleId, where = '', data, row, bypassAuth = false } = {}) {
     const type = isPlainObject(action) ? action.type : undefined
     const base = { cardId: isPlainObject(card) ? card.id : '', trigger, ruleId, where, type: String(type ?? '') }
     /** 记入运行记录并返回。附加字段（响应体、命令输出）只返回给调用方，不进记录 */
@@ -115,6 +117,10 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
     if (!isPlainObject(card) || typeof card.id !== 'string') return { ok: false, message: '卡片不存在' }
     const mod = byType.get(type)
     if (!mod) return finish({ ok: false, message: `未知的动作类型：${String(type)}` })
+    // 校验只管得住保存时的规格；老数据里的行级动作可能是别的类型，而行数据来自外部，不能让它决定发什么请求、执行什么命令
+    if (String(where).endsWith('.rowAction') && !ROW_ACTION_TYPES.includes(type)) {
+      return finish({ ok: false, message: `行级动作只能是 ${ROW_ACTION_TYPES.join('、')}，不能是 ${type}` })
+    }
 
     const params = isPlainObject(card.params?.values) ? card.params.values : {}
     const sourceData = isPlainObject(data) ? data : {}
@@ -128,7 +134,8 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
     // 展开分两步，第一步与授权指纹共用 expandParams：指纹算的是这一步之后的内容，执行的也必须从这一步的结果出发。
     // 第二步再放进数据与密钥，参数引用不再动（renderRest）：参数只展开一次，参数值里夹着的 {{params.y}} 是字面。
     // card 放在最前：万一有数据源也叫 card，以数据为准，与页面端渲染视图时一致
-    const restScope = { card: { id: card.id, title: card.title ?? '' }, ...sourceData, secret }
+    // row 放在数据之后：行级动作里 {{row.…}} 永远指被点的那一行，不会被恰好叫 row 的数据源顶掉
+    const restScope = { card: { id: card.id, title: card.title ?? '' }, ...sourceData, ...(isPlainObject(row) ? { row } : {}), secret }
     const expand = value => expandParams(value, params)
     const full = value => renderRest(expand(value), restScope)
     /** 抹掉文本里这张卡片的密钥值。动作模块在截短输出之前先调用它：先截短的话，跨在截断处的密钥只剩半截，就认不出来了 */

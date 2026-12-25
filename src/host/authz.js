@@ -41,10 +41,12 @@ function pick (list, key) {
  * 按定位取出卡片里的数据源、动作或视图。定位的写法：
  * `sources.<数据源 id>`、`onClick`、`rules.<规则 id>.actions.<序号>`、
  * `view.children.<序号>.action`（正文里任意组件上的动作）、`popups.<弹窗 id>.view.children.<序号>.action`（弹窗里组件上的动作）、
+ * `view.children.<序号>.rowAction` 与 `popups.<弹窗 id>.view.children.<序号>.rowAction`（feed 的行级动作）、
  * `view` 与 `popups.<弹窗 id>.view`（视图本身：自定义页面的授权按它定位）
  * @param {unknown} card
  * @param {unknown} where
- * @returns {{ scope: 'source', source: any } | { scope: 'action', action: any, ruleId?: string } | { scope: 'view', view: any } | null}
+ * @returns {{ scope: 'source', source: any } | { scope: 'action', action: any, ruleId?: string, rowOf?: any } | { scope: 'view', view: any } | null}
+ *   rowOf 只有行级动作才有：动作所在的列表组件，执行时要从它的 items 里找到被点的那一行
  */
 export function locate (card, where) {
   if (!isPlainObject(card) || typeof where !== 'string') return null
@@ -72,9 +74,10 @@ export function locate (card, where) {
   }
   if (rest === null || !isPlainObject(view)) return null
   if (rest.length === 0) return { scope: 'view', view }
-  if (rest.length === 3 && rest[0] === 'children' && rest[2] === 'action' && /^\d+$/.test(rest[1])) {
+  if (rest.length === 3 && rest[0] === 'children' && (rest[2] === 'action' || rest[2] === 'rowAction') && /^\d+$/.test(rest[1])) {
     const child = Array.isArray(view.children) ? view.children[Number(rest[1])] : undefined
-    return isPlainObject(child) && isPlainObject(child.action) ? { scope: 'action', action: child.action } : null
+    if (!isPlainObject(child) || !isPlainObject(child[rest[2]])) return null
+    return rest[2] === 'action' ? { scope: 'action', action: child.action } : { scope: 'action', action: child.rowAction, rowOf: child }
   }
   return null
 }

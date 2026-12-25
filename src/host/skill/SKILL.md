@@ -47,7 +47,7 @@ description: 创建、修改 DSH 魔法卡片（看板上的数据卡片：系�
 
 向用户交代时以此为准，承诺只说得到的：
 
-- 告警规则与动作都会执行（规则里可用 `session`、`notify`、`webhook`、`email`、`command` 五种；`detail`、`link`、`refresh`、`popup` 只能用在点击事件与组件的 `action` 上）。`webhook`、`email`、`command` 动作与 `command`、`file` 数据源在用户授权之前不执行；引用了密钥的数据源与动作在用户填好密钥、且密钥的使用位置得到确认之前不执行，状态里会写明原因。
+- 告警规则与动作都会执行（规则里可用 `session`、`notify`、`webhook`、`email`、`command` 五种；`detail`、`link`、`refresh`、`popup`、`openSession` 只能用在点击事件与组件的 `action` 上，`feed` 的 `rowAction` 只能用 `openSession`）。`webhook`、`email`、`command` 动作与 `command`、`file` 数据源在用户授权之前不执行；引用了密钥的数据源与动作在用户填好密钥、且密钥的使用位置得到确认之前不执行，状态里会写明原因。
 - 一张卡片最多 6 个弹窗；弹窗没有自己的数据源，与卡片用同一份数据；弹窗里不能引用密钥。
 - `ai` 数据源的每次执行（含手动刷新）与由规则触发的 `session` 动作共用 AI 每日次数上限（默认 50 次，用户可在插件设置里改），超出后当天不再执行；规则触发的动作合计每分钟最多执行 30 次。
 - `email` 动作要用户先在插件设置里配好 SMTP 账号。

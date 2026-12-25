@@ -43,9 +43,9 @@ const base = (over = {}) => normalizeCard({
 const errorsOf = card => validateCard(card).errors.map(error => [error.path, error.message])
 const pathsOf = card => validateCard(card).errors.map(error => error.path)
 
-test('常量：九种动作，页面端动作四种，规则里可用的仍是五种', () => {
-  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'session', 'notify', 'webhook', 'email', 'command'])
-  assert.deepEqual([...CLIENT_ACTION_TYPES], ['detail', 'link', 'refresh', 'popup'])
+test('常量：十种动作，页面端动作五种，规则里可用的仍是五种', () => {
+  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'openSession', 'session', 'notify', 'webhook', 'email', 'command'])
+  assert.deepEqual([...CLIENT_ACTION_TYPES], ['detail', 'link', 'refresh', 'popup', 'openSession'])
   assert.deepEqual(RULE_ACTION_TYPES, ['session', 'notify', 'webhook', 'email', 'command'])
   assert.deepEqual(POPUP_SIZES, ['sm', 'md', 'lg'])
   assert.equal(POPUPS_MAX, 6)
@@ -145,8 +145,8 @@ test('validateCard：refresh 与 popup 可用在点击事件与任意组件上�
   assert.deepEqual(pathsOf(inPopup([{ type: 'text', text: 'x', action: { type: 'popup', popup: 'x' } }, { type: 'button', label: 'r', action: { type: 'webhook' } }])), ['popups.0.view.children.0.action.popup', 'popups.0.view.children.1.action.url'])
 })
 
-test('validateCard：规则里拒绝四种页面端动作，文案口径一致', () => {
-  for (const action of [{ type: 'detail' }, { type: 'link', url: 'https://a.example' }, { type: 'refresh' }, { type: 'popup', popup: 'big' }]) {
+test('validateCard：规则里拒绝五种页面端动作，文案口径一致', () => {
+  for (const action of [{ type: 'detail' }, { type: 'link', url: 'https://a.example' }, { type: 'refresh' }, { type: 'popup', popup: 'big' }, { type: 'openSession', sessionId: 's_1' }]) {
     const errors = errorsOf(base({ rules: [{ when: { changed: 'main.items' }, actions: [action] }] }))
     assert.deepEqual(errors.map(error => error[0]), ['rules.0.actions.0.type'], action.type)
     assert.match(errors[0][1], new RegExp(`告警规则的动作不能是 ${action.type}：它要有人在页面前才有意义`))

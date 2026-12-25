@@ -272,6 +272,8 @@
 |---|---|---|---|
 | `kind` | `schedules` / `workspaces` / `sessions` / `plugins` | 是 | 数据种类 |
 | `limit` | 数字 | 否 | 列表最多返回几项，缺省 20，上限 100；计数字段不受影响 |
+| `sort` | `updated` / `running-updated` | 否 | 仅 `sessions`：按最近更新（缺省）；或运行中的在前、同组内按最近更新 |
+| `excludeBlank` | 布尔 | 否 | 仅 `sessions`：`true` 时列表里不含空白会话，缺省 `false`；计数字段不受影响 |
 
 输出（时间均为 ISO 串，取不到的字段为 `null`）：
 
@@ -279,11 +281,27 @@
 |---|---|
 | `schedules` | `{ items: [{ id, title, kind, status, scheduledAt, lastDeliveredAt, running }], total, active, paused, ended, running }`，按下次执行时间从近到远 |
 | `workspaces` | `{ items: [{ id, title, path, createdAt, updatedAt, sessions }], total }`，按最近更新 |
-| `sessions` | `{ items: [{ id, title, cwd, updatedAt, running, blank, origin }], total, running, blank }`，不含子代理会话，按最近更新 |
+| `sessions` | `{ items: [{ id, title, cwd, updatedAt, time, running, blank, origin }], total, running, blank }`，不含子代理会话。先过滤、再排序、最后按 `limit` 截取；`time` 等于 `updatedAt`，`items` 可以原样交给 `feed`；拿不到标题的显示为「未命名会话」 |
 | `plugins` | `{ plugins: [{ id, name, version, enabled }], bundles: [...], pluginCount, bundleCount, enabled }` |
 
 ```json
 { "id": "tasks", "type": "dsh", "config": { "kind": "schedules", "limit": 5 }, "schedule": { "mode": "interval", "every": 1, "unit": "m" } }
+```
+
+会话榜单（运行中的排在前面，点一行打开那个会话）的写法，放进卡片规格的 `sources` 与 `view`：
+
+```json
+{
+  "sources": [
+    { "id": "sessions", "type": "dsh", "config": { "kind": "sessions", "limit": 10, "sort": "running-updated", "excludeBlank": true }, "schedule": { "mode": "interval", "every": 10, "unit": "s" } }
+  ],
+  "view": {
+    "type": "stack",
+    "children": [
+      { "type": "feed", "items": "{{sessions.items}}", "max": 10, "rowAction": { "type": "openSession", "sessionId": "{{row.id}}" } }
+    ]
+  }
+}
 ```
 
 ## 10. browser 浏览器抓取

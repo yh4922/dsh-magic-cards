@@ -34,11 +34,21 @@ export const WIDGET_TYPES = [
   'feed', 'table', 'kv', 'text', 'heatmap', 'clock', 'image', 'button',
   'metrics', 'caption', 'spacer'
 ]
-export const ACTION_TYPES = ['detail', 'link', 'refresh', 'popup', 'session', 'notify', 'webhook', 'email', 'command']
+export const ACTION_TYPES = ['detail', 'link', 'refresh', 'popup', 'openSession', 'session', 'notify', 'webhook', 'email', 'command']
 /** 页面端动作：要有人在页面前才有意义。规则在后台触发时没人看得到，所以规则里不提供 */
-export const CLIENT_ACTION_TYPES = Object.freeze(['detail', 'link', 'refresh', 'popup'])
+export const CLIENT_ACTION_TYPES = Object.freeze(['detail', 'link', 'refresh', 'popup', 'openSession'])
 /** 告警规则里可用的动作类型 */
 export const RULE_ACTION_TYPES = ACTION_TYPES.filter(type => !CLIENT_ACTION_TYPES.includes(type))
+/**
+ * feed 的行级动作（rowAction）里可用的类型。行数据来自外部，它能决定动作的内容，
+ * 所以只放行「在本机界面里跳转」这一种：不发请求、不执行命令、不带出数据
+ */
+export const ROW_ACTION_TYPES = Object.freeze(['openSession'])
+/**
+ * DSH 会话 id。常见的是 session-<UUID>、webhook-<UUID>、im-<32 位十六进制>、裸 UUID，启动参数还能指定任意字符串，
+ * 类型上只是普通字符串、没有格式约束（dsh-session/src/types.ts）。所以不限定写法，只挡住空白、控制字符与不可见字符，并限长
+ */
+export const SESSION_ID_RE = /^[^\s\p{C}]{1,200}$/u
 /** 自定义弹窗的尺寸，缺省 md */
 export const POPUP_SIZES = ['sm', 'md', 'lg']
 // 弹窗 id 会出现在授权定位（popups.<id>.view…）与自定义页面的 data-mcx-action="popup:<id>" 里，不能带点号、冒号与空白
@@ -289,6 +299,22 @@ function validateAction (action, path, add, popupIds = new Set()) {
     if (!isNonEmptyString(action.popup)) add(`${path}.popup`, 'popup 动作必须填写 popup（要打开的弹窗 id，在卡片的 popups 里定义）')
     else if (!popupIds.has(action.popup)) add(`${path}.popup`, `弹窗「${action.popup}」不存在：popup 必须是卡片 popups 里某一项的 id${popupIds.size > 0 ? `（现有：${[...popupIds].join('、')}）` : '（这张卡片还没有定义弹窗）'}`)
   }
+  // 这里只查有没有写：sessionId 通常是模板（{{row.id}}），真正的写法要等执行时展开之后才能核对
+  if (action.type === 'openSession' && !isNonEmptyString(action.sessionId)) add(`${path}.sessionId`, 'openSession 动作必须填写 sessionId（要打开的会话 id，可引用数据；在 feed 的 rowAction 里写 {{row.id}}）')
+}
+
+/**
+ * 校验 feed 的行级动作：点列表里的某一行时执行，{{row.字段}} 指向被点的那一行
+ * @param {any} child 组件
+ * @param {string} path
+ * @param {(path: string, message: string) => void} add
+ */
+function validateRowAction (child, path, add) {
+  const action = child.rowAction
+  if (action === undefined || action === null) return
+  if (child.type !== 'feed') add(path, `rowAction 只能写在 feed 组件上，${child.type} 组件请用 action`)
+  else if (isPlainObject(action) && !ROW_ACTION_TYPES.includes(action.type)) add(`${path}.type`, `rowAction 的动作类型只能是 ${ROW_ACTION_TYPES.join('、')}`)
+  else validateAction(action, path, add)
 }
 
 /**
@@ -460,10 +486,15 @@ function validateView (view, add, base = 'view', popupIds = new Set()) {
     }
     if (view.children.length > VIEW_CHILDREN_MAX) add(`${base}.children`, `stack 视图最多放 ${VIEW_CHILDREN_MAX} 个组件`)
     view.children.forEach((child, index) => {
-      if (!isPlainObject(child)) add(`${base}.children.${index}`, '组件必须是对象')
-      else if (!WIDGET_TYPES.includes(child.type)) add(`${base}.children.${index}.type`, `组件类型必须是 ${WIDGET_TYPES.join('、')} 之一`)
-      // 任何组件都可以带点击动作（不只是按钮）。它与点击事件、规则动作走同一套执行与授权，也要走同一套校验
-      else if (child.action !== undefined && child.action !== null) validateAction(child.action, `${base}.children.${index}.action`, add, popupIds)
+      if (!isPlainObject(child)) {
+        add(`${base}.children.${index}`, '组件必须是对象')
+      } else if (!WIDGET_TYPES.includes(child.type)) {
+        add(`${base}.children.${index}.type`, `组件类型必须是 ${WIDGET_TYPES.join('、')} 之一`)
+      } else {
+        // 任何组件都可以带点击动作（不只是按钮）。它与点击事件、规则动作走同一套执行与授权，也要走同一套校验
+        if (child.action !== undefined && child.action !== null) validateAction(child.action, `${base}.children.${index}.action`, add, popupIds)
+        validateRowAction(child, `${base}.children.${index}.rowAction`, add)
+      }
     })
     return
   }
@@ -710,6 +741,7 @@ function viewSites (card) {
 
 /**
  * 卡片里全部动作所在的位置，顺序固定：点击事件、规则动作、正文组件上的动作、各弹窗组件上的动作。
+ * 组件上的动作包括它自己的 action 与 feed 的行级动作 rowAction，同一个组件上 action 在前。
  * 校验、授权清单（这里的 sensitiveItems 与宿主的 describeItems）、密钥位置检查都从这一个函数取位置，
  * 新增一处能放动作的地方时只改这里，几处的定位与顺序不会各说各话
  * @param {unknown} card
@@ -731,7 +763,8 @@ export function actionSites (card) {
   for (const site of viewSites(card)) {
     const children = isPlainObject(site.view) && Array.isArray(site.view.children) ? site.view.children : []
     children.forEach((child, index) => {
-      if (isPlainObject(child)) push(child.action, `${site.where}.children.${index}.action`, `${site.path}.children.${index}.action`, site.popup)
+      if (!isPlainObject(child)) return
+      for (const key of ['action', 'rowAction']) push(child[key], `${site.where}.children.${index}.${key}`, `${site.path}.children.${index}.${key}`, site.popup)
     })
   }
   return out
@@ -876,7 +909,7 @@ function validateRefs (card, sourceIds, add) {
     onClick: undefined,
     rules: Array.isArray(card.rules) ? card.rules.map(rule => (isPlainObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
     view: isPlainObject(view) && Array.isArray(view.children)
-      ? { ...view, children: view.children.map(child => (isPlainObject(child) ? { ...child, action: undefined } : child)) }
+      ? { ...view, children: view.children.map(child => (isPlainObject(child) ? { ...child, action: undefined, rowAction: undefined } : child)) }
       : view
   }
   for (const key of Object.keys(rest)) {

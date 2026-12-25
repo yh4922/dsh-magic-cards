@@ -90,10 +90,10 @@ async function localServer (respond = (req, res) => { res.writeHead(200, { 'cont
   return { requests, origin: `http://127.0.0.1:${server.address().port}`, port: server.address().port }
 }
 
-test('actions：注册表覆盖规格里的九种动作类型', () => {
+test('actions：注册表覆盖规格里的十种动作类型', () => {
   const { runner } = setup()
   assert.deepEqual(runner.list().map(item => item.type).sort(), [...ACTION_TYPES].sort())
-  assert.deepEqual(runner.list().filter(item => item.client).map(item => item.type), ['detail', 'link', 'refresh', 'popup'], '只有这四种由页面端执行')
+  assert.deepEqual(runner.list().filter(item => item.client).map(item => item.type), ['detail', 'link', 'refresh', 'popup', 'openSession'], '只有这五种由页面端执行')
   assert.deepEqual(BUILTIN_ACTIONS.map(mod => mod.type), ACTION_TYPES, '清单的顺序与规格里的枚举一致')
   assert.deepEqual([...ACTION_TRIGGERS], ['click', 'rule', 'test'])
   for (const item of runner.list()) assert.equal(typeof item.describe.summary, 'string')

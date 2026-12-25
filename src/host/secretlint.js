@@ -246,7 +246,7 @@ export function findSecretIssues (card) {
   // 密钥只在宿主端展开，写进视图只会原样显示成一串花括号。组件上的动作不算「显示」，摘掉再看
   const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
   const shown = isPlainObject(card.view)
-    ? { ...card.view, children: children.map(child => (isPlainObject(child) ? { ...child, action: undefined } : child)) }
+    ? { ...card.view, children: children.map(child => (isPlainObject(child) ? { ...child, action: undefined, rowAction: undefined } : child)) }
     : card.view
   if (collectRefs(shown).some(ref => ref === 'secret' || ref.startsWith('secret.'))) {
     add('view', '视图里不能引用 {{secret.…}}：密钥只在宿主端取数时使用，不会也不应该显示在卡片上')

@@ -101,7 +101,7 @@
 点击分三层，里层处理了，外层就不再触发：
 
 1. **卡片的 `onClick`**：点在卡片上没有自己动作的地方时执行，缺省是打开详情（`{ "type": "detail" }`）。
-2. **组件上的 `action`**：`children` 里任何组件（不只是 `button`）都可以带 `action`，写法与 `onClick` 相同，九种动作都能用。点这个组件执行它的 `action`，不再触发卡片的 `onClick`。`webhook`、`email`、`command` 同样要用户授权后才会执行。例外：图片外观（`skin: "image"`）卡片里铺满的那张底图不会成为点击区域，写在它上面的 `action` 不生效，这种卡片要点击请用卡片的 `onClick`；已隐藏卡片上的组件也不可点。
+2. **组件上的 `action`**：`children` 里任何组件（不只是 `button`）都可以带 `action`，写法与 `onClick` 相同，十种动作都能用。点这个组件执行它的 `action`，不再触发卡片的 `onClick`。`feed` 还可以写 `rowAction`，让每一行各自可点（见组件参考的 `feed`）。`webhook`、`email`、`command` 同样要用户授权后才会执行。例外：图片外观（`skin: "image"`）卡片里铺满的那张底图不会成为点击区域，写在它上面的 `action` 不生效，这种卡片要点击请用卡片的 `onClick`；已隐藏卡片上的组件也不可点。
 3. **自定义 HTML 里的元素**：只能触发刷新、详情、弹窗、关闭四个动词，写法见「自定义页面」。
 
 ```json
@@ -202,6 +202,7 @@
 | `link` | `url`（必填）、`target`（`browser` 系统浏览器，缺省；`sidebar` DSH 右侧栏） | 打开链接，只接受 http / https | 否 |
 | `refresh` | — | 立即刷新这张卡片的全部数据源，与用户点刷新相同（受节流限制：`ai` 60 秒、`browser` 30 秒、其余 2 秒） | 否 |
 | `popup` | `popup`（必填，弹窗 id） | 打开卡片 `popups` 里的这个弹窗 | 否 |
+| `openSession` | `sessionId`（必填，可引用数据） | 在 DSH 里打开一个已有的会话。多用在 `feed` 的 `rowAction` 上，写 `{{row.id}}` | 否 |
 | `session` | `prompt` | 发起一个 AI 会话，首条消息为 `prompt` 加卡片标题与当前数据 | 否 |
 | `notify` | `title`（必填）、`body`、`level`（`info` 缺省、`ok`、`warn`、`err`）、`desktop`（`false` 表示这一条不发系统桌面通知） | 写入通知中心，并按用户的设置发系统桌面通知 | 否 |
 | `webhook` | `url`（必填）、`method`（缺省 `POST`）、`headers`、`body`（对象按 JSON 发）、`timeoutMs`（缺省 10000，上限 30000） | 向指定地址发 HTTP 请求，不跟随重定向 | 是（按地址） |
@@ -213,7 +214,7 @@
 - `command` 的 `command`、`cwd` 与 `email` 的 `to` 只能写死或引用 `{{params.x}}`（`command` 里还可以引用 `{{secret.x}}`），不能引用数据源的数据或卡片标题：它们就是用户授权的内容，不能被取到的数据改写。
 - 命令缺省拿不到卡片数据（标准输入是关着的）。命令需要数据时写 `"stdin": "data"`：数据以 JSON 形式从标准输入传入，形如 `{ "card": { "id", "title" }, "data": { 数据源id: 数据 }, "trigger": "click" | "rule" | "test", "ruleId": 规则 id 或 null }`；不经过环境变量，也不会拼进命令行。`stdin` 只接受 `"data"` 这一个取值，它是命令配置的一部分，打开或关掉都要用户重新授权。只在命令确实按数据去读标准输入时才写：不带脚本参数的解释器（`python`、`node`、`sh` 等）会把标准输入当脚本执行，这类命令不要写。
 - `webhook` 的 `url` 可以在路径与查询串里引用数据与密钥，但协议、主机与端口必须写死或来自参数：带密钥的 Webhook 地址写成 `https://hooks.example.com/services/{{secret.hook}}`，不能把整条地址做成一个密钥。带密钥时，协议、用户名、密码、主机、端口这一段（`://` 之后到第一个 `/`、`?`、`#` 之前）里不能出现任何 `{{…}}` 引用：`https://user:{{secret.pw}}@hooks.example.com/x` 会校验失败。
-- `detail`、`link`、`refresh`、`popup` 要有人在页面前才有意义：只能用在 `onClick` 与组件的 `action` 上，写在规则的 `actions` 里会校验失败。
+- `detail`、`link`、`refresh`、`popup`、`openSession` 要有人在页面前才有意义：只能用在 `onClick` 与组件的 `action` 上，写在规则的 `actions` 里会校验失败。`feed` 的 `rowAction` 只能用 `openSession`。
 - 规则触发的 `session` 每次都会消耗模型额度，计入 AI 每日次数上限（默认 50 次）；配这类规则时冷却时间要给足。
 
 ## 告警规则

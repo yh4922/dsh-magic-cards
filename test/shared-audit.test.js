@@ -288,7 +288,7 @@ test('normalizeCard / validateCard：boardId 缺省 default，归一化时保留
 
 test('validateCard：规则的动作不能是 detail / link；onClick 与按钮不受影响', () => {
   assert.deepEqual(RULE_ACTION_TYPES, ['session', 'notify', 'webhook', 'email', 'command'])
-  assert.deepEqual(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)), ['detail', 'link', 'refresh', 'popup'])
+  assert.deepEqual(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)), ['detail', 'link', 'refresh', 'popup', 'openSession'])
   const rule = actions => base({ rules: [{ when: { changed: 'main.price' }, actions }] })
   const errors = errorsOf(rule([{ type: 'notify', title: 't' }, { type: 'detail' }, { type: 'link', url: 'https://a.example/' }]))
   assert.deepEqual(errors.map(error => error[0]), ['rules.0.actions.1.type', 'rules.0.actions.2.type'])

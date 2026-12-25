@@ -141,7 +141,7 @@ test('actions：refresh 与 popup 由页面端执行，宿主只回指令；规�
   }
   assert.deepEqual(runs.list(card.id), [], '页面端动作不进运行记录')
   const list = actions.list()
-  assert.deepEqual(list.filter(item => item.client).map(item => item.type), ['detail', 'link', 'refresh', 'popup'])
+  assert.deepEqual(list.filter(item => item.client).map(item => item.type), ['detail', 'link', 'refresh', 'popup', 'openSession'])
   assert.deepEqual(list.find(item => item.type === 'popup').describe.fields.map(field => [field.key, field.required]), [['popup', true]])
   assert.match(list.find(item => item.type === 'refresh').describe.summary, /刷新/)
 })

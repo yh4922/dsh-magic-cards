@@ -627,7 +627,7 @@ test('dsh：工作区、会话、插件', async () => {
 
   const sessions = await run('dsh', { kind: 'sessions' }, { ctx, signal: new AbortController().signal })
   assert.deepEqual(sessions.items.map(item => item.id), ['s2', 's1'], '排除子代理会话，最近更新的在前')
-  assert.deepEqual(sessions.items[1], { id: 's1', title: '会话一', cwd: 'D:/a', updatedAt: '2026-12-24T01:00:00.000Z', running: true, blank: false, origin: 'user' })
+  assert.deepEqual(sessions.items[1], { id: 's1', title: '会话一', cwd: 'D:/a', updatedAt: '2026-12-24T01:00:00.000Z', time: '2026-12-24T01:00:00.000Z', running: true, blank: false, origin: 'user' })
   assert.deepEqual({ total: sessions.total, running: sessions.running, blank: sessions.blank }, { total: 2, running: 1, blank: 1 })
 
   const plugins = await run('dsh', { kind: 'plugins' }, { ctx })
@@ -638,6 +638,46 @@ test('dsh：工作区、会话、插件', async () => {
   ])
   assert.deepEqual(plugins.bundles, [{ id: '@x/bundle', name: '@x/bundle', version: '0.1.0', enabled: null }])
   assert.deepEqual({ pluginCount: plugins.pluginCount, bundleCount: plugins.bundleCount, enabled: plugins.enabled }, { pluginCount: 3, bundleCount: 1, enabled: 2 })
+})
+
+/** 只提供会话列表的 ctx */
+const sessionCtx = items => stubCtx({ sessionController: { list: async () => ({ items }) } })
+
+test('dsh：会话标题取列表项的投影，取不到依次退回 title 与「未命名会话」', async () => {
+  const at = '2026-12-24T01:00:00Z'
+  const titleOf = async item => (await run('dsh', { kind: 'sessions' }, { ctx: sessionCtx([{ sessionId: 's', updatedAt: at, ...item }]) })).items[0].title
+  const hints = title => ({ kind: 'cached', asOfSeq: 3, values: { title } })
+  assert.equal(await titleOf({ projections: hints('投影标题'), title: '旧字段' }), '投影标题')
+  assert.equal(await titleOf({ projections: hints(null), title: '旧字段' }), '旧字段', '还没有标题时投影是 null')
+  assert.equal(await titleOf({ projections: { kind: 'cached', asOfSeq: 0, values: {} }, title: '旧字段' }), '旧字段')
+  for (const projections of [undefined, null, 'x', {}, { values: null }, hints(null), hints('   '), hints({ title: '对象' })]) {
+    assert.equal(await titleOf({ projections }), '未命名会话', JSON.stringify(projections))
+  }
+})
+
+test('dsh：会话先过滤、再排序、最后截取；计数按过滤前的全量；取值不对时报错', async () => {
+  const day = n => `2026-12-${String(n).padStart(2, '0')}T00:00:00Z`
+  const ctx = sessionCtx([
+    { sessionId: 'old-run', updatedAt: day(1), running: true },
+    { sessionId: 'new', updatedAt: day(20) },
+    { sessionId: 'blank-new', updatedAt: day(22), blank: true },
+    { sessionId: 'mid-run', updatedAt: day(5), running: true },
+    { sessionId: 'mid', updatedAt: day(10) },
+    { sessionId: 'child', updatedAt: day(23), running: true, origin: 'subagent' }
+  ])
+  const read = async config => {
+    const out = await run('dsh', { kind: 'sessions', ...config }, { ctx })
+    assert.deepEqual([out.total, out.running, out.blank], [5, 2, 1], '计数不随配置变化')
+    return out.items.map(item => item.id)
+  }
+  const byTime = ['blank-new', 'new', 'mid', 'mid-run', 'old-run']
+  assert.deepEqual(await read({}), byTime, '缺省保持旧行为：只按最近更新，含空白会话')
+  assert.deepEqual(await read({ sort: 'updated', excludeBlank: false }), byTime)
+  assert.deepEqual(await read({ sort: 'running-updated' }), ['mid-run', 'old-run', 'blank-new', 'new', 'mid'])
+  assert.deepEqual(await read({ sort: 'running-updated', excludeBlank: true, limit: 3 }), ['mid-run', 'old-run', 'new'], '先排后截：最旧的运行中会话不会被截掉')
+  assert.deepEqual(await read({ excludeBlank: true, limit: 1 }), ['new'], '先过滤后截：空白会话不占名额')
+  for (const sort of ['', 'running', 1, ['updated']]) await rejectsWith(run('dsh', { kind: 'sessions', sort }, { ctx }), /sort 必须是 updated、running-updated 之一/)
+  for (const excludeBlank of ['true', 1, {}]) await rejectsWith(run('dsh', { kind: 'sessions', excludeBlank }, { ctx }), /excludeBlank 必须是/)
 })
 
 test('dsh：服务缺失、形状不对或调用出错时给出明确的错误', async () => {
