@@ -582,7 +582,7 @@
           "动作与授权"
         ],
         "summary": "点击卡片",
-        "description": "执行卡片的 onClick。请求体可省略。",
+        "description": "执行卡片的 onClick，trigger 记为 click。请求体可省略。onClick 为页面端动作（detail、link、refresh、popup）时只回一条指令 { client }，由页面执行；其中 detail、refresh、popup 不依赖宿主展开模板，页面可以不请求本接口直接执行。popup 指向的弹窗不存在（老数据）时返回 { ok: false, message: \"弹窗不存在：…\" }。点击带 action 的组件不走本接口，见 /cards/{id}/actions/run。",
         "parameters": [
           {
             "name": "id",
@@ -652,7 +652,7 @@
           "动作与授权"
         ],
         "summary": "执行一处动作",
-        "description": "按定位执行卡片上的某个动作（按钮点击、规则编辑里的试跑）。trigger 记为 test。",
+        "description": "按定位执行卡片上的某个动作：点击带 action 的组件（卡片正文或弹窗里的任意组件，不只是按钮）、规则编辑里的试跑。trigger 记为 test。该处是页面端动作（detail、link、refresh、popup）时只回一条指令 { client }，四种形态见 ActionResult；宿主端动作照常过授权闸门，未授权时返回 pending: true。where 不是字符串、或卡片上没有这个动作（含指向数据源、自定义 HTML 视图的定位）时返回 400。",
         "parameters": [
           {
             "name": "id",
@@ -673,7 +673,7 @@
                 "properties": {
                   "where": {
                     "type": "string",
-                    "description": "动作的定位：onClick、rules.<规则id>.actions.<序号>、view.children.<序号>.action"
+                    "description": "动作的定位：onClick、rules.<规则id>.actions.<序号>、view.children.<序号>.action（卡片正文里第几个组件上的动作）、popups.<弹窗id>.view.children.<序号>.action（弹窗里第几个组件上的动作）。序号从 0 开始；弹窗用它的 id 而不是序号"
                   }
                 },
                 "required": [
@@ -1972,7 +1972,7 @@
           "数据源"
         ],
         "summary": "试跑数据源",
-        "description": "不落任务表、不记历史；只展开 {{params.x}}。command、file 与 ai 一律拒绝（data.ok 为 false）。数据源本身的失败是试跑的正常结果，不算接口错误。",
+        "description": "不落任务表、不记历史；只展开 {{params.x}}。command、file 与 ai 一律拒绝（data.ok 为 false）。browser 带着用户浏览器里的登录态，按站点授权：先按展开参数后的 config.url 算出站点（协议 + 主机 + 端口），算不出时 data 为 { ok: false, error: \"无法确定浏览器抓取的站点：…\" }；没带 cardId、那张卡片不存在、或用户还没在那张卡片上确认过同一个站点时不执行，data 为 { ok: false, pending: true, error }（error 提示先创建卡片、待用户在看板上确认站点后带 cardId 再试跑）。放行后的抓取同样做落点校验（页面最终停在别的站点时丢弃数据并算失败）。数据源本身的失败是试跑的正常结果，不算接口错误。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1994,6 +1994,10 @@
                     "properties": {},
                     "additionalProperties": true,
                     "description": "config 里 {{params.x}} 的取值"
+                  },
+                  "cardId": {
+                    "type": "string",
+                    "description": "可选，只对 browser 有意义：一张已创建的卡片的 id。用户已在看板上确认过这张卡片对同一个站点的浏览器抓取时才试跑；授权按那张卡片的当前内容核对，卡片上确认的是别的站点、或卡片后来换了站点都不放行。其他类型忽略此字段"
                   }
                 },
                 "required": [
@@ -2135,13 +2139,52 @@
         }
       }
     },
+    "/models": {
+      "get": {
+        "tags": [
+          "会话与模板"
+        ],
+        "summary": "可以给建卡 / 改卡会话指定的模型",
+        "description": "给「新建卡片」「让 AI 修改」对话框里的模型选择用：DSH 里当前可用于对话的模型、各自的思考强度档位，以及 DSH 的默认模型。宿主读不到模型列表不算接口错误：返回 available: false 与 reason，页面据此不显示模型选择、按默认模型发起。结果在宿主端缓存 30 秒。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ModelCatalog"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/sessions": {
       "post": {
         "tags": [
           "会话与模板"
         ],
         "summary": "发起建卡 / 改卡 / 提问会话",
-        "description": "在魔法卡片的专用工作目录里创建会话并投递首条消息（create / modify 以 /magic-cards 开头）。入参不合法时报错；之后的任何失败都不报错，而是返回 sent: false 与 reason，页面据此把 draft 填进新会话的输入框。",
+        "description": "在魔法卡片的专用工作目录里创建会话并投递首条消息（create / modify 以 /magic-cards 开头）。入参不合法时报错；之后的任何失败都不报错，而是返回 sent: false 与 reason，页面据此把 draft 填进新会话的输入框。create / modify 可以带 model 指定这个会话用的模型（只影响这一个会话，不改 DSH 的默认模型）：模型或强度档位不在 GET /models 的结果里按入参错误返回 400；没能指定上不算失败，会话照常发起，返回 modelApplied: false 与 modelNote。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2552,19 +2595,25 @@
             "enum": [
               "detail",
               "link",
+              "refresh",
+              "popup",
               "session",
               "notify",
               "webhook",
               "email",
               "command"
             ]
+          },
+          "popup": {
+            "type": "string",
+            "description": "仅 popup 动作，必填：要打开的弹窗 id，必须是这张卡片 popups 里存在的 id；写死，不参与模板。不存在时校验失败，错误路径为 <动作路径>.popup"
           }
         },
         "required": [
           "type"
         ],
         "additionalProperties": true,
-        "description": "动作对象。各类型的其余字段见 卡片规格.md 第 8 节"
+        "description": "动作对象，九种：detail、link、refresh、popup 由页面执行（页面端动作），session、notify、webhook、email、command 由宿主执行。refresh 没有其他字段（{ \"type\": \"refresh\" }，立即刷新这张卡片的全部数据源，走手动刷新接口与节流）；popup 形如 { \"type\": \"popup\", \"popup\": \"<弹窗 id>\" }。用在 onClick、任意组件的 action（卡片正文与弹窗里）、规则的 actions 上。各类型的其余字段见 卡片规格.md 第 8 节"
       },
       "Source": {
         "type": "object",
@@ -2653,7 +2702,7 @@
             "items": {
               "$ref": "#/components/schemas/Action"
             },
-            "description": "至少一个；只能是 session、notify、webhook、email、command（detail 与 link 校验失败，错误路径为 rules.<下标>.actions.<下标>.type）"
+            "description": "至少一个；只能是 session、notify、webhook、email、command（四种页面端动作 detail、link、refresh、popup 校验失败，错误路径为 rules.<下标>.actions.<下标>.type）"
           },
           "cooldownMin": {
             "type": "number",
@@ -2780,31 +2829,15 @@
             }
           },
           "view": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "stack",
-                  "html"
-                ]
-              },
-              "children": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": true
-                }
-              },
-              "html": {
-                "type": "string"
-              }
-            }
+            "$ref": "#/components/schemas/View"
+          },
+          "popups": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "$ref": "#/components/schemas/Popup"
+            },
+            "description": "卡片自己定义的弹窗，最多 6 个，缺省 []（归一化后恒有此字段）。用 popup 动作打开。不是数组或超过 6 个时校验失败（错误路径 popups），各项的错误路径按序号：popups.<序号>.id、.title、.size、.view…。弹窗里任何位置（标题、组件、自定义页面、组件上的动作）都不能引用 {{secret.x}}，错误路径为 popups。见 卡片规格.md 第 2.1 节"
           },
           "onClick": {
             "$ref": "#/components/schemas/Action"
@@ -2824,6 +2857,81 @@
           }
         },
         "description": "卡片规格（可不完整，缺省值由归一化补齐）。字段说明见 卡片规格.md"
+      },
+      "View": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "stack",
+              "html"
+            ]
+          },
+          "children": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "description": "组件类型，见 组件规格.md"
+                },
+                "action": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Action"
+                    }
+                  ],
+                  "description": "可选。任意组件都可以带（不只是 button）：点击这个组件时执行，九种动作都允许，与 onClick 走同一套校验，错误路径为 view.children.<序号>.action…（弹窗里为 popups.<序号>.view.children.<序号>.action…）。点带 action 的组件不再触发卡片的 onClick"
+                }
+              },
+              "additionalProperties": true
+            },
+            "description": "stack 视图的组件，最多 24 个"
+          },
+          "html": {
+            "type": "string",
+            "description": "html 视图的页面内容，最多 64KB；不做模板展开。需要用户授权后才显示（授权种类 html）"
+          }
+        },
+        "description": "视图：卡片正文（card.view）与每个弹窗（popups[].view）同形、走同一套校验。缺省为空的 stack"
+      },
+      "Popup": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "description": "弹窗 id，卡片内唯一。出现在 popup 动作、授权定位（popups.<id>.view…）与自定义页面的 data-mcx-action=\"popup:<id>\" 里；改了 id 等同一个新的弹窗"
+          },
+          "title": {
+            "type": "string",
+            "description": "弹窗标题，可含模板（与卡片正文同一个作用域：数据源数据与 params），最长 60 个字符"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "sm",
+              "md",
+              "lg"
+            ],
+            "default": "md"
+          },
+          "view": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/View"
+              }
+            ],
+            "description": "弹窗内容，缺省为空的 stack。为 html 时是一项独立的授权（定位 popups.<id>.view），与卡片正文及其他弹窗各自确认"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "卡片自带的弹窗。没有自己的数据源：标题与内容和卡片正文拿到同一份数据，数据刷新时跟着更新"
       },
       "Card": {
         "allOf": [
@@ -2874,7 +2982,7 @@
           },
           "error": {
             "type": "string",
-            "description": "失败、跳过、待授权、密钥使用位置待确认或缺密钥的原因"
+            "description": "失败、跳过、待授权、密钥使用位置待确认、浏览器抓取的站点待确认或缺密钥的原因"
           },
           "failures": {
             "type": "integer",
@@ -2886,7 +2994,7 @@
           },
           "pending": {
             "type": "boolean",
-            "description": "待授权：error 为「待授权」时是命令 / 文件本身未授权；error 为「密钥「参数名称」的使用位置待确认」时是这个数据源带着密钥的那次请求未确认（不展开密钥、不执行，不算失败）"
+            "description": "待授权：error 为「待授权」时是命令 / 文件本身未授权；error 为「密钥「参数名称」的使用位置待确认」时是这个数据源带着密钥的那次请求未确认（不展开密钥、不执行，不算失败）；error 为「浏览器抓取的站点待确认」时是 browser 数据源要打开的站点未确认（不执行，不计失败、不退避，确认后立即执行一次）"
           },
           "needsSecret": {
             "type": "string",
@@ -2916,14 +3024,15 @@
               "file",
               "webhook",
               "email",
+              "browser",
               "secret",
               "html"
             ],
-            "description": "secret 为「密钥的使用位置」：发请求的位置（http / html / rss 数据源、webhook 动作）逐条列出，同一个源上的两个位置是两项，指纹覆盖这次请求的方法、地址、请求头与请求体；用在本机命令里的合并为一项"
+            "description": "secret 为「密钥的使用位置」：发请求的位置（http / html / rss 数据源、webhook 动作）逐条列出，同一个源上的两个位置是两项，指纹覆盖这次请求的方法、地址、请求头与请求体；用在本机命令里的合并为一项。browser 为「浏览器抓取的站点」：按站点（config.url 只展开参数之后的协议 + 主机 + 端口）计指纹，同一张卡片里指向同一个源的多个 browser 数据源合并为一项，同一站点上换路径、查询串不算变化。html 为自定义页面：卡片正文一项、每个 html 弹窗各一项，弹窗的指纹含定位，内容相同的两个弹窗也各自确认"
           },
           "where": {
             "type": "string",
-            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action、view。secret 项的定位就是用到密钥的那个位置（用在本机命令里的是第一个用到它的位置）；同一个定位上可能同时有别的授权项，区分要看 kind 与 fingerprint"
+            "description": "定位：sources.<id>、onClick、rules.<id>.actions.<n>、view.children.<n>.action（正文里任意组件上的动作）、popups.<弹窗id>.view.children.<n>.action（弹窗里组件上的动作）、view（正文的自定义 HTML）、popups.<弹窗id>.view（弹窗的自定义 HTML）。secret 项的定位就是用到密钥的那个位置（用在本机命令里的是第一个用到它的位置）；browser 项的定位是第一个指向这个站点的数据源（sources.<id>），核对授权按 target 而不按定位；同一个定位上可能同时有别的授权项，区分要看 kind 与 fingerprint"
           },
           "key": {
             "type": "string",
@@ -2931,11 +3040,11 @@
           },
           "target": {
             "type": "string",
-            "description": "仅 secret 项：使用目标。发请求时为地址的源（协议 + 主机 + 端口，如 https://api.example.com），用在命令里时为 local-command"
+            "description": "仅 secret 与 browser 项。secret：使用目标，发请求时为地址的源（协议 + 主机 + 端口，如 https://api.example.com），用在命令里时为 local-command。browser：要打开的站点的源（如 https://tickets.example.com）"
           },
           "value": {
             "type": "string",
-            "description": "展开参数后的实际内容；secret 项为说明文本「密钥「参数名称」 → 方法 展开参数后的地址」（如「密钥「接口令牌」 → GET https://api.example.com/v1/usage」），用在命令里时为「密钥「参数名称」 → 本机命令」"
+            "description": "展开参数后的实际内容；secret 项为说明文本「密钥「参数名称」 → 方法 展开参数后的地址」（如「密钥「接口令牌」 → GET https://api.example.com/v1/usage」），用在命令里时为「密钥「参数名称」 → 本机命令」；browser 项为「浏览器抓取 → <源>」；html 项为该处 html 的原文（不做模板展开）"
           },
           "fingerprint": {
             "type": "string",
@@ -3053,7 +3162,7 @@
         ]
       },
       "ActionResult": {
-        "description": "动作的执行结果。页面端动作（detail、link）只回 client；宿主端动作回 ok / message。动作自身的失败也是 HTTP 200、code 0",
+        "description": "动作的执行结果。页面端动作（detail、link、refresh、popup）只回 client，四种指令：{ client: { type: \"detail\" } }、{ client: { type: \"link\", url, target } }、{ client: { type: \"refresh\" } }、{ client: { type: \"popup\", popup: \"<弹窗 id>\" } }；宿主端动作回 ok / message。popup 指向的弹窗不存在（老数据）时回 { ok: false, message: \"弹窗不存在：…\" }。动作自身的失败也是 HTTP 200、code 0",
         "oneOf": [
           {
             "type": "object",
@@ -3065,7 +3174,9 @@
                     "type": "string",
                     "enum": [
                       "detail",
-                      "link"
+                      "link",
+                      "refresh",
+                      "popup"
                     ]
                   },
                   "url": {
@@ -3079,6 +3190,10 @@
                       "browser",
                       "sidebar"
                     ]
+                  },
+                  "popup": {
+                    "type": "string",
+                    "description": "popup：要打开的弹窗 id（宿主已核对它在这张卡片的 popups 里）"
                   }
                 },
                 "required": [
@@ -3591,6 +3706,10 @@
           "error": {
             "type": "string"
           },
+          "pending": {
+            "type": "boolean",
+            "description": "仅 browser：站点还没有授权，没有执行。没带 cardId、卡片不存在、或用户没在那张卡片上确认过这个站点"
+          },
           "skipped": {
             "type": "boolean"
           },
@@ -3675,6 +3794,9 @@
             "type": "string",
             "description": "create：新卡片要关联的项目"
           },
+          "model": {
+            "$ref": "#/components/schemas/SessionModel"
+          },
           "title": {
             "type": "string",
             "description": "ask：卡片标题"
@@ -3716,6 +3838,14 @@
           "reason": {
             "type": "string",
             "description": "sent 为 false 时的原因"
+          },
+          "modelApplied": {
+            "type": "boolean",
+            "description": "只在请求带了 model 时出现：这个会话是否已经用上所选的模型。为 false 时会话照常发起，用的是 DSH 的默认模型"
+          },
+          "modelNote": {
+            "type": "string",
+            "description": "modelApplied 为 false 时的原因"
           }
         },
         "required": [
@@ -3724,6 +3854,128 @@
           "draft",
           "cwd",
           "workspaceId"
+        ]
+      },
+      "SessionModel": {
+        "type": "object",
+        "description": "create / modify：这个会话要用的模型，取自 GET /models 的 list；不带则用 DSH 的默认模型。ask 不接受",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "供应商 id（list[].provider）"
+          },
+          "id": {
+            "type": "string",
+            "description": "模型 id（list[].id）"
+          },
+          "effort": {
+            "type": "string",
+            "description": "思考强度档位的 id，必须是该模型 efforts 里的一项；不带则由 DSH 按模型的默认档位处理"
+          }
+        },
+        "required": [
+          "provider",
+          "id"
+        ]
+      },
+      "ModelCatalog": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "是否读到了至少一个可用的模型；为 false 时页面不显示模型选择"
+          },
+          "reason": {
+            "type": "string",
+            "description": "available 为 false 时的原因"
+          },
+          "current": {
+            "type": "object",
+            "nullable": true,
+            "description": "DSH 当前的默认模型（不带 model 发起的会话用它）；读不到时为 null",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "effort": {
+                "type": "string",
+                "nullable": true
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "effort"
+            ]
+          },
+          "list": {
+            "type": "array",
+            "description": "可选的模型，顺序与 DSH 的模型目录一致，同一供应商的排在一起",
+            "items": {
+              "$ref": "#/components/schemas/ModelEntry"
+            }
+          }
+        },
+        "required": [
+          "available",
+          "current",
+          "list"
+        ]
+      },
+      "ModelEntry": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "供应商 id"
+          },
+          "providerLabel": {
+            "type": "string",
+            "description": "供应商的显示名"
+          },
+          "id": {
+            "type": "string",
+            "description": "模型 id"
+          },
+          "label": {
+            "type": "string",
+            "description": "模型的显示名"
+          },
+          "efforts": {
+            "type": "array",
+            "description": "思考强度档位；模型不支持调节时为空数组",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ]
+            }
+          },
+          "defaultEffort": {
+            "type": "string",
+            "nullable": true,
+            "description": "默认档位的 id；没有档位或 DSH 没给默认档位时为 null"
+          }
+        },
+        "required": [
+          "provider",
+          "providerLabel",
+          "id",
+          "label",
+          "efforts",
+          "defaultEffort"
         ]
       },
       "ExportBundle": {
