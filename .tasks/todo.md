@@ -184,3 +184,27 @@
 - [ ] 新建卡片与让 AI 修改对话框里的模型下拉，所选模型与思考强度是否作用于新会话
 - [ ] 组件点击、弹窗、站点授权对话框、详情页示意图的实际显示
 - [ ] 此前未操作过的界面：右侧栏面板内容、设置页、规则编辑、通知弹层
+
+## M10 会话榜单：会话标题、运行中优先、点一行打开会话、卡片内滚动（2026-12-25 用户提出）
+
+约定（宿主端与页面端都按这份做）：
+
+- `dsh` 数据源 `kind: 'sessions'`
+  - 标题取列表项的 `projections.values.title`，取不到依次退回 `item.title`、「未命名会话」；不为每条会话单独查询
+  - 新配置 `sort: 'updated' | 'running-updated'`（缺省 `updated`，保持旧行为）、`excludeBlank: boolean`（缺省 `false`）；取值不对时报错
+  - 顺序固定为：过滤 → 排序 → 截取 `limit`；`total` / `running` / `blank` 仍按过滤前的全量统计
+  - 每项多给一个 `time`（等于 `updatedAt`），`items` 可以原样交给 `feed`
+- 新动作 `openSession`：`{ type: 'openSession', sessionId }`，页面端动作，规则里不能用，沙箱不能触发；宿主返回 `{ client: { type: 'openSession', sessionId } }`
+- `feed` 的行级动作 `rowAction`：`{ type: 'openSession', sessionId: '{{row.id}}' }`
+  - 只有 `feed` 能写，只允许 `openSession`（`ROW_ACTION_TYPES`）；`{{row.字段}}` 只在 `rowAction` 里有意义
+  - 定位 `view.children.<i>.rowAction`、`popups.<id>.view.children.<i>.rowAction`
+  - 请求 `POST /cards/:id/actions/run`，body `{ where, row: '<这一行的 id>' }`。只传 id、不传序号：列表随时会重新排序，按序号找会跳到别的会话。宿主用当前数据展开该组件的 `items`，按 id 找到这一行再展开动作；找不到返回 `{ ok: false, message: '列表已更新，请再点一次' }`
+  - 没有 `id` 的行不可点；行可点时标题不再渲染成链接；`row.running === true` 的行显示「运行中」标记
+- 页面打开会话前先看宿主的会话列表：已归档、不存在时给轻提示，不切走主区
+- 卡片正文超出时在卡片内滚动
+
+任务：
+
+- [x] 宿主端、共用逻辑、skill 与 `.docs` 文档（`m10-host`）
+- [x] 页面端（`m10-client`）
+- [ ] 复核、全量测试、合并、重载宿主后真实验证、推送

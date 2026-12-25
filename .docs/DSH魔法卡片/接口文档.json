@@ -582,7 +582,7 @@
           "动作与授权"
         ],
         "summary": "点击卡片",
-        "description": "执行卡片的 onClick，trigger 记为 click。请求体可省略。onClick 为页面端动作（detail、link、refresh、popup）时只回一条指令 { client }，由页面执行；其中 detail、refresh、popup 不依赖宿主展开模板，页面可以不请求本接口直接执行。popup 指向的弹窗不存在（老数据）时返回 { ok: false, message: \"弹窗不存在：…\" }。点击带 action 的组件不走本接口，见 /cards/{id}/actions/run。",
+        "description": "执行卡片的 onClick，trigger 记为 click。请求体可省略。onClick 为页面端动作（detail、link、refresh、popup、openSession）时只回一条指令 { client }，由页面执行；其中 detail、refresh、popup 不依赖宿主展开模板，页面可以不请求本接口直接执行。popup 指向的弹窗不存在（老数据）时返回 { ok: false, message: \"弹窗不存在：…\" }。点击带 action 的组件不走本接口，见 /cards/{id}/actions/run。",
         "parameters": [
           {
             "name": "id",
@@ -652,7 +652,7 @@
           "动作与授权"
         ],
         "summary": "执行一处动作",
-        "description": "按定位执行卡片上的某个动作：点击带 action 的组件（卡片正文或弹窗里的任意组件，不只是按钮）、规则编辑里的试跑。trigger 记为 test。该处是页面端动作（detail、link、refresh、popup）时只回一条指令 { client }，四种形态见 ActionResult；宿主端动作照常过授权闸门，未授权时返回 pending: true。where 不是字符串、或卡片上没有这个动作（含指向数据源、自定义 HTML 视图的定位）时返回 400。",
+        "description": "按定位执行卡片上的某个动作：点击带 action 的组件（卡片正文或弹窗里的任意组件，不只是按钮）、规则编辑里的试跑。trigger 记为 test。也用于点击 feed 的某一行（行级动作 rowAction，另带 row）。该处是页面端动作（detail、link、refresh、popup、openSession）时只回一条指令 { client }，五种形态见 ActionResult；宿主端动作照常过授权闸门，未授权时返回 pending: true。where 不是字符串、或卡片上没有这个动作（含指向数据源、自定义 HTML 视图的定位）、行级动作没带 row、其他动作带了 row 时返回 400。",
         "parameters": [
           {
             "name": "id",
@@ -674,6 +674,12 @@
                   "where": {
                     "type": "string",
                     "description": "动作的定位：onClick、rules.<规则id>.actions.<序号>、view.children.<序号>.action（卡片正文里第几个组件上的动作）、popups.<弹窗id>.view.children.<序号>.action（弹窗里第几个组件上的动作）。序号从 0 开始；弹窗用它的 id 而不是序号"
+                  },
+                  "row": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "被点那一行的 id（String(row.id)）。where 以 .rowAction 结尾（feed 的行级动作：view.children.<序号>.rowAction、popups.<弹窗id>.view.children.<序号>.rowAction）时必填，其他定位不能带，否则返回 400。宿主用当前数据展开该组件的 items 按 id 找到这一行，不使用页面传来的其他内容；找不到时返回 { ok: false, message: \"列表已更新，请再点一次\" }"
                   }
                 },
                 "required": [
@@ -2597,6 +2603,7 @@
               "link",
               "refresh",
               "popup",
+              "openSession",
               "session",
               "notify",
               "webhook",
@@ -2607,13 +2614,17 @@
           "popup": {
             "type": "string",
             "description": "仅 popup 动作，必填：要打开的弹窗 id，必须是这张卡片 popups 里存在的 id；写死，不参与模板。不存在时校验失败，错误路径为 <动作路径>.popup"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "仅 openSession 动作，必填：要打开的会话 id，可含模板；在 feed 的 rowAction 里写 {{row.id}}。为空时校验失败，错误路径为 <动作路径>.sessionId"
           }
         },
         "required": [
           "type"
         ],
         "additionalProperties": true,
-        "description": "动作对象，九种：detail、link、refresh、popup 由页面执行（页面端动作），session、notify、webhook、email、command 由宿主执行。refresh 没有其他字段（{ \"type\": \"refresh\" }，立即刷新这张卡片的全部数据源，走手动刷新接口与节流）；popup 形如 { \"type\": \"popup\", \"popup\": \"<弹窗 id>\" }。用在 onClick、任意组件的 action（卡片正文与弹窗里）、规则的 actions 上。各类型的其余字段见 卡片规格.md 第 8 节"
+        "description": "动作对象，十种：detail、link、refresh、popup、openSession 由页面执行（页面端动作），session、notify、webhook、email、command 由宿主执行。refresh 没有其他字段（{ \"type\": \"refresh\" }，立即刷新这张卡片的全部数据源，走手动刷新接口与节流）；popup 形如 { \"type\": \"popup\", \"popup\": \"<弹窗 id>\" }。用在 onClick、任意组件的 action（卡片正文与弹窗里）、规则的 actions 上。各类型的其余字段见 卡片规格.md 第 8 节"
       },
       "Source": {
         "type": "object",
@@ -2702,7 +2713,7 @@
             "items": {
               "$ref": "#/components/schemas/Action"
             },
-            "description": "至少一个；只能是 session、notify、webhook、email、command（四种页面端动作 detail、link、refresh、popup 校验失败，错误路径为 rules.<下标>.actions.<下标>.type）"
+            "description": "至少一个；只能是 session、notify、webhook、email、command（五种页面端动作 detail、link、refresh、popup、openSession 校验失败，错误路径为 rules.<下标>.actions.<下标>.type）"
           },
           "cooldownMin": {
             "type": "number",
@@ -2884,7 +2895,15 @@
                       "$ref": "#/components/schemas/Action"
                     }
                   ],
-                  "description": "可选。任意组件都可以带（不只是 button）：点击这个组件时执行，九种动作都允许，与 onClick 走同一套校验，错误路径为 view.children.<序号>.action…（弹窗里为 popups.<序号>.view.children.<序号>.action…）。点带 action 的组件不再触发卡片的 onClick"
+                  "description": "可选。任意组件都可以带（不只是 button）：点击这个组件时执行，十种动作都允许，与 onClick 走同一套校验，错误路径为 view.children.<序号>.action…（弹窗里为 popups.<序号>.view.children.<序号>.action…）。点带 action 的组件不再触发卡片的 onClick"
+                },
+                "rowAction": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Action"
+                    }
+                  ],
+                  "description": "可选，只有 feed 组件能写：点列表的某一行时执行，类型只能是 openSession，{{row.字段}} 指被点的那一行。错误路径为 view.children.<序号>.rowAction…（弹窗里为 popups.<序号>.view.children.<序号>.rowAction…）"
                 }
               },
               "additionalProperties": true
@@ -3162,7 +3181,7 @@
         ]
       },
       "ActionResult": {
-        "description": "动作的执行结果。页面端动作（detail、link、refresh、popup）只回 client，四种指令：{ client: { type: \"detail\" } }、{ client: { type: \"link\", url, target } }、{ client: { type: \"refresh\" } }、{ client: { type: \"popup\", popup: \"<弹窗 id>\" } }；宿主端动作回 ok / message。popup 指向的弹窗不存在（老数据）时回 { ok: false, message: \"弹窗不存在：…\" }。动作自身的失败也是 HTTP 200、code 0",
+        "description": "动作的执行结果。页面端动作（detail、link、refresh、popup、openSession）只回 client，五种指令：{ client: { type: \"openSession\", sessionId } }、{ client: { type: \"detail\" } }、{ client: { type: \"link\", url, target } }、{ client: { type: \"refresh\" } }、{ client: { type: \"popup\", popup: \"<弹窗 id>\" } }；宿主端动作回 ok / message。popup 指向的弹窗不存在（老数据）时回 { ok: false, message: \"弹窗不存在：…\" }。动作自身的失败也是 HTTP 200、code 0",
         "oneOf": [
           {
             "type": "object",
@@ -3176,7 +3195,8 @@
                       "detail",
                       "link",
                       "refresh",
-                      "popup"
+                      "popup",
+                      "openSession"
                     ]
                   },
                   "url": {
@@ -3194,6 +3214,10 @@
                   "popup": {
                     "type": "string",
                     "description": "popup：要打开的弹窗 id（宿主已核对它在这张卡片的 popups 里）"
+                  },
+                  "sessionId": {
+                    "type": "string",
+                    "description": "openSession：要打开的会话 id（宿主已展开模板并核对写法，不保证会话存在）"
                   }
                 },
                 "required": [
