@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Magic Cards",
-    "description": "Opens a card board from the Magic cards entry in the left sidebar: cards are created and changed by the AI in a session and support scheduled refresh, conditional alerts, and click actions; local commands, local files, outbound destinations, and custom HTML take effect only after you approve them.",
+    "description": "Click \"Magic cards\" in the left sidebar to open the card board. Click \"New card\", describe what you want to see or pick a template, then click \"Create\": the AI confirms the details in a new session and puts the card on the board; to change a card, right-click it and choose \"Edit with AI\" or \"Settings\". Card data can come from system information, web pages and APIs, feeds, local files, local commands, browser scraping, and AI refresh, with scheduled refresh, conditional alerts, and click actions. Local commands, local files, outbound destinations, sites for browser scraping, uses of secrets, and custom HTML take effect only after you approve them: when a card shows \"Needs approval\", click it, review the content, and approve. The sessions that create or change cards, AI refreshes, and AI sessions started by alerts use model quota; when the plugin is turned off, refreshes and alerts stop, and cards and settings are kept.",
     "detail": "docs/DETAIL.md"
   }
 }
