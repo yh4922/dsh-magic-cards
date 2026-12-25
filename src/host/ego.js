@@ -1,5 +1,5 @@
 /*
- * @Description: EGO lite 浏览器抓取后端：定位命令行、判断浏览器是否在运行、组装固定脚本、全局串行队列、整体超时与任务空间清理。只跑内置的两段脚本，选择器是数据不是代码
+ * @Description: EGO lite 浏览器抓取后端：定位命令行、判断浏览器是否在运行、组装固定脚本、全局串行队列、整体超时与任务空间清理、站点核对（打开前：要打开的地址必须在调用方交代的、用户确认过的站点上；打开后：页面最终停在别的站点时丢弃数据）。只跑内置的两段脚本，选择器是数据不是代码
  * @Author: Yohann
  * @Date: 2026-12-24 20:20:00
  * @FilePath: /src/host/ego.js
@@ -32,6 +32,15 @@ export const TEXT_NEED_INSTALL = '需要安装 EGO lite'
 export const TEXT_NOT_RUNNING = '浏览器未运行，已跳过'
 export const TEXT_RUNNING_UNKNOWN = '无法确认浏览器是否在运行，已跳过'
 export const TEXT_QUEUE_FULL = '浏览器抓取排队已满，已跳过本次'
+/** 落点校验没过时的报错前缀，后面跟着页面最终所在的源 */
+export const TEXT_REDIRECTED = '页面跳转到了未确认的站点：'
+export const TEXT_LANDING_UNKNOWN = '无法确认页面最终停在哪个站点，已丢弃抓到的数据'
+/** 调用方没有交代用户确认过的站点：不知道该核对什么，就不打开 */
+export const TEXT_NO_TARGET = '没有经用户确认的站点，已拒绝打开页面'
+/** 即将交给浏览器的地址不在用户确认过的站点上 */
+export const TEXT_TARGET_MISMATCH = '要打开的地址与用户确认过的站点不一致，已拒绝打开页面'
+/** 在串行队列里等着的时候，站点的确认被撤销了 */
+export const TEXT_REVOKED = '站点的确认已被撤销，已跳过'
 
 const PROBE_TIMEOUT_MS = 5000
 const LIST_DEFAULT = 50
@@ -170,6 +179,20 @@ export function normalizeScrapeConfig (config) {
   }
   if (config.waitFor !== undefined && config.waitFor !== null && config.waitFor !== '') input.waitFor = selectorOf(config.waitFor, 'waitFor')
   return { input, limits }
+}
+
+/**
+ * 一个页面地址的源（协议 + 主机 + 端口）
+ * @param {unknown} url
+ * @returns {string | null} 不是 http / https 地址（about:blank、浏览器的错误页……）时为 null
+ */
+export function originOf (url) {
+  try {
+    const parsed = new URL(String(url ?? ''))
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null
+  } catch {
+    return null
+  }
 }
 
 /** 文件是否存在且是普通文件 */
@@ -343,17 +366,32 @@ export function createEgo ({
   /**
    * 抓取一次：清残留 → 抓取 → 无论成败再清理。
    * 找不到命令行抛「不可用」，浏览器没开、排队已满抛「跳过」，这两类都不算失败；页面打不开、等不到元素、超时才是失败。
+   * 站点核对：target 是调用方（调度器、试跑）核对过授权的那个站点，必须显式给出，这里不从地址自己推一个出来——
+   * 推出来的永远和地址「一致」，判定站点的逻辑一旦被骗过去，这里就什么都拦不住。
+   * 打开之前，即将交给浏览器的那个地址字符串的源必须等于 target，不等就不打开；没给 target 同样不打开。
+   * 落点校验：用户确认过的是「打开这个站点」。页面最终停在了别的源上（登录跳转、被重定向到别处）时，
+   * 抓到的内容属于那个没被确认的站点，整份丢弃并报错；报错里只带那个站点的源，不带完整地址（查询串里可能有令牌）
    * @param {unknown} config browser 数据源的配置
-   * @param {{ signal?: AbortSignal, task?: { cardId?: string, sourceId?: string } }} [options]
+   * @param {{ signal?: AbortSignal, task?: { cardId?: string, sourceId?: string }, target?: string, permit?: () => boolean }} [options]
+   *   target 为用户确认过的站点（源字符串）；permit 在轮到这一次、真正打开页面之前再问一遍「还允许吗」，返回的不是 true 就跳过
    * @returns {Promise<Record<string, unknown>>} 按 extract 的键给出的数据
    */
-  async function scrape (config, { signal, task } = {}) {
+  async function scrape (config, { signal, task, target, permit } = {}) {
     const { input, limits } = normalizeScrapeConfig(config)
+    if (typeof target !== 'string' || target === '') throw new Error(TEXT_NO_TARGET)
+    // input.url 就是原样内嵌进脚本、交给 page.goto 的那个字符串：按浏览器的解析方式取它的源
+    const heading = originOf(input.url)
+    if (heading !== target) {
+      log('ego.scrape.blocked', { space: spaceName(task), expected: target, heading })
+      throw new Error(TEXT_TARGET_MISMATCH)
+    }
     if (disabled) throw unavailableError('浏览器抓取在当前环境已停用')
     if (!locate().found) throw unavailableError(TEXT_NEED_INSTALL)
     const space = spaceName(task)
     return enqueue(async () => {
       if (signal?.aborted) throw new Error('已取消')
+      // 排队可能等上几分钟：这期间用户撤销了这个站点的确认，就不该再带着他的登录态去打开它
+      if (typeof permit === 'function' && permit() !== true) throw skipError(TEXT_REVOKED)
       // 轮到自己时再定位一次：排队期间用户可能改了设置
       const exe = locate()
       if (!exe.found) throw unavailableError(TEXT_NEED_INSTALL)
@@ -378,6 +416,11 @@ export function createEgo ({
         throw new Error(`浏览器没有返回结果（退出码 ${outcome.code ?? '未知'}）${tail ? `：${tail}` : ''}`)
       }
       if (result.ok !== true) throw new Error(`浏览器抓取失败：${messageOf(result.error?.message ?? '未知错误')}`)
+      const landed = originOf(result.url)
+      if (landed === null || landed !== target) {
+        log('ego.scrape.redirected', { space, expected: target, landed })
+        throw new Error(landed === null ? TEXT_LANDING_UNKNOWN : `${TEXT_REDIRECTED}${landed}`)
+      }
       const data = isPlainObject(result.data) ? result.data : {}
       for (const key of Object.keys(limits)) {
         if (Array.isArray(data[key]) && data[key].length > limits[key]) data[key] = data[key].slice(0, limits[key])

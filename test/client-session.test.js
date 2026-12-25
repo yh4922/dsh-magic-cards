@@ -400,7 +400,18 @@ test('sessionBody：新建带描述与模板，改卡带卡片 id；描述去空
   assert.deepEqual(sessionBody({ kind: 'modify', cardId: 'c_1' }), { kind: 'modify', cardId: 'c_1' })
 })
 
-test('接口：GET /templates 与 POST /sessions 的请求形态', async () => {
+test('sessionBody：选了具体模型才带 model，跟随 DSH 默认时不带；新建与改卡都可以带', () => {
+  const model = { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' }
+  assert.deepEqual(sessionBody({ kind: 'create', prompt: '做一张卡片', template: 'web', projectId: 'ws_1', model }), { kind: 'create', prompt: '做一张卡片', template: 'web', projectId: 'ws_1', model })
+  assert.deepEqual(sessionBody({ kind: 'modify', cardId: 'c_1', model: { provider: 'deepseek', id: 'deepseek-lite' } }), { kind: 'modify', cardId: 'c_1', model: { provider: 'deepseek', id: 'deepseek-lite' } }, '没有强度档位的模型不带 effort')
+  assert.deepEqual(sessionBody({ kind: 'create', prompt: 'x', model: { provider: 'p', id: 'm', effort: null, label: '多余的字段' } }), { kind: 'create', prompt: 'x', model: { provider: 'p', id: 'm' } }, '只带宿主认的三个字段')
+  assert.notEqual(sessionBody({ kind: 'create', prompt: 'x', model }).model, model, '请求体里是副本')
+  for (const none of [null, undefined, '', 'deepseek-chat', [], {}, { provider: 'p' }, { id: 'm' }, { provider: '', id: 'm' }, { provider: 'p', id: 7 }]) {
+    assert.deepEqual(sessionBody({ kind: 'create', prompt: 'x', model: none }), { kind: 'create', prompt: 'x' }, JSON.stringify(none))
+  }
+})
+
+test('接口：GET /templates、GET /models 与 POST /sessions 的请求形态', async () => {
   const calls = []
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init })
@@ -411,6 +422,10 @@ test('接口：GET /templates 与 POST /sessions 的请求形态', async () => {
   assert.deepEqual([calls[0].url, calls[0].init.method, calls[0].init.body], ['/api/dsh-magic-cards/templates', 'GET', undefined])
   assert.deepEqual([calls[1].url, calls[1].init.method, calls[1].init.headers['content-type']], ['/api/dsh-magic-cards/sessions', 'POST', 'application/json'])
   assert.deepEqual(JSON.parse(calls[1].init.body), { kind: 'modify', cardId: 'c_1' })
+  await api.listModels()
+  assert.deepEqual([calls[2].url, calls[2].init.method, calls[2].init.body], ['/api/dsh-magic-cards/models', 'GET', undefined])
+  await api.createSession({ kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' } })
+  assert.deepEqual(JSON.parse(calls[3].init.body), { kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' } })
 })
 
 const cardOf = (id, extra = {}) => ({ id, title: `卡片 ${id}`, tags: [], hidden: false, pinned: false, layout: { x: 1, y: 1, w: 3, h: 2 }, sources: [], onClick: { type: 'detail' }, createdAt: '2026-12-24T10:00:00.000Z', createdBy: 'user', ...extra })
@@ -518,6 +533,52 @@ test('操作：导航后的提示只在看板还显示着时出现；已发出�
   stay.store.setViewing(Date.now())
   assert.deepEqual(await stay.actions.startAiSession({ kind: 'create', prompt: 'x' }), { ok: true })
   assert.equal(stay.toast().text, '会话已创建并开始处理，但没能自动跳转，请从会话列表里打开它')
+})
+
+test('操作：选了模型 —— 请求体带 model；没能指定上或走了草稿退路时如实提示，指定成功时不打扰', async () => {
+  const model = { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' }
+  const done = { status: 'navigated', notice: null, steps: [], sessionId: 's_1', draft: '', canOpen: true }
+  const input = { kind: 'create', prompt: '看一下 CPU', model }
+
+  // 指定成功：请求体带上 model，宿主的结果原样交给导航，没有任何提示
+  const applied = setup({ session: { sessionId: 's_1', sent: true, draft: 'd', cwd: 'D:/cards', modelApplied: true }, plan: done })
+  applied.store.setViewing(Date.now())
+  assert.deepEqual(await applied.actions.startAiSession(input), { ok: true })
+  assert.deepEqual(applied.calls[0], ['createSession', { kind: 'create', prompt: '看一下 CPU', model }])
+  assert.equal(applied.calls[1][1].modelApplied, true)
+  assert.equal(applied.toast(), null)
+
+  // 跟随默认：不带 model，宿主的结果里也没有 modelApplied，不提示
+  const follow = setup({ session: { sessionId: 's_1', sent: true, draft: 'd' }, plan: done })
+  follow.store.setViewing(Date.now())
+  await follow.actions.startAiSession({ kind: 'create', prompt: '看一下 CPU', model: null })
+  assert.deepEqual(follow.calls[0], ['createSession', { kind: 'create', prompt: '看一下 CPU' }])
+  assert.equal(follow.toast(), null)
+
+  // 没指定上：会话照常发起（对话框照常关），提示里带着宿主给的原因，停留得久一些
+  const failed = setup({ session: { sessionId: 's_1', sent: true, draft: 'd', modelApplied: false, modelNote: '当前 DSH 版本不支持为插件发起的会话指定模型，将使用默认模型' }, plan: done })
+  failed.store.setViewing(Date.now())
+  assert.deepEqual(await failed.actions.startAiSession({ kind: 'modify', cardId: 'a', model }), { ok: true })
+  assert.equal(failed.toast().text, '未能指定模型，已按默认模型发起（当前 DSH 版本不支持为插件发起的会话指定模型，将使用默认模型）')
+  assert.equal(failed.toast().duration, 8000)
+
+  // 看板已经卸载（主区切到会话了）：不往单例仓库里留提示
+  const gone = setup({ session: { sessionId: 's_1', sent: true, draft: 'd', modelApplied: false }, plan: done })
+  assert.deepEqual(await gone.actions.startAiSession(input), { ok: true })
+  assert.equal(gone.toast(), null)
+
+  // 草稿退路：填草稿的提示后面接着说明模型的事
+  const filled = setup({ session: { sessionId: 's_2', sent: false, draft: 'd', modelApplied: true }, plan: { status: 'navigated', notice: 'navDraftFilled', steps: [], sessionId: 's_2', draft: 'd', canOpen: true } })
+  filled.store.setViewing(Date.now())
+  assert.deepEqual(await filled.actions.startAiSession(input), { ok: true })
+  assert.equal(filled.toast().text, `已填入输入框，按回车发送 ${zh.modelDraftFallback}`)
+
+  // 需要手动发送：同一条提示里一并说明
+  const manual = setup({ session: { sessionId: null, sent: false, draft: 'd', modelApplied: false, modelNote: '会话没有建成，模型未指定' }, plan: res => planNavigation(res, {}) })
+  const result = await manual.actions.startAiSession(input)
+  assert.equal(result.ok, false)
+  assert.equal(result.manual.notice, 'navManualNoSession')
+  assert.equal(manual.toast().text, '没能自动打开会话。请复制下面的内容，新建一个会话后粘贴发送。 未能指定模型，已按默认模型发起（会话没有建成，模型未指定）')
 })
 
 test('操作：复制首条消息、手动打开会话、模板只拉一次、让 AI 修改的入口', async () => {

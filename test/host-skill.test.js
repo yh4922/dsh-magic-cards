@@ -11,12 +11,13 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { normalizeAiConfig } from '../src/host/airun.js'
 import { createCardService } from '../src/host/cards.js'
-import { normalizeScrapeConfig } from '../src/host/ego.js'
+import { normalizeScrapeConfig, TEXT_REDIRECTED } from '../src/host/ego.js'
+import { BROWSER_PENDING_TEXT } from '../src/host/scheduler.js'
 import { findSecretIssues } from '../src/host/secretlint.js'
 import { REFERENCE_TOPICS, SKILL_NAME, loadSkill, parseSkillFile, readReference, registerSkill, skillDir } from '../src/host/skill.js'
 import { createCardStore } from '../src/host/store.js'
 import { createTools } from '../src/host/tools.js'
-import { CARD_MAX_H, GRID_COLS, HISTORY_DEFAULT, HISTORY_MAX, MIN_INTERVAL_SEC, RULE_DEPTH_MAX, TITLE_MAX, VIEW_CHILDREN_MAX } from '../src/shared/limits.js'
+import { CARD_MAX_H, GRID_COLS, HISTORY_DEFAULT, HISTORY_MAX, MIN_INTERVAL_SEC, POPUPS_MAX, RULE_DEPTH_MAX, TITLE_MAX, VIEW_CHILDREN_MAX } from '../src/shared/limits.js'
 import { CONDITION_OPS } from '../src/shared/rules.js'
 import { ACTION_TYPES, COLORS, PARAM_TYPES, SKINS, SOURCE_TYPES, WIDGET_TYPES, normalizeCard, validateCard } from '../src/shared/spec.js'
 import { collectRefs, renderDeep } from '../src/shared/template.js'
@@ -126,8 +127,8 @@ test('skill：参考资料里的每个 JSON 代码块都能解析', () => {
 
 test('skill：完整示例逐个通过规格校验与明文密钥检查，引用都指向存在的数据源与参数', () => {
   const list = examples()
-  assert.equal(list.length, 10, 'SKILL.md 里写的是十张完整卡片，增减示例时两边一起改')
-  assert.ok(loadSkill().content.includes('十张完整卡片'))
+  assert.equal(list.length, 12, 'SKILL.md 里写的是十二张完整卡片，增减示例时两边一起改')
+  assert.ok(loadSkill().content.includes('十二张完整卡片'))
   for (const spec of list) {
     const label = `示例「${spec.title}」`
     const card = normalizeCard(spec)
@@ -141,13 +142,13 @@ test('skill：完整示例逐个通过规格校验与明文密钥检查，引用
 
     const sourceIds = card.sources.map(source => source.id)
     const paramKeys = card.params.schema.map(item => item.key)
-    for (const ref of collectRefs({ view: card.view, sources: card.sources, onClick: card.onClick, rules: card.rules })) {
+    for (const ref of collectRefs({ view: card.view, popups: card.popups, sources: card.sources, onClick: card.onClick, rules: card.rules })) {
       const [root, key] = ref.split('.')
       if (root === 'params' || root === 'secret') assert.ok(paramKeys.includes(key), `${label} 引用了未声明的参数 ${ref}`)
       else assert.ok(sourceIds.includes(root), `${label} 引用了不存在的数据源 ${ref}`)
     }
-    // 图表读历史的序列，对应的数据源必须声明了要记录这个字段
-    for (const child of card.view.children) {
+    // 图表读历史的序列，对应的数据源必须声明了要记录这个字段（卡片正文与弹窗里的组件都查；自定义页面没有组件）
+    for (const child of [card.view, ...card.popups.map(popup => popup.view)].flatMap(view => view.children ?? [])) {
       for (const series of Array.isArray(child.series) ? child.series : []) {
         if (typeof series.from !== 'string') continue
         const [id, ...rest] = series.from.split('.')
@@ -169,15 +170,50 @@ test('skill：完整示例逐个通过规格校验与明文密钥检查，引用
 
   // 要求覆盖的几类卡片
   const has = predicate => list.some(predicate)
+  const children = spec => spec.view?.children ?? []
   assert.ok(has(spec => spec.sources?.some(source => source.type === 'system' && source.history)), '缺少带历史曲线的系统监控示例')
   assert.ok(has(spec => spec.sources?.some(source => ['http', 'html'].includes(source.type)) && spec.rules?.some(rule => rule.when.changed)), '缺少带变化告警的网页或接口监控示例')
-  assert.ok(has(spec => spec.sources?.some(source => source.type === 'rss') && spec.view.children.some(child => child.type === 'feed')), '缺少 RSS 列表示例')
-  assert.ok(has(spec => spec.view.children.some(child => child.type === 'clock' && child.mode === 'countdown')), '缺少倒计时示例')
-  assert.ok(has(spec => spec.sources?.some(source => source.type === 'static') && spec.view.children.some(child => child.type === 'text')), '缺少便签示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'rss') && children(spec).some(child => child.type === 'feed')), '缺少 RSS 列表示例')
+  assert.ok(has(spec => children(spec).some(child => child.type === 'clock' && child.mode === 'countdown')), '缺少倒计时示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'static') && children(spec).some(child => child.type === 'text')), '缺少便签示例')
   assert.ok(has(spec => spec.params?.schema?.some(item => item.type === 'secret')), '缺少演示密钥参数的示例')
-  assert.ok(has(spec => spec.sources?.some(source => source.type === 'file' && source.config.mode === 'images') && spec.skin === 'image' && spec.view.children.some(child => child.type === 'image')), '缺少相册示例')
+  assert.ok(has(spec => spec.sources?.some(source => source.type === 'file' && source.config.mode === 'images') && spec.skin === 'image' && children(spec).some(child => child.type === 'image')), '缺少相册示例')
   assert.ok(has(spec => spec.sources?.some(source => source.type === 'browser' && source.config.waitFor)), '缺少浏览器抓取示例')
   assert.ok(has(spec => spec.sources?.some(source => source.type === 'ai' && Array.isArray(source.config.fields))), '缺少 AI 摘要示例')
+  // 相册 + 弹窗：点击打开大尺寸弹窗，弹窗里用同一份数据轮播完整的图片
+  assert.ok(has(spec => spec.onClick?.type === 'popup' && spec.popups?.some(popup => popup.id === spec.onClick.popup && popup.size === 'lg' &&
+    popup.view.children.some(child => child.type === 'image' && child.fit === 'contain' && child.items === children(spec).find(item => item.type === 'image')?.items))), '缺少点击打开弹窗看大图的相册示例')
+  // 自定义页面：带一个只靠属性就能触发刷新的图标
+  assert.ok(has(spec => spec.view?.type === 'html' && spec.view.html.includes('data-mcx-action="refresh"') && spec.view.html.includes("addEventListener('mcx:data'")), '缺少带刷新图标的自定义页面示例')
+})
+
+test('skill：文档写清了点击的三层、弹窗与自定义页面里能触发的四个动词，以及浏览器抓取按站点授权', () => {
+  const card = readReference('card')
+  const widgets = readReference('widgets')
+  const sources = readReference('sources')
+  const skill = loadSkill().content
+  // 点击的三层与弹窗
+  for (const keyword of ['卡片的 `onClick`', '组件上的 `action`', '自定义 HTML 里的元素', '`popups`', '同一份数据', '`sm`', '`md`', '`lg`', `最多 ${POPUPS_MAX} 个`]) {
+    assert.ok(card.includes(keyword), `卡片规格缺少关于「${keyword}」的说明`)
+  }
+  assert.ok(widgets.includes('任何组件都可以多写一个 `action` 属性'))
+  // 自定义页面里的点击写法：属性与脚本两种，四个动词一个不少，并说明为什么别的不行
+  for (const text of [card, skill]) {
+    for (const keyword of ['data-mcx-action', 'popup:<弹窗 id>', 'mcx.refresh()', 'mcx.detail()', 'mcx.close()']) assert.ok(text.includes(keyword), `缺少 ${keyword}`)
+    assert.match(text, /mcx\.popup\('<(弹窗 )?id>'\)/)
+  }
+  for (const verb of ['refresh', 'detail', 'close']) assert.ok(card.includes(`data-mcx-action="${verb}"`), `卡片规格缺少 data-mcx-action="${verb}"`)
+  assert.ok(card.includes('data-mcx-action="popup:<弹窗 id>"'))
+  assert.match(card, /分辨不了某一条具体的请求是不是那次点击发出的/)
+  assert.match(card, /event\.preventDefault\(\)/)
+  assert.match(card, /点到没有标记的空白处时，执行卡片的 `onClick`/)
+  // 浏览器抓取按站点授权：状态文本、落点校验的报错、试跑要带 cardId
+  for (const keyword of ['浏览器抓取的站点待确认', '页面跳转到了未确认的站点', '`cardId`', 'needs-authorization', '浏览器抓取 → ']) {
+    assert.ok(sources.includes(keyword), `数据源参考缺少关于「${keyword}」的说明`)
+  }
+  assert.ok(sources.includes(BROWSER_PENDING_TEXT) && sources.includes(TEXT_REDIRECTED), '文档里的状态文本与代码一致')
+  assert.match(skill, /`browser`.*登录态.*确认/s)
+  assert.match(skill, /带 `cardId` 试跑/)
 })
 
 test('skill：组件参考末尾的完整示例也是合法卡片', () => {
@@ -200,12 +236,18 @@ test('skill：示例经创建工具都能真的建出卡片，互不重叠', asy
     assert.equal(result.title, spec.title)
   }
   const all = cards.list()
-  assert.equal(all.length, 10)
+  assert.equal(all.length, 12)
   assert.ok(all.every(item => item.card.createdBy === 'ai'))
   const command = all.find(item => item.card.sources.some(source => source.type === 'command'))
   assert.equal(command.runtime.pendingAuth[0].kind, 'command', '本机命令示例建好后处于待授权')
   const album = all.find(item => item.card.sources.some(source => source.config.mode === 'images'))
   assert.deepEqual(album.runtime.pendingAuth.map(item => [item.kind, item.where, item.value]), [['file', 'sources.pics', 'D:/Pictures/family']], '相册示例建好后目录待授权')
+  const site = all.find(item => item.card.sources.some(source => source.type === 'browser'))
+  assert.deepEqual(site.runtime.pendingAuth.map(item => [item.kind, item.where, item.target]), [['browser', 'sources.page', 'https://tickets.example.com']], '浏览器抓取示例建好后站点待确认')
+  const page = all.find(item => item.card.view.type === 'html')
+  assert.deepEqual(page.runtime.pendingAuth.map(item => [item.kind, item.where]), [['html', 'view']], '自定义页面示例建好后待确认')
+  const popup = all.find(item => item.card.popups.length > 0)
+  assert.deepEqual([popup.card.onClick, popup.card.popups.map(item => [item.id, item.size])], [{ type: 'popup', popup: 'big' }, [['big', 'lg']]])
 })
 
 test('skill：registerSkill 把名称、描述、正文与资源目录交给宿主，卸载时注销', () => {

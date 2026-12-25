@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除、宿主列出的使用位置及其确认状态、填写时一并确认展示过的用法）、告警规则编辑、授权状态；保存时只提交改动过的字段
+ * @Description: 卡片设置抽屉：通用项（含关联项目）与点击动作、外观与刷新（AI 刷新的用量提示）、自定义内容的说明与源码、只读的弹窗列表与预览、按参数定义动态生成的表单（含密钥的设置 / 更换 / 清除、宿主列出的使用位置及其确认状态、填写时一并确认展示过的用法）、告警规则编辑、授权状态；保存时只提交改动过的字段
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/SettingsDrawer.jsx
@@ -10,6 +10,7 @@ import { COLORS, SKINS } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
 import { describeError, titleOf } from '../board/actions.js'
 import { hasAiSource } from '../board/model.js'
+import { popupBase } from '../board/popupModel.js'
 import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
@@ -23,7 +24,7 @@ import { ActionFields, AuthMark, RuleEditor } from './RuleEditor.jsx'
 import { fieldOptions, sourceOptions } from './ruleModel.js'
 import { secretConfirm, secretPlaces } from './secretModel.js'
 import { projectSelectOptions } from './sessionModel.js'
-import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
+import { addTag, checkPatch, formToPatch, isDirty, isSecretSet, mapServerErrors, popupRows, popupSelectOptions, selectOptions, SIZE_PRESETS, specToForm, validateForm } from './settingsModel.js'
 
 const NO_ERRORS = Object.freeze({ fields: {}, rest: [], message: null })
 const UNITS = ['s', 'm', 'h']
@@ -322,6 +323,8 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
   /**
    * 正在等用户确认的事；null 表示没在确认。
    * { kind: 'close' | 'ai' } 有未保存的改动时关闭抽屉 / 转去「让 AI 修改」；
+   * { kind: 'preview', popup } 有未保存的改动时去预览一个弹窗（弹窗会换掉这个抽屉）；
+   * { kind: 'test', resolve } 有未保存的改动时「测试」的动作要换掉这个抽屉（打开详情 / 弹窗 / 会话、AI 刷新前的确认框），resolve 把用户的选择交回操作集；
    * { kind: 'secret', key, label } 清除一个密钥；{ kind: 'revoke', item } 撤销一项授权；
    * { kind: 'auth' } 授权确认对话框（叠在抽屉上面，关掉后回到抽屉，没保存的改动还在）
    */
@@ -333,6 +336,8 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
   const refocusAdd = useRef(false)
   /** 关闭抽屉的函数定义在下面（要用到表单状态），这里先留个位置给按键兜底用 */
   const closeRef = useRef(() => {})
+  /** 此刻有没有未保存的改动：「测试」的结果是异步回来的，那时要看的是最新的表单而不是点按钮那一刻的 */
+  const dirtyRef = useRef(false)
   useOverlayFocus(ref)
   useOverlayKeys(ref, () => closeRef.current())
   useEffect(() => {
@@ -350,6 +355,7 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
   }
 
   const dirty = isDirty(base, form)
+  dirtyRef.current = dirty
   const local = validateForm(base, form)
   // 套上未保存改动的规格，只用来提示「这些修改保存后会多出哪些密钥用法」；表单填到一半转换不出来时就按已保存的算
   let draft = card
@@ -389,6 +395,23 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
     if (saving) return
     if (dirty) setConfirming({ kind: 'ai' })
     else actions.requestAiModify(id)
+  }
+
+  /** 「预览」打开的就是真的弹窗，它同样会换掉这个抽屉：有没保存的改动时先问一句 */
+  const requestPreview = popup => {
+    if (saving) return
+    if (dirty) setConfirming({ kind: 'preview', popup })
+    else actions.openPopup(id, popup)
+  }
+
+  /**
+   * 「测试」一个动作，结果是会换掉这个抽屉的页面端动作时由操作集来问这一句：没有未保存的改动就直接放行，
+   * 有就弹出与「预览」同一个放弃确认，用户选了再继续
+   * @returns {boolean | Promise<boolean>} 是否可以离开抽屉
+   */
+  const leaveForTest = () => {
+    if (!dirtyRef.current) return true
+    return new Promise(resolve => setConfirming({ kind: 'test', resolve }))
   }
 
   async function save () {
@@ -446,7 +469,7 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
   if (!sizeOptions.some(option => option.value === sizeValue)) sizeOptions.push({ value: sizeValue, label: t('sizeLabel', { name: t('size_custom'), w: form.w, h: form.h }) })
 
   let confirm = null
-  if (confirming?.kind === 'close' || confirming?.kind === 'ai') {
+  if (confirming?.kind === 'close' || confirming?.kind === 'ai' || confirming?.kind === 'preview' || confirming?.kind === 'test') {
     confirm = (
       <ConfirmDialog
         title={t('discardTitle')}
@@ -454,8 +477,19 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
         confirmLabel={t('discardConfirm')}
         cancelLabel={t('discardCancel')}
         danger
-        onConfirm={() => (confirming.kind === 'ai' ? actions.requestAiModify(id) : store.closeOverlay())}
-        onCancel={() => setConfirming(null)}
+        onConfirm={() => {
+          if (confirming.kind === 'ai') actions.requestAiModify(id)
+          else if (confirming.kind === 'preview') actions.openPopup(id, confirming.popup)
+          else if (confirming.kind === 'test') {
+            // 动作不一定真的换掉抽屉（比如它指向的弹窗已经不在了）：先把确认框收掉，再让操作集继续
+            setConfirming(null)
+            confirming.resolve(true)
+          } else store.closeOverlay()
+        }}
+        onCancel={() => {
+          setConfirming(null)
+          if (confirming.kind === 'test') confirming.resolve(false)
+        }}
       />
     )
   } else if (confirming?.kind === 'secret') {
@@ -489,6 +523,9 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
   } else if (confirming?.kind === 'auth') {
     confirm = <AuthDialog store={store} actions={actions} id={id} onClose={() => setConfirming(null)} />
   }
+
+  // 弹窗说的是已保存的规格（和授权状态一样）：列表、「打开弹窗」的可选项都按宿主手里的那一版
+  const popups = popupRows(card)
 
   return (
     <>
@@ -524,7 +561,7 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
                 <Select label={t('fieldProject')} value={form.projectId} options={projectSelectOptions(projects, form.projectId)} onChange={projectId => set({ projectId })} />
               </div>
             </div>
-            <ActionFields form={form.click} onChange={click => set({ click })} errors={errors} prefix='click' label={t('fieldOnClick')} granted={clickSaved && auth.get('onClick')?.state === 'granted'} />
+            <ActionFields form={form.click} onChange={click => set({ click })} errors={errors} prefix='click' label={t('fieldOnClick')} granted={clickSaved && auth.get('onClick')?.state === 'granted'} popups={popupSelectOptions(card, form.click.popup)} hasPopups={popups.length > 0} />
             {clickSaved && auth.has('onClick') && <div className='mc-row'><AuthMark auth={auth.get('onClick')} onAuth={openAuth} onRevoke={askRevoke} /></div>}
             <div className='mc-g2'>
               <div className='mc-f'>
@@ -614,6 +651,28 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
               <pre className='mc-raw' tabIndex={0} aria-label={t('htmlSource')}>{typeof base.view.html === 'string' ? base.view.html : ''}</pre>
             </div>
           )}
+          {popups.length > 0 && (
+            <div className='mc-sec'>
+              <h3>{t('secPopups')}</h3>
+              {/* 弹窗没有表单编辑：只读列出，改内容走「让 AI 修改」 */}
+              <p className='mc-sub mc-s12 mc-p0'>{t('popupsNote')}</p>
+              {popups.map(row => {
+                const where = popupBase(row.id)
+                return (
+                  <div key={row.id} className='mc-row'>
+                    {/* 标题来自卡片规格，只当纯文本显示 */}
+                    <span className='mc-ell' title={row.id}>{row.name}</span>
+                    <span className='mc-tag'>{t(`popupSize_${row.size}`)}</span>
+                    <span className='mc-tag'>{t(`popupKind_${row.kind}`)}</span>
+                    {/* 弹窗的自定义内容单独授权：状态标在它自己这一行 */}
+                    {auth.has(where) && <AuthMark auth={auth.get(where)} onAuth={openAuth} onRevoke={askRevoke} />}
+                    <span className='mc-sp' />
+                    <button className='mc-btn sm' type='button' disabled={saving} onClick={() => requestPreview(row.id)}>{t('popupPreview')}</button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
           {schema.length > 0 && (
             <div className='mc-sec'>
               <h3>{t('secParams')}{base.createdBy === 'ai' && <span className='mc-tag acc'>{t('paramsByAi')}</span>}</h3>
@@ -646,7 +705,7 @@ export function SettingsDrawer ({ store, actions, id, initial }) {
             auth={auth}
             onAuth={openAuth}
             onRevoke={askRevoke}
-            onTest={where => actions.testAction(id, where)}
+            onTest={where => actions.testAction(id, where, leaveForTest)}
           />
         </div>
         <div className='mc-wf'>

@@ -1,5 +1,5 @@
 /*
- * @Description: 建卡会话测试：模板清单与预设、首条消息的组装、宿主服务齐全 / 缺失 / 中途失败三种情况下的返回、对应的 HTTP 接口、自检的新用例，以及入口对可选服务的挂载与降级
+ * @Description: 建卡会话测试：模板清单与预设、首条消息的组装、宿主服务齐全 / 缺失 / 中途失败三种情况下的返回、带模型发起（指定成功、模型不在列表、指定不上仍然建卡）、对应的 HTTP 接口、自检的新用例，以及入口对可选服务的挂载与降级
  * @Author: Yohann
  * @Date: 2026-12-24 18:40:00
  * @FilePath: /test/host-sessions.test.js
@@ -14,6 +14,7 @@ import { after, test } from 'node:test'
 import { createCardService } from '../src/host/cards.js'
 import * as host from '../src/host/index.js'
 import { API_BASE } from '../src/host/meta.js'
+import { createModelCatalog, TEXT_NO_CATALOG, TEXT_UNSUPPORTED } from '../src/host/models.js'
 import { resolvePaths } from '../src/host/paths.js'
 import { createApiDispatcher } from '../src/host/routes.js'
 import { startSelfTest } from '../src/host/selftest.js'
@@ -337,6 +338,152 @@ test('launchCardSession：中途失败时带回已经得到的会话 id 与原�
   assert.ok(failures.every(item => typeof item.data.reason === 'string'))
 })
 
+/** 与宿主 modelController.catalog() 同形的目录：一个能调强度的模型，一个不能调的 */
+const CATALOG = {
+  default: { provider: 'deepseek', model: 'deepseek-chat' },
+  groups: [{
+    id: 'deepseek',
+    name: 'DeepSeek',
+    models: [
+      { id: 'deepseek-chat', name: 'DeepSeek V4', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }], defaultEffort: 'high' } },
+      { id: 'deepseek-lite', name: 'DeepSeek Lite' }
+    ]
+  }]
+}
+
+/**
+ * 在 fakeServices 的基础上补齐模型相关的宿主服务。所有调用记在同一个 calls 里，能看出先后。
+ * agent 传 null 表示取不到 Agent；catalog 传 null 表示没有模型目录服务
+ */
+function fakeModelHost ({ agent, catalog = CATALOG, sessionOptions } = {}) {
+  const fake = fakeServices(sessionOptions)
+  const { calls } = fake
+  const selected = []
+  const live = agent === undefined
+    ? { id: 's_new', model: { select: selection => { calls.push(['model.select', selection]); selected.push(selection) }, current: () => selected.at(-1) } }
+    : agent
+  const extra = {
+    modelController: catalog === null ? undefined : { catalog: async () => { calls.push(['models.catalog']); return catalog } },
+    llm: { resolveCallConfig: async config => { calls.push(['llm.resolveCallConfig', config]); return config } },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }), saveSelection: async next => { calls.push(['default.save', next]) } }
+  }
+  const controller = fake.ctx.get('sessionController')
+  controller.resolveAgent = async id => { calls.push(['session.resolveAgent', id]); return { agent: live } }
+  controller.selectModel = async request => { calls.push(['session.selectModel', request]); return { selected: request } }
+  const ctx = { get: name => fake.ctx.get(name) ?? extra[name] }
+  return { calls, ctx, selected }
+}
+
+test('launchCardSession：带模型且指定成功 —— 会话建好后、首条消息之前记到这个会话上，不动全局默认', async () => {
+  const { dir, cards, devlog, events } = setupCards()
+  const paths = { workspaceDir: path.join(dir, 'workspace') }
+  const host = fakeModelHost()
+  const marked = []
+  const launcher = createSessionLauncher({ ctx: host.ctx, paths, cards, devlog, models: createModelCatalog({ ctx: host.ctx, devlog }), onSession: id => marked.push(`${id}@${host.calls.length}`) })
+
+  const result = await launcher.launchCardSession({ kind: 'create', prompt: '看一下 CPU', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'low' } })
+  assert.deepEqual(Object.keys(result), ['sessionId', 'sent', 'draft', 'cwd', 'workspaceId', 'modelApplied'])
+  assert.deepEqual([result.sessionId, result.sent, result.modelApplied], ['s_new', true, true])
+  assert.equal(Object.hasOwn(result, 'modelNote'), false, '指定上了就没有说明')
+  assert.deepEqual(host.calls.map(call => call[0]), ['models.catalog', 'workspace.create', 'session.create', 'session.resolveAgent', 'llm.resolveCallConfig', 'model.select', 'session.prompt'])
+  assert.deepEqual(host.selected, [{ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' }])
+  assert.deepEqual(host.calls.find(call => call[0] === 'session.resolveAgent'), ['session.resolveAgent', 's_new'])
+  assert.deepEqual(marked, ['s_new@3'], '先给会话挂卡片工具，再指定模型')
+  assert.equal(host.calls.some(call => call[0] === 'session.selectModel' || call[0] === 'default.save'), false, '没有走会改全局默认模型的接口')
+  assert.equal(result.draft.includes('deepseek'), false, '模型不写进首条消息')
+  assert.deepEqual(events.filter(item => item.event === 'session.model').map(item => item.data), [{ sessionId: 's_new', provider: 'deepseek', model: 'deepseek-chat', effort: 'low', applied: true, note: null, readBack: { provider: 'deepseek', model: 'deepseek-chat', effort: 'low' } }])
+  assert.deepEqual(events.at(-1), { event: 'session.launch', data: { kind: 'create', sessionId: 's_new', sent: true, model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'low' }, modelApplied: true } })
+
+  // 改卡同样可以带；不能调强度的模型不带强度
+  const { card } = cards.create(sample())
+  const modify = await launcher.launchCardSession({ kind: 'modify', cardId: card.id, model: { provider: 'deepseek', id: 'deepseek-lite' } })
+  assert.deepEqual([modify.sent, modify.modelApplied], [true, true])
+  assert.deepEqual(host.selected.at(-1), { provider: 'deepseek', model: 'deepseek-lite' })
+
+  // 没带模型：返回值与调用都和原来一样
+  const before = host.calls.length
+  const plain = await launcher.launchCardSession({ kind: 'create', prompt: 'x' })
+  assert.deepEqual(Object.keys(plain), ['sessionId', 'sent', 'draft', 'cwd', 'workspaceId'])
+  assert.deepEqual(host.calls.slice(before).map(call => call[0]), ['workspace.create', 'session.create', 'session.prompt'])
+
+  // 模型已经记上、首条消息却没发出去：modelApplied 仍如实为 true，页面自己决定怎么提示
+  const flaky = fakeModelHost({ sessionOptions: { fail: ['prompt'] } })
+  const unsent = await createSessionLauncher({ ctx: flaky.ctx, paths, cards, devlog, models: createModelCatalog({ ctx: flaky.ctx }) }).launchCardSession({ kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-lite' } })
+  assert.deepEqual(Object.keys(unsent), ['sessionId', 'sent', 'draft', 'cwd', 'workspaceId', 'modelApplied', 'reason'])
+  assert.deepEqual([unsent.sent, unsent.sessionId, unsent.modelApplied], [false, 's_new', true])
+})
+
+test('launchCardSession：模型不在列表里、形状不对或用在提问会话上 —— 按入参错误拒绝，此时什么都还没做', async () => {
+  const { dir, cards, devlog } = setupCards()
+  const paths = { workspaceDir: path.join(dir, 'workspace') }
+  const host = fakeModelHost()
+  const launcher = createSessionLauncher({ ctx: host.ctx, paths, cards, devlog, models: createModelCatalog({ ctx: host.ctx }) })
+  const rejects = (input, pattern) => assert.rejects(launcher.launchCardSession(input), err => { assert.equal(err.code, 1400, err.message); assert.match(err.message, pattern); return true })
+
+  await rejects({ kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'gone' } }, /所选模型不在 DSH 当前可用的模型里：deepseek \/ gone/)
+  await rejects({ kind: 'create', prompt: 'x', model: { provider: 'other', id: 'deepseek-chat' } }, /不在 DSH 当前可用的模型里/)
+  await rejects({ kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'max' } }, /没有这个思考强度档位：max/)
+  await rejects({ kind: 'create', prompt: 'x', model: 'deepseek-chat' }, /model 必须是/)
+  await rejects({ kind: 'create', prompt: 'x', model: { provider: 'deepseek' } }, /model\.id/)
+  await rejects({ kind: 'ask', prompt: '看看', model: { provider: 'deepseek', id: 'deepseek-chat' } }, /提问会话不支持指定模型/)
+  assert.equal(host.calls.some(call => call[0].startsWith('session.') || call[0] === 'workspace.create'), false, '没有建工作区，也没有建会话')
+  assert.equal(fs.existsSync(paths.workspaceDir), false, '连工作目录都还没建')
+
+  // model 为 null 等同于没带
+  const plain = await launcher.launchCardSession({ kind: 'create', prompt: 'x', model: null })
+  assert.deepEqual(Object.keys(plain), ['sessionId', 'sent', 'draft', 'cwd', 'workspaceId'])
+})
+
+test('launchCardSession：指定模型的途径不可用或失败 —— 照常建卡并发出首条消息，modelApplied 为 false 并说明原因', async () => {
+  const { dir, cards, devlog, events } = setupCards()
+  const paths = { workspaceDir: path.join(dir, 'workspace') }
+  const model = { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' }
+  const launch = async (options, deps = {}) => {
+    const host = fakeModelHost(options)
+    const models = deps.models === undefined ? createModelCatalog({ ctx: host.ctx }) : deps.models
+    const result = await createSessionLauncher({ ctx: host.ctx, paths, cards, devlog, ...(models ? { models } : {}) }).launchCardSession({ kind: 'create', prompt: 'x', model })
+    assert.deepEqual(Object.keys(result), ['sessionId', 'sent', 'draft', 'cwd', 'workspaceId', 'modelApplied', 'modelNote'])
+    assert.deepEqual([result.sent, result.sessionId, result.modelApplied], [true, 's_new', false], '建卡不受影响')
+    assert.equal(host.calls.at(-1)[0], 'session.prompt', '首条消息照常发出')
+    return { result, calls: host.calls }
+  }
+
+  // 这一版宿主的 Agent 上没有模型接口
+  let { result, calls } = await launch({ agent: { id: 's_new' } })
+  assert.equal(result.modelNote, TEXT_UNSUPPORTED)
+  assert.deepEqual(events.at(-1).data, { kind: 'create', sessionId: 's_new', sent: true, model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' }, modelApplied: false })
+
+  // 取不到 Agent
+  ;({ result } = await launch({ agent: null }))
+  assert.equal(result.modelNote, TEXT_UNSUPPORTED)
+
+  // 记模型时宿主抛错
+  ;({ result, calls } = await launch({ agent: { id: 's_new', model: { select: () => { throw new Error('session closed') } } } }))
+  assert.equal(result.modelNote, '指定模型失败：session closed')
+
+  // 读不到模型目录：没法确认所选模型，不拦着建卡，也不去碰会话的模型
+  ;({ result, calls } = await launch({ catalog: null }))
+  assert.ok(result.modelNote.includes('读不到 DSH 的模型列表') && result.modelNote.includes(TEXT_NO_CATALOG))
+  assert.equal(calls.some(call => call[0] === 'session.resolveAgent' || call[0] === 'model.select'), false)
+
+  // 发起器没接模型目录（降级装配）
+  ;({ result, calls } = await launch({}, { models: null }))
+  assert.equal(result.modelNote, TEXT_UNSUPPORTED)
+  assert.equal(calls.some(call => call[0] === 'model.select'), false)
+
+  // 模型目录自己出了意料之外的错：同样不拦着
+  ;({ result } = await launch({}, { models: { resolveSelection: async () => { throw new Error('boom') }, applyToSession: async () => ({ applied: true }) } }))
+  assert.equal(result.modelNote, '无法确认所选模型，将使用默认模型：boom')
+  ;({ result } = await launch({}, { models: { resolveSelection: async () => ({ ok: true, selection: { provider: 'deepseek', model: 'deepseek-chat' } }), applyToSession: async () => { throw new Error('炸了') } } }))
+  assert.equal(result.modelNote, '指定模型失败：炸了')
+
+  // 会话都没建成：模型自然没指定上
+  const down = fakeModelHost({ sessionOptions: { fail: ['create'] } })
+  const failed = await createSessionLauncher({ ctx: down.ctx, paths, cards, devlog, models: createModelCatalog({ ctx: down.ctx }) }).launchCardSession({ kind: 'create', prompt: 'x', model })
+  assert.deepEqual([failed.sent, failed.sessionId, failed.modelApplied, failed.modelNote], [false, null, false, '会话没有建成，模型未指定'])
+  assert.match(failed.reason, /创建会话失败/)
+})
+
 /** 伪造请求与响应，直接调用分发函数 */
 function httpCall (dispatch) {
   return async (method, pathname, body) => {
@@ -395,6 +542,19 @@ test('routes：GET /templates 返回模板清单，POST /sessions 返回发起�
   r = await call('POST', '/sessions', [1])
   assert.equal(r.status, 400)
   assert.equal((await call('GET', '/sessions')).status, 405)
+
+  // body 里的 model 原样交给发起器：指定上了带 modelApplied，不在列表里是 400
+  const modelHost = fakeModelHost()
+  const withModels = httpCall(createApiDispatcher({ cards, devlog, sessions: createSessionLauncher({ ctx: modelHost.ctx, paths, cards, devlog, models: createModelCatalog({ ctx: modelHost.ctx }) }) }))
+  r = await withModels('POST', '/sessions', { kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'high' } })
+  assert.deepEqual([r.status, r.json.code, r.json.data.sent, r.json.data.modelApplied], [200, 0, true, true])
+  assert.deepEqual(modelHost.selected, [{ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }])
+  r = await withModels('POST', '/sessions', { kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'gone' } })
+  assert.deepEqual([r.status, r.json.code, r.json.data], [400, 1400, null])
+  assert.match(r.json.msg, /所选模型不在 DSH 当前可用的模型里/)
+  // 没接模型目录的发起器：带了 model 也照常建卡
+  r = await call('POST', '/sessions', { kind: 'create', prompt: 'x', model: { provider: 'deepseek', id: 'deepseek-chat' } })
+  assert.deepEqual([r.status, r.json.data.sent, r.json.data.modelApplied, r.json.data.modelNote], [200, true, false, TEXT_UNSUPPORTED])
 
   // 没装配会话功能时如实报不可用；模板清单不依赖它
   const bare = httpCall(createApiDispatcher({ cards, devlog }))
@@ -475,6 +635,28 @@ test('selftest：tool 用例直接调用工具的执行逻辑，session 用例�
   assert.deepEqual(events.filter(item => item.event === 'selftest.case').map(item => item.data.ok), [false, false])
 })
 
+test('selftest：session 用例可以带 model，结果里多记有没有指定上与原因', async () => {
+  const { dir, cards, devlog, events } = setupCards()
+  const paths = { workspaceDir: path.join(dir, 'workspace') }
+  const host = fakeModelHost()
+  const quiet = { write: () => true }
+  const good = createSessionLauncher({ ctx: host.ctx, paths, cards, devlog: quiet, models: createModelCatalog({ ctx: host.ctx }) })
+  const old = fakeModelHost({ agent: { id: 's_new' } })
+  const bad = createSessionLauncher({ ctx: old.ctx, paths, cards, devlog: quiet, models: createModelCatalog({ ctx: old.ctx }) })
+  const input = { kind: 'create', prompt: '私密需求', model: { provider: 'deepseek', id: 'deepseek-chat', effort: 'low' } }
+  fs.writeFileSync(path.join(dir, 'dev-selftest.json'), JSON.stringify({ nonce: 'm9-model', cases: [{ op: 'session', input, label: '指定模型' }, { op: 'session', input }, { op: 'session', input: { ...input, model: { provider: 'deepseek', id: 'gone' } } }] }))
+  let turn = 0
+  startSelfTest({ registry: { run: async () => ({}) }, devlog, ctx: {}, paths: { dataDir: dir }, sessions: () => (turn++ === 1 ? bad : good) })
+  await delay(150)
+  const cases = events.filter(item => item.event === 'selftest.case').map(item => item.data)
+  assert.deepEqual(Object.keys(cases[0]), ['op', 'label', 'ok', 'ms', 'sessionId', 'sent', 'reason', 'workspaceId', 'cwd', 'draftChars', 'modelApplied', 'modelNote'])
+  assert.deepEqual([cases[0].ok, cases[0].sent, cases[0].modelApplied, cases[0].modelNote], [true, true, true, null])
+  assert.deepEqual([cases[1].ok, cases[1].sent, cases[1].modelApplied, cases[1].modelNote], [true, true, false, TEXT_UNSUPPORTED])
+  assert.equal(cases[2].ok, false)
+  assert.match(cases[2].error, /所选模型不在 DSH 当前可用的模型里/)
+  assert.equal(JSON.stringify(events).includes('私密'), false, '用户内容不进日志')
+})
+
 /** 伪造带可选服务的宿主上下文：ctx.inject 在服务存在时立即回调 */
 function fakeHostCtx (services, { withInject = true } = {}) {
   const routes = new Map()
@@ -538,7 +720,7 @@ test('host 入口：可选服务齐全时注册 skill 与工具，并在 host.ap
   assert.equal(toolNames.size, 7)
   assert.deepEqual(applied.data.skill, { ok: true })
   assert.deepEqual(applied.data.tools, { count: 7, scope: 'global' })
-  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, agentPresets: false, agentDefaultModel: false, workingDirectory: false, systemPrompt: false, credentials: false })
+  assert.deepEqual(applied.data.services, { skills: true, tools: true, sessionController: true, workspaceRegistry: false, agents: false, agentPresets: false, agentDefaultModel: false, modelController: false, llm: false, workingDirectory: false, systemPrompt: false, credentials: false })
   assert.equal(paths.workspaceDir, path.join(paths.dataDir, 'workspace'))
   assert.equal(fs.existsSync(paths.workspaceDir), false, '专用工作目录到发起会话时才创建')
 

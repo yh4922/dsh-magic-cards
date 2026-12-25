@@ -56,6 +56,9 @@ export const TITLE_MAX = 60
 /** stack 视图最多容纳的组件数 */
 export const VIEW_CHILDREN_MAX = 24
 
+/** 一张卡片最多定义的自定义弹窗数 */
+export const POPUPS_MAX = 6
+
 /** html 视图内容上限（按字符数计，64KB） */
 export const HTML_MAX_CHARS = 64 * 1024
 

@@ -90,17 +90,23 @@ export function pickTemplate (state, template) {
 }
 
 /**
- * 提交给宿主的请求体（POST /sessions）。描述去掉首尾空白，空的不带；关联项目只在新建时带
- * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string, projectId?: string | null }} input
- * @returns {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string }}
+ * 提交给宿主的请求体（POST /sessions）。描述去掉首尾空白，空的不带；关联项目只在新建时带；
+ * 选了具体的模型才带 model，跟随 DSH 默认时不带（宿主照旧用默认模型）
+ * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string | null, cardId?: string, projectId?: string | null, model?: { provider: string, id: string, effort?: string } | null }} input
+ *   model 是模型选择给出的结果（modelPickerModel.choiceToModel）
+ * @returns {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string, model?: { provider: string, id: string, effort?: string } }}
  */
-export function sessionBody ({ kind, prompt, template, cardId, projectId }) {
+export function sessionBody ({ kind, prompt, template, cardId, projectId, model }) {
   const body = { kind }
   if (kind === 'modify') body.cardId = cardId
   const words = text(prompt).trim()
   if (words) body.prompt = words
   if (kind === 'create' && template) body.template = template
   if (kind === 'create' && typeof projectId === 'string' && projectId) body.projectId = projectId
+  if (isObject(model) && text(model.provider) && text(model.id)) {
+    body.model = { provider: model.provider, id: model.id }
+    if (text(model.effort)) body.model.effort = model.effort
+  }
   return body
 }
 

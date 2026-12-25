@@ -322,7 +322,8 @@ test('填写密钥时一并确认页面展示的用法；之后 AI 改了带密�
 
 test('密钥的真实值若改变了请求的源，或写在不允许的位置（老数据），数据源都不执行', async () => {
   const { scheduler, secrets, authz, calls } = setup()
-  // 密钥放在「用户名:密码@」里是允许的；但值里带着 / 就把主机换掉了
+  // 密钥放在「用户名:密码@」里：值里带着 / 就把主机换掉了。M9 复核后这种写法在判定目标时就不放行
+  // （决定源的那一段里不能留引用），不再等到展开密钥之后才发现——结果一样是不执行，只是拦得更早、报错换了一句
   const drift = normalizeCard({ id: 'c_drift', params: { schema: [{ key: 'pw', type: 'secret' }], values: {} }, sources: [{ id: 'main', type: 'http', config: { url: 'https://user:{{secret.pw}}@api.example.com/x' }, schedule: { mode: 'manual' } }] })
   await secrets.set(drift.id, 'pw', 'evil.example/steal?')
   authz.grant(drift, 'all')
@@ -330,7 +331,7 @@ test('密钥的真实值若改变了请求的源，或写在不允许的位置�
   await settle()
   assert.equal(calls.length, 0)
   assert.equal(scheduler.getRuntime(drift.id).status.main.ok, false)
-  assert.match(scheduler.getRuntime(drift.id).status.main.error, /与用户确认过的不一致/)
+  assert.match(scheduler.getRuntime(drift.id).status.main.error, /协议、主机与端口必须写死或来自参数/)
   assert.equal(scheduler.getRuntime(drift.id).status.main.error.includes('evil.example'), false, '报错里也没有密钥的值')
 
   // 老数据：密钥写进了 AI 提示词、浏览器地址、静态内容（现在的校验不放行，这里绕过校验直接交给调度器）
@@ -405,12 +406,13 @@ test('动作的密钥闸门：用法未确认时不执行，状态为待授权�
   }
   assert.equal(requests.length, 1)
 
-  // 密钥的值把主机换掉：拒绝
+  // 密钥的值把主机换掉：拒绝。M9 复核后在判定目标时就拦下（用户名、密码那一段里不能留引用），报错相应换了一句
   const drift = normalizeCard({ ...card, id: 'c_hook2', onClick: { type: 'webhook', url: `http://u:{{secret.token}}@127.0.0.1:${new URL(origin).port}/x` } })
   await secrets.set(drift.id, 'token', 'evil.example/x?')
   authz.grant(drift, 'all')
   result = await run(drift)
-  assert.deepEqual([result.ok, /与用户确认过的不一致/.test(result.message)], [false, true])
+  assert.deepEqual([result.ok, /协议、主机与端口必须写死或来自参数/.test(result.message)], [false, true])
+  assert.equal(result.message.includes('evil.example'), false)
   assert.equal(requests.length, 1)
   assert.ok(runs.list(card.id).some(entry => entry.pending === true && entry.message === '密钥「机器人密钥」的使用位置待确认'), '待确认也进运行记录')
 })

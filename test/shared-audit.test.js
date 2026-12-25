@@ -162,7 +162,9 @@ test('pinnedOrigin / secretUsage：目标是展开参数后地址的「协议 + 
   assert.equal(pinnedOrigin('https://api.example.com/v1?k={{secret.t}}'), 'https://api.example.com')
   assert.equal(pinnedOrigin('  http://10.0.0.2:8080/x/{{main.id}}  '), 'http://10.0.0.2:8080')
   assert.equal(pinnedOrigin('https://API.Example.com:443/'), 'https://api.example.com', '默认端口省略、主机名小写')
-  assert.equal(pinnedOrigin('https://user:{{secret.pw}}@a.example/'), 'https://a.example')
+  // M9 复核后收紧：用户名、密码也在「决定源的那一段」里，那里留着引用就判为无法确定（原先这一条的期望是 https://a.example）。
+  // 地址里带账号的请求 fetch 本来就不发，这个写法从来没有真的工作过
+  assert.equal(pinnedOrigin('https://user:{{secret.pw}}@a.example/'), null)
   for (const bad of ['{{secret.u}}', 'https://{{secret.h}}/', 'https://a.example{{main.x}}', 'https://a.example@{{main.h}}/', '', 5, null, 'file:///etc/passwd']) assert.equal(pinnedOrigin(bad), null, String(bad))
 
   const params = { host: 'api.example.com' }
@@ -286,7 +288,7 @@ test('normalizeCard / validateCard：boardId 缺省 default，归一化时保留
 
 test('validateCard：规则的动作不能是 detail / link；onClick 与按钮不受影响', () => {
   assert.deepEqual(RULE_ACTION_TYPES, ['session', 'notify', 'webhook', 'email', 'command'])
-  assert.deepEqual(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)), ['detail', 'link'])
+  assert.deepEqual(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)), ['detail', 'link', 'refresh', 'popup'])
   const rule = actions => base({ rules: [{ when: { changed: 'main.price' }, actions }] })
   const errors = errorsOf(rule([{ type: 'notify', title: 't' }, { type: 'detail' }, { type: 'link', url: 'https://a.example/' }]))
   assert.deepEqual(errors.map(error => error[0]), ['rules.0.actions.1.type', 'rules.0.actions.2.type'])

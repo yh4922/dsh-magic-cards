@@ -245,6 +245,7 @@ function readApiBody (req) {
  *   runs?: ReturnType<typeof import('./runs.js').createRuns>,
  *   ego?: ReturnType<typeof import('./ego.js').createEgo>,
  *   projects?: ReturnType<typeof import('./projects.js').createProjects>,
+ *   models?: ReturnType<typeof import('./models.js').createModelCatalog>,
  *   diagnostics?: () => { on: boolean, forced: boolean }
  * }} rt 除 cards 外都可缺省：缺哪个模块，对应的接口就如实报 503（ego、projects、diagnostics 缺省时分别按「没找到浏览器」「没有项目」「诊断关闭」处理）
  * @returns {(req: any, res: any, peer?: any) => Promise<void>}
@@ -276,7 +277,8 @@ export function createApiDispatcher (rt) {
 
   /**
    * 执行卡片上某一处的动作并整理成给页面的结果：
-   * 页面端动作（detail、link）只回 { client }；宿主端动作回 { ok, message, … }，待授权时带 pending: true。
+   * 页面端动作（detail、link、refresh、popup）只回 { client }；宿主端动作回 { ok, message, … }，待授权时带 pending: true。
+   * where 可以是 onClick、规则动作、正文或弹窗里任意组件上的动作（见 authz.js 的 locate）。
    * 动作自身的失败是正常结果（HTTP 200、code 0），页面按 ok 提示。
    * @param {string} id
    * @param {unknown} where
@@ -503,7 +505,8 @@ export function createApiDispatcher (rt) {
       if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { type, config } 对象')
       if (typeof body.type !== 'string' || body.type === '') throw apiError(400, CODE_BAD_REQUEST, 'type 必须是字符串')
       // 数据源本身的失败（超时、接口报错等）是试跑的正常结果，放在 data.ok 里，不算接口错误
-      return mustScheduler().testRun({ type: body.type, config: body.config, params: body.params })
+      // cardId 只对 browser 有意义：它带着用户的登录态，只有那张卡片上已确认过同一个站点才试跑（否则 data.pending 为 true）
+      return mustScheduler().testRun({ type: body.type, config: body.config, params: body.params, cardId: body.cardId })
     }
     if (head === 'stats' && segments.length === 1) {
       if (method !== 'GET') throw badMethod('GET')
@@ -520,12 +523,19 @@ export function createApiDispatcher (rt) {
       if (method !== 'GET') throw badMethod('GET')
       return { list: listTemplates() }
     }
+    if (head === 'models' && segments.length === 1) {
+      if (method !== 'GET') throw badMethod('GET')
+      // 读不到模型列表是正常结果（available 为 false）：页面据此不显示模型选择，照常按默认模型建卡
+      if (!rt.models) return { available: false, reason: '模型列表功能未启用', current: null, list: [] }
+      return rt.models.listModels()
+    }
     if (head === 'sessions' && segments.length === 1) {
       if (method !== 'POST') throw badMethod('POST')
       if (!rt.sessions) throw apiError(503, CODE_UNAVAILABLE, '会话功能未启用')
       const body = await readApiBody(req)
-      if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { kind, prompt?, template?, cardId?, projectId? } 对象')
-      // 宿主建不了会话、发不出消息都是正常结果（data.sent 为 false），页面会退回「填入草稿」
+      if (!isPlainObject(body)) throw apiError(400, CODE_BAD_REQUEST, '请求体必须是 { kind, prompt?, template?, cardId?, projectId?, model? } 对象')
+      // 宿主建不了会话、发不出消息都是正常结果（data.sent 为 false），页面会退回「填入草稿」；
+      // 带了 model 却没能指定上也是正常结果（data.modelApplied 为 false）
       return rt.sessions.launchCardSession(body)
     }
     if (head === 'export' && segments.length === 1) {

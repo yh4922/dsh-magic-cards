@@ -109,15 +109,23 @@ function savedResult (entry, verb) {
   const secrets = Object.keys(isPlainObject(runtime?.secrets) ? runtime.secrets : {}).filter(key => runtime.secrets[key] !== true)
   const notes = [`卡片已${verb}，可在左侧「魔法卡片」看板查看。数据源在后台取数，用 ${TOOL_PREFIX}get 可以看到运行状态。`]
   // 授权与填密钥只能由用户本人在看板上完成，这里没有、也不会有对应的工具：如实告诉模型，免得它去找别的办法
-  const html = pendingAuth.some(item => item?.kind === 'html')
+  const html = pendingAuth.filter(item => item?.kind === 'html')
+  const browser = pendingAuth.filter(item => item?.kind === 'browser')
   // 密钥的使用位置：密钥还没填的，用户填写时页面会把清单摆在眼前、连同填写一并确认；
   // 已经填过的（多半是这次修改换了目标，或改了带密钥的请求的方法、地址、请求头、请求体）要用户另外确认一次
   const secretUses = pendingAuth.filter(item => item?.kind === 'secret' && !secrets.includes(item.key))
-  const others = pendingAuth.filter(item => item?.kind !== 'html' && item?.kind !== 'secret')
+  const others = pendingAuth.filter(item => !['html', 'secret', 'browser'].includes(item?.kind))
   if (others.length > 0) notes.push(`有 ${others.length} 项内容要用户本人在看板上授权后才会执行（你无法代为授权），请把 pendingAuth 里这些项的 value 原文告诉用户。`)
+  // 浏览器抓取用的是用户浏览器里的真实登录态：打开哪个站点必须由用户点头，确认之前连试跑都不放行
+  if (browser.length > 0) notes.push(`浏览器抓取会带着用户浏览器里的登录态打开 ${browser.map(item => item.target).join('、')}：要用户本人在看板上确认站点之后才会抓取（你无法代为确认），确认之前这些数据源显示「待确认」、也不能试跑。请如实告诉用户会打开哪个站点；之后换了站点（协议、主机或端口）要重新确认。`)
   if (secretUses.length > 0) notes.push(`有 ${secretUses.length} 项密钥的使用位置要用户本人在看板上确认（你无法代为确认）：${secretUses.map(item => item.value).join('；')}。确认之前，用到这些密钥的数据源与动作不会执行，请如实告诉用户密钥会被用在哪里。带密钥的请求每改一次方法、地址、请求头或请求体，都要用户重新确认。`)
-  // 自定义页面的全文很长，不必复述，但必须说清它现在还不会显示
-  if (html) notes.push('这张卡片用的是自定义 HTML 视图：要用户本人在看板上确认一次之后才会显示（你无法代为确认），请明确告诉用户；页面内容每次改动都要重新确认。')
+  // 自定义页面的全文很长，不必复述，但必须说清它现在还不会显示；弹窗里的页面同理，每个页面各自确认
+  if (html.length > 0) {
+    const inCard = html.some(item => item.where === 'view')
+    const popups = html.filter(item => item.where !== 'view').map(item => String(item.where).split('.')[1])
+    const what = popups.length === 0 ? '这张卡片' : `${inCard ? '这张卡片的正文与' : ''}弹窗 ${popups.join('、')} `
+    notes.push(`${what}用的是自定义 HTML 视图：要用户本人在看板上确认一次之后才会显示（你无法代为确认），请明确告诉用户；${html.length > 1 ? '每个页面各自确认，' : ''}页面内容每次改动都要重新确认。`)
+  }
   if (secrets.length > 0) notes.push(`密钥参数 ${secrets.join('、')} 还没有填写，请告诉用户到卡片设置里填（不要让用户把密钥发到对话里）；填写时会列出它将被用在哪里，填写即视为确认列出的这些用法。`)
   return { ok: true, id: card.id, title: card.title, layout: card.layout, pendingAuth, secrets, note: notes.join('') }
 }
@@ -200,7 +208,7 @@ export function createTools (rt) {
         topic: {
           type: 'string',
           enum: [...REFERENCE_TOPICS],
-          description: 'card：卡片规格（字段、布局、参数、模板、定时、动作、告警规则）；widgets：全部组件的属性与图标名；sources：各数据源的配置、输出与最小间隔；examples：可直接改的完整卡片'
+          description: 'card：卡片规格（字段、布局、参数、模板、视图与弹窗、定时、动作、告警规则）；widgets：全部组件的属性与图标名；sources：各数据源的配置、输出与最小间隔；examples：可直接改的完整卡片'
         }
       }
     }, {
@@ -211,19 +219,22 @@ export function createTools (rt) {
       return { ok: true, topic: args.topic, text: readReference(args.topic) }
     }),
 
-    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。system 的 cpu、net 会采两次样（约多等 0.6 秒）以给出真实读数。browser 会真的在用户的浏览器里打开一次页面（排队执行，可能要等几十秒）；浏览器没开或没安装时返回 skipped: true，这不是配置有错。', {
+    tool('test_source', '试跑一次数据源并返回取到的数据，用来在建卡前确认地址和提取路径是对的。不保存、不进定时，也不会展开 {{secret.x}}。返回 { ok, data?, error?, ms }；数据较大时只保留前几项并带 truncated: true，字段路径不变。system 的 cpu、net 会采两次样（约多等 0.6 秒）以给出真实读数。browser 带着用户的登录态，要先建卡、等用户在看板上确认站点，再带 cardId 试跑，否则拒绝；它会真的在用户的浏览器里打开一次页面（排队执行，可能要等几十秒），浏览器没开或没安装时返回 skipped: true，这不是配置有错。', {
       required: ['type', 'config'],
       properties: {
         type: { type: 'string', enum: [...SOURCE_TYPES], description: `数据源类型。${GATED_SOURCE_TYPES.join('、')} 要用户授权后才会执行，不能试跑；ai 会消耗模型额度，也不能试跑` },
         config: { type: 'object', description: `该类型的 config，写法见 ${TOOL_PREFIX}reference 的 sources 主题；可以含 {{params.x}}` },
-        params: { type: 'object', description: 'config 里 {{params.x}} 的取值，如 { "url": "https://…" }' }
+        params: { type: 'object', description: 'config 里 {{params.x}} 的取值，如 { "url": "https://…" }' },
+        cardId: { type: 'string', description: '只有 browser 需要、且必填：一张已创建的卡片的 id。用户已在看板上确认过这张卡片对同一个站点（地址的协议 + 主机 + 端口）的浏览器抓取时才会执行，否则返回 needs-authorization' }
       }
-    }, jsonOutput('{ ok, data?, error?, ms, truncated?, skipped?, unavailable? }'), async args => {
+    }, jsonOutput('{ ok, data?, error?, ms, truncated?, skipped?, unavailable? }；被拒绝时为 { ok: false, error, message }'), async args => {
       if (typeof args.type !== 'string' || args.type === '') return fail('bad-request', 'type 必须是字符串')
       if (GATED_SOURCE_TYPES.includes(args.type)) return fail('needs-authorization', GATED_TEXT)
       if (args.type === 'ai') return fail('not-testable', AI_TEXT)
       if (!rt.scheduler) return fail('unavailable', '调度器未启用，暂时不能试跑')
-      const result = await rt.scheduler.testRun({ type: args.type, config: args.config, params: args.params })
+      const result = await rt.scheduler.testRun({ type: args.type, config: args.config, params: args.params, cardId: args.cardId })
+      // 浏览器抓取的站点还没被用户确认（或没指明卡片）：和 command / file 一样报「要授权」，原因里写着下一步该怎么做
+      if (result?.ok !== true && result?.pending === true) return fail('needs-authorization', result.error)
       if (result?.ok !== true) {
         const failed = { ok: false, error: result?.error ?? '试跑失败', ms: result?.ms ?? 0 }
         // 被跳过（浏览器没开）与不可用（没安装）不是配置的问题：标出来，免得模型去改一份本来没错的配置

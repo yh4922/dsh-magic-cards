@@ -1,11 +1,13 @@
 /*
- * @Description: 卡片网格：12 列 CSS 网格；指针拖拽与右下角缩放、目标格占位框、其余卡片让位的过渡动画，以及卡片上的点击 / 右键 / 键盘入口。右侧栏面板用它的固定模式（6 列、不可拖拽缩放）
+ * @Description: 卡片网格：12 列 CSS 网格；指针拖拽与右下角缩放、目标格占位框、其余卡片让位的过渡动画，以及卡片上的点击 / 右键 / 键盘入口、组件级点击与沙箱动作请求的统一出口。右侧栏面板用它的固定模式（6 列、不可拖拽缩放）
  * @Author: Yohann
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Grid.jsx
  */
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { t } from '../i18n.js'
+import { SandboxActContext } from '../widgets/HtmlView.jsx'
+import { widgetHit } from '../widgets/Slot.jsx'
 import { CardSlot } from './Card.jsx'
 import { dragCancel, dragEnd, dragMove, dragPreview, startDrag } from './drag.js'
 import { GRID_STYLE, gridMetrics } from './geometry.js'
@@ -62,6 +64,8 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
   latest.current = { entries, canDrag, locked }
   /** 动作执行期间给卡片打忙碌标记；收尾时卡片若还在刷新，标记留给刷新那边去摘 */
   const busyWhile = (el, id, pending) => markBusy(el, pending, () => store.isBusy?.(id) === true)
+  /** 卡片正文里的沙箱发来的动作请求（已过白名单与限流）：交给操作集按执行规则办，它最多刷新、开详情、开这张卡片的弹窗 */
+  const onSandboxAct = useCallback((id, act, origin) => actions.sandboxAct?.(id, act, origin), [actions])
 
   /**
    * 让位动画（FLIP）：布局变了之后，先用 transform 把卡片放回原来看上去的位置，再放开让它滑到新位置。
@@ -326,8 +330,9 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     else if (kind === 'auth') actions.openAuth(id)
     else if (kind === 'secret') actions.openSecret(id, act.getAttribute('data-key') ?? undefined)
     else if (kind === 'widget') {
-      const index = Number(act.getAttribute('data-index'))
-      if (Number.isInteger(index)) busyWhile(el, id, actions.pressButton(id, index))
+      // 按钮组件，或任何带动作的组件包成的可点击区域；点在区域里的链接、翻页按钮上时由它们自己处理，不算点了这个组件
+      const hit = widgetHit(event.target)
+      if (hit) busyWhile(el, id, actions.pressButton(id, hit.index))
     }
     // 可拖拽的网格里「点击卡片」是在指针松开时判定的（没拖动才算）；固定模式没有那条路，在这里接
     else if (fixed && !kind && !event.target.closest(INTERACTIVE)) {
@@ -365,12 +370,14 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
       onDragStart={event => event.preventDefault()}
     >
       {ghost && <div className='mc-ghost' aria-hidden='true' style={{ '--x': ghost.x, '--y': ghost.y, '--w': ghost.w, '--h': ghost.h }} />}
-      {entries.map(entry => {
-        const id = entry.card.id
-        // 被拖的卡片留在原格，靠内联样式跟手；其余卡片按让位预览摆放
-        const layout = draft && draft.id !== id && draft.items[id] ? draft.items[id] : entry.layout
-        return <CardSlot key={id} store={store} tracker={tracker} id={id} layout={layout} menuOpen={menuId === id} lang={lang} />
-      })}
+      <SandboxActContext.Provider value={onSandboxAct}>
+        {entries.map(entry => {
+          const id = entry.card.id
+          // 被拖的卡片留在原格，靠内联样式跟手；其余卡片按让位预览摆放
+          const layout = draft && draft.id !== id && draft.items[id] ? draft.items[id] : entry.layout
+          return <CardSlot key={id} store={store} tracker={tracker} id={id} layout={layout} menuOpen={menuId === id} lang={lang} />
+        })}
+      </SandboxActContext.Provider>
       {children}
     </section>
   )

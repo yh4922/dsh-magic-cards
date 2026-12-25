@@ -511,9 +511,16 @@ test('routes：POST /sources/test 试跑数据源，command 与 file 一律拒�
   assert.equal(r.status, 200)
   assert.equal(r.json.data.ok, false)
   assert.match(r.json.data.error, /只支持 http/)
-  // browser 可以试跑：这套环境没装配抓取后端，结果是「不可用」而不是失败
+  // browser 带着用户的登录态：不指明一张已确认过这个站点的卡片就不试跑（放行之后的情形见 host-m9 的测试）
   r = await call('POST', '/sources/test', { type: 'browser', config: {} })
-  assert.deepEqual({ ok: r.json.data.ok, error: r.json.data.error, skipped: r.json.data.skipped, unavailable: r.json.data.unavailable }, { ok: false, error: '浏览器抓取未启用', skipped: true, unavailable: true })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.data.ok, false)
+  assert.match(r.json.data.error, /无法确定浏览器抓取的站点/)
+  for (const body of [{ type: 'browser', config: { url: 'https://example.com/' } }, { type: 'browser', config: { url: 'https://example.com/' }, cardId: 'c_missing' }]) {
+    r = await call('POST', '/sources/test', body)
+    assert.deepEqual({ status: r.status, ok: r.json.data.ok, pending: r.json.data.pending }, { status: 200, ok: false, pending: true })
+    assert.match(r.json.data.error, /先创建卡片，待用户在看板上确认这个站点后再试跑/)
+  }
   // ai 会消耗额度，一律拒绝试跑
   r = await call('POST', '/sources/test', { type: 'ai', config: { prompt: '总结' } })
   assert.equal(r.json.data.ok, false)
@@ -756,12 +763,21 @@ test('host 入口：诊断缺省关闭——不读自检文件、client-hello �
       view: { type: 'stack', children: [] }
     }))
     assert.equal(made.code, 0, JSON.stringify(made))
-    const refreshed = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards/${made.data.card.id}/refresh`, {})
+    // 浏览器抓取的站点要用户确认：确认之前不执行，状态是「待确认」而不是失败
+    assert.deepEqual(made.data.runtime.pendingAuth.map(item => [item.kind, item.where, item.target, item.value]), [['browser', 'sources.web', 'https://example.com', '浏览器抓取 → https://example.com']])
+    let refreshed = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards/${made.data.card.id}/refresh`, { sourceId: 'web' })
+    assert.deepEqual(refreshed.data.runtime.status.web, { ok: false, pending: true, error: '浏览器抓取的站点待确认' })
+    const granted = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards/${made.data.card.id}/authorize`, { fingerprints: 'all' })
+    assert.deepEqual(granted.data.runtime.pendingAuth, [])
+    await delay(40)
+    refreshed = await request(ctx, `prefix ${API_BASE}`, 'POST', `${API_BASE}/cards/${made.data.card.id}/refresh`, {})
     const status = refreshed.data.runtime.status
     assert.deepEqual({ ok: status.web.ok, skipped: status.web.skipped, unavailable: status.web.unavailable }, { ok: false, skipped: true, unavailable: true })
     assert.deepEqual({ ok: status.sum.ok, skipped: status.sum.skipped, unavailable: status.sum.unavailable, error: status.sum.error }, { ok: false, skipped: true, unavailable: true, error: '当前 DSH 未提供后台 Agent 服务' })
     const runs = await request(ctx, `prefix ${API_BASE}`, 'GET', `${API_BASE}/cards/${made.data.card.id}/runs`)
-    assert.ok(runs.data.list.length >= 2 && runs.data.list.every(item => typeof item.skipped === 'string' && item.unavailable === true), JSON.stringify(runs.data.list))
+    const ran = runs.data.list.filter(item => item.pending !== true)
+    assert.ok(ran.length >= 2 && ran.every(item => typeof item.skipped === 'string' && item.unavailable === true), JSON.stringify(runs.data.list))
+    assert.ok(runs.data.list.some(item => item.pending === true && item.skipped === '浏览器抓取的站点待确认'), '待确认也进运行记录，但不算失败')
     for (const dispose of ctx.effects) dispose()
 
     // 放上标记文件：加载时执行自检，client-hello 写日志

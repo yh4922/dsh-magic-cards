@@ -7,6 +7,7 @@
 import crypto from 'node:crypto'
 import { isPlainObject } from '../shared/util.js'
 import { cardError, ERR } from './cards.js'
+import { parseModelInput, TEXT_UNSUPPORTED } from './models.js'
 import { ensureDir } from './paths.js'
 import { SKILL_NAME } from './skill.js'
 import { shrinkData, TOOL_PREFIX } from './tools.js'
@@ -181,12 +182,13 @@ function buildAskDraft (input, { cards }) {
 
 /**
  * 创建会话发起器
- * @param {{ ctx: any, paths: { workspaceDir: string, askDir?: string }, cards?: object, devlog?: { write: Function }, onSession?: (sessionId: string) => void, onAskSession?: (sessionId: string) => void, onProjectSession?: (sessionId: string, projectId: string) => void }} deps
+ * @param {{ ctx: any, paths: { workspaceDir: string, askDir?: string }, cards?: object, devlog?: { write: Function }, models?: { resolveSelection: Function, applyToSession: Function }, onSession?: (sessionId: string) => void, onAskSession?: (sessionId: string) => void, onProjectSession?: (sessionId: string, projectId: string) => void }} deps
  *   ctx 用来按需取宿主的可选服务；onSession 在建卡 / 改卡会话建好后立刻调用（用来给这个会话挂上卡片工具）；
  *   onAskSession 在提问会话建好后调用（用来把它排除在卡片工具之外）；
- *   onProjectSession 在「带着项目发起的建卡会话」建好后调用（记下会话属于哪个项目，之后在这个会话里建的卡片自动关联过去）
+ *   onProjectSession 在「带着项目发起的建卡会话」建好后调用（记下会话属于哪个项目，之后在这个会话里建的卡片自动关联过去）；
+ *   models 是模型目录（见 models.js），用来校验页面选的模型并把它记到新会话上；没给时带了模型的请求照常建卡，只是用默认模型
  */
-export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, onAskSession, onProjectSession }) {
+export function createSessionLauncher ({ ctx, paths, cards, devlog, models, onSession, onAskSession, onProjectSession }) {
   const log = (event, data) => { try { devlog?.write(event, data) } catch {} }
   const messageOf = err => String(err?.message ?? err).slice(0, 300)
   const service = name => { try { return ctx?.get?.(name) } catch { return undefined } }
@@ -222,17 +224,40 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
   /**
    * 发起建卡 / 改卡 / 提问会话。入参不合法时抛带业务码的错误（此时什么都还没做）；
    * 之后的任何失败都不抛：返回 sent: false 与 reason，页面据此把 draft 填进新会话的输入框，由用户自己发送。
-   * @param {{ kind: 'create' | 'modify' | 'ask', prompt?: string, template?: string, cardId?: string, projectId?: string, title?: string, data?: object }} input
-   * @returns {Promise<{ sessionId: string | null, sent: boolean, draft: string, cwd: string, workspaceId: string | null, reason?: string }>}
+   * 带了 model（只有建卡 / 改卡会话可以带）时，会话建好后、发首条消息之前把它记到这个会话上；
+   * 记不上不算失败：会话照常发起，只是用的是默认模型，modelApplied 为 false、modelNote 说明原因。
+   * @param {{ kind: 'create' | 'modify' | 'ask', prompt?: string, template?: string, cardId?: string, projectId?: string, title?: string, data?: object, model?: { provider: string, id: string, effort?: string } }} input
+   * @returns {Promise<{ sessionId: string | null, sent: boolean, draft: string, cwd: string, workspaceId: string | null, reason?: string, modelApplied?: boolean, modelNote?: string }>}
+   *   modelApplied 与 modelNote 只在请求带了 model 时出现
    */
   async function launchCardSession (input) {
     const draft = buildDraft(input, { cards, projectTitle })
     const ask = input.kind === 'ask'
+    const wanted = parseModelInput(input.model)
+    // 提问会话是规则触发的、带着外部内容，没有人在场挑模型：带了就是调用方写错了
+    if (wanted && ask) throw cardError(ERR.BAD_REQUEST, '提问会话不支持指定模型')
+    /** 请求带了模型时记着它的应用结果；没带时为 null，返回值与日志都保持原样 */
+    const model = wanted ? { applied: false, note: TEXT_UNSUPPORTED, selection: null } : null
+    if (model && models) {
+      try {
+        // 模型不在列表里是入参错误，要赶在动手之前抛出去；目录读不到则不拦着建卡
+        const resolved = await models.resolveSelection(wanted)
+        if (resolved.ok) {
+          model.selection = resolved.selection
+          model.note = '会话没有建成，模型未指定'
+        } else model.note = resolved.note
+      } catch (err) {
+        if (Number.isInteger(err?.code)) throw err
+        model.note = `无法确认所选模型，将使用默认模型：${messageOf(err)}`
+      }
+    }
     const cwd = ask ? askDir : workspaceDir
     const result = { sessionId: null, sent: false, draft, cwd, workspaceId: null }
+    const modelFields = () => (model ? { modelApplied: model.applied, ...(model.applied ? {} : { modelNote: model.note }) } : {})
+    const modelLog = () => (model ? { model: { provider: wanted.provider, id: wanted.id, effort: wanted.effort }, modelApplied: model.applied } : {})
     const giveUp = reason => {
-      log('session.launch', { kind: input.kind, sessionId: result.sessionId, sent: false, reason })
-      return { ...result, reason }
+      log('session.launch', { kind: input.kind, sessionId: result.sessionId, sent: false, reason, ...modelLog() })
+      return { ...result, ...modelFields(), reason }
     }
     try {
       ensureDir(cwd)
@@ -271,6 +296,16 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
         try { onProjectSession?.(result.sessionId, projectId) } catch (err) { log('session.project.failed', { message: messageOf(err) }) }
       }
     }
+    // 模型要赶在首条消息之前记上：消息一进队列，这一轮的第一步就会按当时记着的模型发请求
+    if (model?.selection) {
+      try {
+        const outcome = await models.applyToSession(result.sessionId, model.selection)
+        model.applied = outcome?.applied === true
+        model.note = model.applied ? '' : (typeof outcome?.note === 'string' && outcome.note ? outcome.note : TEXT_UNSUPPORTED)
+      } catch (err) {
+        model.note = `指定模型失败：${messageOf(err)}`
+      }
+    }
     try {
       const ack = await controller.prompt({
         requestId: `mcx-${crypto.randomUUID()}`,
@@ -282,8 +317,8 @@ export function createSessionLauncher ({ ctx, paths, cards, devlog, onSession, o
     } catch (err) {
       return giveUp(`首条消息发送失败：${messageOf(err)}`)
     }
-    log('session.launch', { kind: input.kind, sessionId: result.sessionId, sent: true })
-    return { ...result, sent: true }
+    log('session.launch', { kind: input.kind, sessionId: result.sessionId, sent: true, ...modelLog() })
+    return { ...result, sent: true, ...modelFields() }
   }
 
   return { launchCardSession, workspaceDir, askDir }

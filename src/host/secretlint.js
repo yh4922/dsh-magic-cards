@@ -4,6 +4,7 @@
  * @Date: 2026-12-24 18:40:00
  * @FilePath: /src/host/secretlint.js
  */
+import { actionSites } from '../shared/spec.js'
 import { collectRefs } from '../shared/template.js'
 import { isPlainObject } from '../shared/util.js'
 
@@ -228,31 +229,24 @@ export function findSecretIssues (card) {
     // AI 数据源的提示词会原样交给模型，进而可能出现在它的输出里
     checkTarget(source.config, `sources.${index}.config`, add, source.type === 'ai' ? ['prompt'] : [])
   })
-  checkTarget(card.onClick, 'onClick', add, actionTexts(card.onClick))
-  const rules = Array.isArray(card.rules) ? card.rules : []
-  rules.forEach((rule, index) => {
-    if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
-    rule.actions.forEach((action, i) => checkTarget(action, `rules.${index}.actions.${i}`, add, actionTexts(action)))
-  })
-  // 按钮组件上的动作同样在宿主端执行，按动作检查；它是视图里唯一允许出现密钥引用的地方
-  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
-  const buttonActions = []
-  children.forEach((child, index) => {
-    if (!isPlainObject(child) || child.type !== 'button' || !isPlainObject(child.action)) return
-    buttonActions.push(child.action)
-    checkTarget(child.action, `view.children.${index}.action`, add, actionTexts(child.action))
-  })
+  // 动作的位置与 validateCard 取自同一个函数：点击事件、规则动作、正文里任意组件上的动作、各弹窗里组件上的动作。
+  // 它们都在宿主端执行，明文密钥放在哪一处都一样会落进规格、被发出去
+  const sites = actionSites(card)
+  for (const site of sites) checkTarget(site.action, site.path, add, actionTexts(site.action))
+  // 允许引用密钥的动作位置同样与 validateCard 一致：弹窗里的不算（那里任何位置都不能引用密钥，由 validateCard 报）
+  const secretActions = sites.filter(site => !site.popup).map(site => site.action)
 
   // 引用了没声明的密钥：用户在设置里找不到地方填，卡片永远取不到数据
-  const refs = collectRefs({ sources: card.sources, onClick: card.onClick, rules: card.rules, buttons: buttonActions })
+  const refs = collectRefs({ sources: card.sources, onClick: card.onClick, rules: card.rules, actions: secretActions })
   for (const ref of refs) {
     if (!ref.startsWith('secret.')) continue
     const key = ref.slice('secret.'.length)
     if (!secretKeys.has(key)) add('params.schema', `引用了 {{secret.${key}}}，但 params.schema 里没有 key 为 ${key}、type 为 secret 的参数`)
   }
-  // 密钥只在宿主端展开，写进视图只会原样显示成一串花括号
+  // 密钥只在宿主端展开，写进视图只会原样显示成一串花括号。组件上的动作不算「显示」，摘掉再看
+  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
   const shown = isPlainObject(card.view)
-    ? { ...card.view, children: children.map(child => (isPlainObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+    ? { ...card.view, children: children.map(child => (isPlainObject(child) ? { ...child, action: undefined } : child)) }
     : card.view
   if (collectRefs(shown).some(ref => ref === 'secret' || ref.startsWith('secret.'))) {
     add('view', '视图里不能引用 {{secret.…}}：密钥只在宿主端取数时使用，不会也不应该显示在卡片上')

@@ -167,11 +167,22 @@ export function listTemplates (options = {}) {
 /**
  * 让宿主为建卡 / 改卡开一个会话并发出首条消息。
  * sent 为真表示首条消息已发出，页面只需跳到 sessionId；为假时 draft 是没发出去的那条消息，由页面想办法交到用户手里
- * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string | null }} body
- * @returns {Promise<{ sessionId: string | null, sent: boolean, draft: string, cwd: string, reason?: string, workspaceId?: string, agentPreset?: string }>}
+ * @param {{ kind: 'create' | 'modify', prompt?: string, template?: string, cardId?: string, projectId?: string | null, model?: { provider: string, id: string, effort?: string } }} body
+ *   model 是这个会话要用的模型，不带就用 DSH 的默认模型
+ * @returns {Promise<{ sessionId: string | null, sent: boolean, draft: string, cwd: string, reason?: string, workspaceId?: string, agentPreset?: string, modelApplied?: boolean, modelNote?: string }>}
+ *   modelApplied 只在带了 model 时出现：为假表示会话照常发起了，但用的是默认模型，modelNote 是原因
  */
 export function createSession (body) {
   return request('/sessions', { body })
+}
+
+/**
+ * 读取可以给建卡 / 改卡会话指定的模型。available 为假表示宿主读不到模型列表，界面不显示模型选择
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<{ available: boolean, reason?: string, current: { provider: string, model: string, effort: string | null } | null, list: Array<{ provider: string, providerLabel: string, id: string, label: string, efforts: Array<{ id: string, label: string }>, defaultEffort: string | null }> }>}
+ */
+export function listModels (options = {}) {
+  return request('/models', { signal: options.signal })
 }
 
 /**

@@ -1,5 +1,5 @@
 /*
- * @Description: 看板上的各种操作：点击卡片与执行动作、授权与撤销、密钥、通知、刷新、复制、置顶、隐藏、关联项目、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
+ * @Description: 看板上的各种操作：点击卡片与组件、执行动作、打开卡片弹窗、沙箱动作请求、授权与撤销、密钥、通知、刷新、复制、置顶、隐藏、关联项目、删除与撤销、布局提交与回滚、一键排版、导入导出、保存设置、发起 AI 建卡 / 改卡会话
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/board/actions.js
@@ -11,15 +11,19 @@ import { hostBridge, linkOpenMode, planNavigation } from '../host.js'
 import { t } from '../i18n.js'
 import { notifyStore } from '../notify.js'
 import { pendingItems, revokeBody } from '../overlays/authModel.js'
+import { modelNotice } from '../overlays/modelPickerModel.js'
 import { normalizeTemplates, sessionBody } from '../overlays/sessionModel.js'
 import { prefsStore } from '../section/store.js'
 import { isTempView, toErrorState, visibleLayouts } from '../store.js'
 import { createUndoStack, UNDO_TTL_MS } from '../undo.js'
 import { toText } from '../widgets/calc.js'
 import { diffLayouts } from './drag.js'
-import { cardFlags, clickAction, clickOutcome, hasAiSource, secretNeeds } from './model.js'
+import { cardFlags, clickAction, clickOutcome, hasAiSource, localAction, sandboxPlan, secretNeeds } from './model.js'
+import { actionAt, findPopup, VIEW_BASE, widgetWhere } from './popupModel.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** 页面自己就能执行、不必请求宿主的动作 */
+const LOCAL_TYPES = ['detail', 'refresh', 'popup']
 
 /**
  * 把错误说成人话：接口不存在（宿主还没重载插件）和连不上宿主各有明确的提示
@@ -206,6 +210,10 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
       case 'detail':
         store.openOverlay({ kind: 'detail', id })
         return true
+      case 'refresh':
+        return refresh(id)
+      case 'popup':
+        return openPopup(id, outcome.id)
       case 'link': {
         let inSidebar = false
         // 看板里一律开新窗口；面板里动作写明 sidebar 才用右侧栏的浏览器
@@ -263,10 +271,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     const entry = store.getEntry(id)
     if (!entry) return false
     const action = clickAction(entry.card, entry.runtime)
-    if (action.type === 'detail') {
-      store.openOverlay({ kind: 'detail', id })
-      return true
-    }
+    if (LOCAL_TYPES.includes(action.type)) return runLocal(id, action)
     return execute(id, () => api.clickCard(id), err => {
       // 宿主还没有点击接口（旧版本）时，打开链接这一种页面自己也能做
       if (action.type !== 'link' || !(err?.status === 404 && err?.kind !== 'api')) return false
@@ -276,35 +281,123 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
-   * 点击卡片内容里的按钮组件。走与卡片点击相同的执行路径，由宿主按位置找到动作并执行
+   * 执行一个页面自己就能做的动作：打开详情、刷新这张卡片（与菜单里的「立即刷新」同一条路径：忙碌标记、节流提示、AI 刷新前的确认）、打开它的弹窗
    * @param {string} id
-   * @param {number} index 按钮在 view.children 里的下标
-   * @returns {Promise<boolean>}
+   * @param {{ type: 'detail' } | { type: 'refresh' } | { type: 'popup', id: string | null }} action localAction 的结果
+   * @returns {boolean | Promise<boolean>}
    */
-  async function pressButton (id, index) {
+  function runLocal (id, action) {
+    if (action.type === 'refresh') return refresh(id)
+    if (action.type === 'popup') return openPopup(id, action.id)
+    store.openOverlay({ kind: 'detail', id })
+    return true
+  }
+
+  /**
+   * 打开一张卡片的弹窗（点击卡片、组件动作、设置里的「预览」、沙箱的请求都走这里）。同一时间只开一个：打开新的就换掉当前的浮层
+   * @param {string} id 卡片 id
+   * @param {string | null} popupId
+   * @returns {boolean} 卡片或这个弹窗不存在（规格被改过、动作里写错了 id）时提示一声，什么都不做，返回 false
+   */
+  function openPopup (id, popupId) {
     const entry = store.getEntry(id)
     if (!entry) return false
-    const child = Array.isArray(entry.card.view?.children) ? entry.card.view.children[index] : null
-    const action = isObject(child) && isObject(child.action) ? child.action : null
-    if (!action) {
+    const popup = findPopup(entry.card, popupId)
+    if (!popup) {
+      toast(t('popupMissing'))
+      return false
+    }
+    store.openOverlay({ kind: 'popup', id, popup: popup.id })
+    return true
+  }
+
+  /**
+   * 点击一个带动作的组件（卡片正文或弹窗里的，按钮组件也走这里）。页面端动作直接执行，其余的走与卡片点击相同的执行路径：
+   * 只把位置告诉宿主，由它按位置找到动作并执行，页面不执行规格里写的任何内容
+   * @param {string} id
+   * @param {string} where 动作的位置：view.children.<下标>.action 或 popups.<弹窗id>.view.children.<下标>.action
+   * @returns {Promise<boolean>}
+   */
+  async function pressWidget (id, where) {
+    const entry = store.getEntry(id)
+    if (!entry) return false
+    const found = actionAt(entry.card, where)
+    if (!found?.action) {
       // 没配动作的按钮：卡片有内容等着授权时它就是「查看并授权」的入口，否则说明一下
       if (!openAuth(id)) toast(t('buttonNoAction'))
       return false
     }
-    if (action.type === 'detail') {
-      store.openOverlay({ kind: 'detail', id })
-      return true
-    }
-    return execute(id, () => api.runAction(id, `view.children.${index}.action`))
+    const action = localAction(found.action, entry.card, entry.runtime)
+    if (LOCAL_TYPES.includes(action.type)) return runLocal(id, action)
+    return execute(id, () => api.runAction(id, where))
   }
 
   /**
-   * 试跑一个已保存的动作（设置抽屉里的「测试」）。结果交还给调用方就地显示，页面端动作照常执行
+   * 点击卡片正文里的组件
+   * @param {string} id
+   * @param {number} index 组件在 view.children 里的下标
+   * @returns {Promise<boolean>}
+   */
+  function pressButton (id, index) {
+    return pressWidget(id, widgetWhere(VIEW_BASE, index))
+  }
+
+  /**
+   * 沙箱里发来的动作请求（已经过白名单校验与限流）。执行规则见 model.js 的 sandboxPlan：
+   * 这里只可能刷新这张卡片、打开它的详情、打开或关闭它的弹窗——永远不会走到宿主的点击 / 执行动作接口，
+   * 所以沙箱触发不了 link、session、notify、webhook、email、command。
+   * 所在的界面此刻没在被人看时一律不执行：右侧栏面板的页签没被选中、侧栏收起之后，面板里的沙箱 iframe 还挂着、脚本还在跑，
+   * 不挡的话页面可以在没人看的时候反复刷新卡片，或者先把抽屉、弹窗打开等用户切回来
+   * @param {string} id 沙箱所属的卡片
+   * @param {{ verb: string, id?: string }} act widgets/htmlModel.js 的 frameAct 的结果
+   * @param {'card' | 'popup'} origin 消息来自卡片正文的沙箱还是弹窗里的沙箱
+   * @returns {boolean} 是否执行了什么
+   */
+  function sandboxAct (id, act, origin) {
+    // 判断不了（仓库没有这个方法）也按没在看：宁可不执行
+    if (typeof store.isViewing !== 'function' || store.isViewing() !== true) return false
+    const entry = store.getEntry(id)
+    if (!entry) return false
+    const plan = sandboxPlan(act, { origin, card: entry.card, overlay: store.getState().overlay })
+    switch (plan.do) {
+      case 'refresh':
+        Promise.resolve(refresh(id)).catch(() => {})
+        return true
+      case 'detail':
+        store.openOverlay({ kind: 'detail', id })
+        return true
+      case 'popup':
+        return openPopup(id, plan.id)
+      case 'close':
+        store.closeOverlay()
+        return true
+      default:
+        return false
+    }
+  }
+
+  /**
+   * 试跑的结果会不会换掉当前开着的浮层：打开详情、打开弹窗、跳去会话（或弹出「手动复制首条消息」），
+   * 以及含 AI 数据源的卡片刷新前的确认框。普通刷新、打开链接、宿主已经执行完的结果都留在原地
+   * @param {string} id
+   * @param {ReturnType<typeof clickOutcome>} outcome
+   * @returns {boolean}
+   */
+  function replacesOverlay (id, outcome) {
+    if (outcome.do === 'detail' || outcome.do === 'popup' || outcome.do === 'session') return true
+    return outcome.do === 'refresh' && hasAiSource(store.getEntry(id)?.card)
+  }
+
+  /**
+   * 试跑一个已保存的动作（设置抽屉里的「测试」）。结果交还给调用方就地显示，页面端动作照常执行。
+   * 页面端动作里有几种会换掉当前的浮层（见 replacesOverlay）：设置抽屉里可能有没保存的改动，
+   * 所以执行之前先问调用方（leave），它说不行就不执行——与抽屉里「预览」「让 AI 修改」是同一套确认
    * @param {string} id
    * @param {string} where 动作的位置，如 onClick、rules.r1.actions.0
-   * @returns {Promise<{ ok: boolean, pending?: boolean, message: string }>}
+   * @param {(outcome: ReturnType<typeof clickOutcome>) => boolean | Promise<boolean>} [leave] 结果会换掉当前浮层时先问它；不给就直接执行
+   * @returns {Promise<{ ok: boolean, pending?: boolean, cancelled?: boolean, message: string }>} cancelled 表示调用方没同意离开，动作没有执行
    */
-  async function testAction (id, where) {
+  async function testAction (id, where, leave) {
     let data
     try {
       data = await api.runAction(id, where)
@@ -315,6 +408,11 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     if (outcome.do === 'result') return { ok: outcome.ok, message: outcome.message || t(outcome.ok ? 'actionDone' : 'runFailed') }
     if (outcome.do === 'auth') return { ok: false, pending: true, message: outcome.message || t('authNeeded') }
     if (outcome.do === 'invalid') return { ok: false, message: t(outcome.reason === 'link' ? 'linkInvalid' : 'actionUnknown') }
+    if (typeof leave === 'function' && replacesOverlay(id, outcome)) {
+      let agreed = false
+      try { agreed = (await leave(outcome)) === true } catch {}
+      if (!agreed) return { ok: false, cancelled: true, message: t('testCancelled') }
+    }
     const ok = await settle(id, outcome)
     return { ok, message: t(ok ? 'actionDone' : 'runFailed') }
   }
@@ -327,7 +425,10 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   function openAuth (id) {
     const entry = store.getEntry(id)
     if (!entry || pendingItems(entry.runtime).length === 0) return false
-    store.openOverlay({ kind: 'auth', id })
+    const overlay = store.getState().overlay
+    // 这张卡片的弹窗开着时把授权对话框叠在弹窗上面：授权完回到弹窗，内容原地出现，不用重新找入口
+    if (overlay?.kind === 'popup' && overlay.id === id) store.openOverlay({ ...overlay, auth: true })
+    else store.openOverlay({ kind: 'auth', id })
     return true
   }
 
@@ -778,6 +879,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     const result = data !== null && typeof data === 'object' ? { ...data } : {}
     // 宿主没给首条消息的原文时，至少把用户自己写的那句话保住
     if (typeof result.draft !== 'string' || result.draft.trim() === '') result.draft = body.prompt ?? ''
+    // 选了模型却没能用上（宿主没指定上，或走了填草稿的退路）时要如实说一声；没选模型时为 null
+    const modelWarning = modelNotice(body, result)
     let plan
     try {
       plan = await host.navigate(result)
@@ -786,7 +889,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     }
     if (plan.status === 'failed') return { ok: false, message: t(plan.notice) }
     if (plan.status === 'manual') {
-      toast(t(plan.notice), { duration: 8000 })
+      toast([t(plan.notice), modelWarning].filter(Boolean).join(' '), { duration: 8000 })
       return {
         ok: false,
         manual: { notice: plan.notice, reason: typeof result.reason === 'string' ? result.reason : '', draft: plan.draft, sessionId: plan.sessionId, canOpen: plan.canOpen }
@@ -794,7 +897,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     }
     // 主区切到会话后看板随即卸载，提示会被一并收掉；只有还停在看板上（比如宿主其实没切过去）才看得到它。
     // 看板已经卸载时不再写入：仓库是单例，写进去的提示会在下次回到看板时冒出来
-    if (plan.notice && store.isViewing()) toast(t(plan.notice), { duration: 6000 })
+    const notices = [plan.notice ? t(plan.notice) : null, modelWarning].filter(Boolean)
+    if (notices.length > 0 && store.isViewing()) toast(notices.join(' '), { duration: modelWarning ? 8000 : 6000 })
     return { ok: true }
   }
 
@@ -837,6 +941,9 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   return {
     activate,
     pressButton,
+    pressWidget,
+    openPopup,
+    sandboxAct,
     testAction,
     openAuth,
     openSecret,

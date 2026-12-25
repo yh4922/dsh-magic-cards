@@ -10,6 +10,7 @@ import { trapTab, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { FieldError, Select } from './controls.jsx'
+import { ModelPicker, useModelChoice } from './ModelPicker.jsx'
 import { applyTemplate, pickTemplate, projectSelectOptions, TEMPLATES, viewTemplates } from './sessionModel.js'
 
 export { TEMPLATES }
@@ -188,8 +189,8 @@ export function ManualSend ({ actions, manual, onClose }) {
 
 /**
  * 新建卡片对话框：写一句描述（或点一个模板）后开一个 AI 会话；也可以导入 JSON、填充示例卡片
- * @param {{ store: any, actions: any, seeding: boolean, initial?: { text?: string, template?: string | null, projectId?: string, busy?: boolean, error?: string | null, manual?: object | null } }} props
- * seeding 为真表示示例卡片正在写入；initial 是打开时的初始状态（带着描述或项目打开，或渲染测试里直接摆出某个状态）
+ * @param {{ store: any, actions: any, seeding: boolean, initial?: { text?: string, template?: string | null, projectId?: string, busy?: boolean, error?: string | null, manual?: object | null, model?: object } }} props
+ * seeding 为真表示示例卡片正在写入；initial 是打开时的初始状态（带着描述或项目打开，或渲染测试里直接摆出某个状态；model 是模型选择的初始状态）
  */
 export function CreateDialog ({ store, actions, seeding, initial = {} }) {
   const ref = useRef(null)
@@ -209,6 +210,7 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
   })
   const launch = useSessionLaunch(actions, () => store.closeOverlay(), initial)
   const { busy, error, manual } = launch
+  const picker = useModelChoice({ initial: initial.model })
   useOverlayFocus(ref)
   // 会话正在创建时不让关：关了之后页面还是会自己跳走，反而莫名其妙
   const close = () => { if (!busy) store.closeOverlay() }
@@ -249,7 +251,12 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
       try { inputRef.current?.focus() } catch {}
       return
     }
-    launch.submit({ kind: 'create', prompt: draft.text, template: draft.template, projectId })
+    // 模型列表还没读到、而上次选过模型：这时提交会静默改用默认模型，等列表到了再让提交
+    if (picker.waiting) {
+      launch.setError(t('modelWait'))
+      return
+    }
+    launch.submit({ kind: 'create', prompt: draft.text, template: draft.template, projectId, model: picker.model })
   }
 
   async function onPick (event) {
@@ -316,6 +323,7 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
             <Select label={t('fieldProject')} className='w160' value={projectId} options={projectSelectOptions(projects, projectId)} onChange={setProjectId} disabled={busy} />
             <span className='mc-sub mc-s12'>{t('createProjectHint')}</span>
           </div>
+          <ModelPicker picker={picker} disabled={busy} />
           <div className='mc-f'>
             <span>{t('createTemplates')}</span>
             <div className='mc-tpls'>
@@ -335,7 +343,7 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
           {/* 文件选择框藏在对话框里，由「导入 JSON」按钮代为点开 */}
           <input ref={fileRef} type='file' accept='.json,application/json' hidden aria-hidden='true' tabIndex={-1} onChange={onPick} />
           <button className='mc-btn' type='button' disabled={busy} onClick={() => fileRef.current?.click()}>{t('importJson')}</button>
-          <button className='mc-btn pri' type='button' disabled={busy} onClick={start}>{busy ? t('sessionStarting') : t('createStart')}</button>
+          <button className='mc-btn pri' type='button' disabled={busy || picker.waiting} title={picker.waiting ? t('modelWait') : undefined} onClick={start}>{busy ? t('sessionStarting') : t('createStart')}</button>
         </div>
         {busy && <div className='mc-loadbar mc-dlgbar' role='progressbar' aria-label={t('sessionStarting')} />}
       </div>
@@ -358,7 +366,7 @@ export function CreateDialog ({ store, actions, seeding, initial = {} }) {
 
 /**
  * 「让 AI 修改」的小输入框：说一句想怎么改（可以不写），然后带着这张卡片开一个 AI 会话
- * @param {{ store: any, actions: any, id: string, initial?: { text?: string, busy?: boolean, error?: string | null, manual?: object | null } }} props
+ * @param {{ store: any, actions: any, id: string, initial?: { text?: string, busy?: boolean, error?: string | null, manual?: object | null, model?: object } }} props
  * initial 是打开时的初始状态，含义同新建卡片对话框
  */
 export function ModifyDialog ({ store, actions, id, initial = {} }) {
@@ -367,12 +375,17 @@ export function ModifyDialog ({ store, actions, id, initial = {} }) {
   const [text, setText] = useState(initial.text ?? '')
   const launch = useSessionLaunch(actions, () => store.closeOverlay(), initial)
   const { busy, error, manual } = launch
+  const picker = useModelChoice({ initial: initial.model })
   useOverlayFocus(ref)
   const close = () => { if (!busy) store.closeOverlay() }
   useOverlayKeys(ref, close)
   if (!entry) return null
   const title = t('aiModifyTitle', { title: titleOf(entry.card) })
-  const start = () => launch.submit({ kind: 'modify', cardId: id, prompt: text })
+  const start = () => {
+    // 模型列表还没读到、而上次选过模型：等列表到了再让提交，免得静默改用默认模型
+    if (picker.waiting) launch.setError(t('modelWait'))
+    else launch.submit({ kind: 'modify', cardId: id, prompt: text, model: picker.model })
+  }
 
   function onKeyDown (event) {
     if (event.key === 'Escape') {
@@ -419,12 +432,13 @@ export function ModifyDialog ({ store, actions, id, initial = {} }) {
                   />
                   <FieldError text={error} />
                 </div>
+                <ModelPicker picker={picker} disabled={busy} />
               </div>
               <div className='mc-df'>
                 <Icon name='spark' size={14} />{t('aiModifyFootnote')}
                 <span className='mc-sp' />
                 <button className='mc-btn' type='button' disabled={busy} onClick={close}>{t('cancel')}</button>
-                <button className='mc-btn pri' type='button' disabled={busy} onClick={start}>{busy ? t('sessionStarting') : t('aiModifyStart')}</button>
+                <button className='mc-btn pri' type='button' disabled={busy || picker.waiting} title={picker.waiting ? t('modelWait') : undefined} onClick={start}>{busy ? t('sessionStarting') : t('aiModifyStart')}</button>
               </div>
               {busy && <div className='mc-loadbar mc-dlgbar' role='progressbar' aria-label={t('sessionStarting')} />}
             </>

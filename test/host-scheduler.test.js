@@ -98,7 +98,9 @@ function setup ({ authz = createAuthz(), history, impl = {}, services, secrets }
   const scheduler = createScheduler({ registry, history, authz, services, secrets, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
   scheduler.on(event => events.push(event))
   const count = type => calls.filter(call => call.type === type).length
-  return { clock, calls, events, scheduler, registry, count, impl }
+  /** 替用户确认一张卡片上的全部待授权内容（浏览器抓取的站点等），返回卡片本身方便链式使用 */
+  const allow = item => { authz.grant(item, 'all'); return item }
+  return { clock, calls, events, scheduler, registry, count, impl, authz, allow }
 }
 
 /** 可以从外部决定何时完成的 Promise */
@@ -857,7 +859,7 @@ test('scheduler：testRun 试跑数据源并展开参数，受 30 秒超时约�
 
 test('scheduler：数据源主动跳过时保留上次数据，不计连续失败、不退避、不送规则引擎，下个周期照常再试', async () => {
   let mode = 'ok'
-  const { clock, scheduler, calls, events } = setup({
+  const { clock, scheduler, calls, events, allow } = setup({
     impl: {
       browser: async (config, env, n) => {
         if (mode === 'skip') throw skipError('浏览器未运行，已跳过')
@@ -870,7 +872,7 @@ test('scheduler：数据源主动跳过时保留上次数据，不计连续失�
   const results = []
   scheduler.onResult(result => results.push(result))
   const step = 300000
-  const item = card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'interval', every: 5, unit: 'm' } }])
+  const item = allow(card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'interval', every: 5, unit: 'm' } }]))
   scheduler.applyCard(item)
   await clock.advance(0)
   assert.deepEqual(scheduler.getRuntime(item.id).data, { main: { n: 1 } })
@@ -917,10 +919,10 @@ test('scheduler：数据源主动跳过时保留上次数据，不计连续失�
 })
 
 test('scheduler：browser 与 ai 自己排队——不占普通抓取的并发名额也不被它占，兜底超时放宽', async () => {
-  const { clock, scheduler, count, calls } = setup({ impl: { http: () => new Promise(() => {}), browser: () => new Promise(() => {}), ai: () => new Promise(() => {}) } })
+  const { clock, scheduler, count, calls, allow } = setup({ impl: { http: () => new Promise(() => {}), browser: () => new Promise(() => {}), ai: () => new Promise(() => {}) } })
   const slow = { mode: 'interval', every: 1, unit: 'h' }
   for (let i = 0; i < MAX_CONCURRENCY + 2; i++) scheduler.applyCard(card([{ type: 'http', config: { url: `https://slow.test/${i}` }, schedule: slow }]))
-  for (let i = 0; i < 6; i++) scheduler.applyCard(card([{ type: 'browser', config: { url: `https://b.test/${i}`, extract: { t: 'h1' } }, schedule: slow }]))
+  for (let i = 0; i < 6; i++) scheduler.applyCard(allow(card([{ type: 'browser', config: { url: `https://b.test/${i}`, extract: { t: 'h1' } }, schedule: slow }])))
   for (let i = 0; i < 3; i++) scheduler.applyCard(card([{ type: 'ai', config: { prompt: `p${i}` }, schedule: slow }]))
   await clock.advance(0)
   assert.equal(count('http'), MAX_CONCURRENCY, '普通抓取照常受并发上限约束')
@@ -939,9 +941,9 @@ test('scheduler：browser 与 ai 自己排队——不占普通抓取的并发�
 test('scheduler：运行环境里带着注入的服务与归属的任务（卡片、数据源、起因、可复用结果的最长年龄）', async () => {
   const ego = { name: 'ego' }
   const airun = { name: 'airun' }
-  const { clock, scheduler, calls } = setup({ services: { ego, airun } })
+  const { clock, scheduler, calls, allow } = setup({ services: { ego, airun } })
   const a = card([{ type: 'ai', config: { prompt: '总结' }, schedule: { mode: 'interval', every: 30, unit: 'm' } }])
-  const b = card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'times', times: [{ days: 'daily', at: '09:00' }] } }])
+  const b = allow(card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'times', times: [{ days: 'daily', at: '09:00' }] } }]))
   const c = card([{ type: 'ai', config: { prompt: '手动的' }, schedule: { mode: 'manual' } }])
   for (const item of [a, b, c]) scheduler.applyCard(item)
   await clock.advance(0)
@@ -962,9 +964,9 @@ test('scheduler：运行环境里带着注入的服务与归属的任务（卡�
   scheduler.dispose()
 })
 
-test('scheduler：testRun 拒绝 ai（会消耗额度）；browser 可以试跑，被跳过与不可用如实标出，超时放宽', async () => {
+test('scheduler：testRun 拒绝 ai（会消耗额度）；browser 只在指明的卡片已确认同一站点时试跑，被跳过与不可用如实标出，超时放宽', async () => {
   let mode = 'skip'
-  const { clock, scheduler, count, calls } = setup({
+  const { clock, scheduler, count, calls, allow, authz } = setup({
     impl: {
       browser: async (config, env) => {
         if (mode === 'skip') throw skipError('浏览器未运行，已跳过')
@@ -979,17 +981,54 @@ test('scheduler：testRun 拒绝 ai（会消耗额度）；browser 可以试跑�
   assert.match(result.error, /不能试跑/)
   assert.equal(count('ai'), 0, '根本没有执行')
 
-  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' } })
+  // 浏览器抓取带着用户的登录态：不指明卡片、卡片不存在、卡片上的站点没确认、确认的是别的站点，一律拒绝，数据源根本不执行
+  const site = allow(card([{ type: 'browser', config: { url: '{{params.u}}', extract: { t: 'h1' } }, schedule: { mode: 'manual' } }], { params: { schema: [{ key: 'u', type: 'url' }], values: { u: 'https://a.test/list' } } }))
+  const fresh = card([{ type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: { mode: 'manual' } }])
+  mode = 'ok'
+  scheduler.applyCard(site)
+  scheduler.applyCard(fresh)
+  await clock.advance(0)
+  assert.equal(count('browser'), 1, '只有确认过站点的那张卡片取了数')
+  const refused = [
+    { type: 'browser', config: { url: 'https://a.test/' } },
+    { type: 'browser', config: { url: 'https://a.test/' }, cardId: 'c_missing' },
+    { type: 'browser', config: { url: 'https://a.test/' }, cardId: 5 },
+    { type: 'browser', config: { url: 'https://a.test/' }, cardId: fresh.id },
+    { type: 'browser', config: { url: 'https://b.test/' }, cardId: site.id },
+    { type: 'browser', config: { url: 'http://a.test/' }, cardId: site.id },
+    { type: 'browser', config: { url: 'https://a.test:8443/' }, cardId: site.id },
+    { type: 'browser', config: { url: '{{params.u}}' }, params: { u: 'https://evil.test/' }, cardId: site.id }
+  ]
+  for (const input of refused) {
+    result = await scheduler.testRun(input)
+    assert.deepEqual({ ok: result.ok, pending: result.pending, hasData: 'data' in result }, { ok: false, pending: true, hasData: false }, JSON.stringify(input))
+    assert.match(result.error, /先创建卡片，待用户在看板上确认这个站点后再试跑/)
+  }
+  // 站点确定不了的地址连「待确认」都算不上：没有可确认的对象
+  for (const url of [undefined, '', '{{main.url}}', 'https://{{main.host}}/', 'file:///C:/a.html']) {
+    result = await scheduler.testRun({ type: 'browser', config: { url }, cardId: site.id })
+    assert.deepEqual({ ok: result.ok, pending: result.pending }, { ok: false, pending: undefined }, String(url))
+    assert.match(result.error, /无法确定浏览器抓取的站点/)
+  }
+  assert.equal(count('browser'), 1, '被拒绝的试跑没有碰数据源')
+
+  mode = 'skip'
+  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' }, cardId: site.id })
   assert.deepEqual({ ok: result.ok, error: result.error, skipped: result.skipped, unavailable: result.unavailable }, { ok: false, error: '浏览器未运行，已跳过', skipped: true, unavailable: undefined })
   mode = 'missing'
-  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' } })
+  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' }, cardId: site.id })
   assert.deepEqual({ skipped: result.skipped, unavailable: result.unavailable }, { skipped: true, unavailable: true })
   mode = 'ok'
-  result = await scheduler.testRun({ type: 'browser', config: { url: '{{params.u}}' }, params: { u: 'https://b.test/' } })
-  assert.deepEqual(result.data, { title: 'https://b.test/', task: null }, '试跑没有归属的任务')
+  result = await scheduler.testRun({ type: 'browser', config: { url: '{{params.u}}' }, params: { u: 'https://a.test/other?x=1' }, cardId: site.id })
+  assert.deepEqual(result.data, { title: 'https://a.test/other?x=1', task: null }, '同一站点上的别的页面可以试跑；试跑没有归属的任务')
+  // 用户撤销之后立刻不能再试跑
+  authz.revoke(site.id)
+  result = await scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/' }, cardId: site.id })
+  assert.equal(result.pending, true)
+  allow(site)
 
   mode = 'hang'
-  const pending = scheduler.testRun({ type: 'browser', config: { url: 'https://hang.test/' } })
+  const pending = scheduler.testRun({ type: 'browser', config: { url: 'https://a.test/hang' }, cardId: site.id })
   let finished = false
   pending.then(() => { finished = true })
   await clock.advance(TEST_TIMEOUT_MS + 1)

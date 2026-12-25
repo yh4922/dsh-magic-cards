@@ -126,7 +126,8 @@ export function Switch ({ label, checked, onChange, small }) {
 
 /**
  * 下拉选择。用原生 select：自带键盘操作与读屏支持，弹出的列表也不需要往页面里另挂节点
- * @param {{ label: string, value: string, options: Array<{ value: string, label: string }>, onChange: (value: string) => void, disabled?: boolean, className?: string, title?: string }} props
+ * @param {{ label: string, value: string, options: Array<{ value: string, label: string, disabled?: boolean }>, onChange: (value: string) => void, disabled?: boolean, className?: string, title?: string }} props
+ * 选项的 disabled 为真时列出来但不能选（比如卡片还没有弹窗时的「打开弹窗」）
  */
 export function Select ({ label, value, options, onChange, disabled, className, title }) {
   return (
@@ -138,7 +139,7 @@ export function Select ({ label, value, options, onChange, disabled, className, 
       disabled={disabled}
       onChange={event => onChange(event.target.value)}
     >
-      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      {options.map(option => <option key={option.value} value={option.value} disabled={option.disabled ? true : undefined}>{option.label}</option>)}
     </select>
   )
 }

@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片：四种外观、标题栏开关、置顶与项目标记、异常 / 待授权 / 待填密钥 / 已跳过 / 不可用 / 已隐藏状态、刷新中的忙碌标记、自定义 HTML 视图（授权后才进沙箱）；视口外只留外壳，按卡片 id 订阅数据
+ * @Description: 卡片：四种外观、标题栏开关、置顶与项目标记、异常 / 待授权 / 待填密钥 / 已跳过 / 不可用 / 已隐藏状态、刷新中的忙碌标记、带动作的组件包成可点击区域、自定义 HTML 视图（授权后才进沙箱）；视口外只留外壳，按卡片 id 订阅数据
  * @Author: Yohann
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Card.jsx
@@ -16,7 +16,7 @@ import { dateTimeText, toText } from '../widgets/calc.js'
 import { HtmlView } from '../widgets/HtmlView.jsx'
 import { Cover } from '../widgets/Image.jsx'
 import { vettedSlides } from '../widgets/imageModel.js'
-import { resolveWidget } from '../widgets/registry.js'
+import { isClickable, WidgetSlot } from '../widgets/Slot.jsx'
 import { cardClassName, cardFlags, cardStyle, latestAt, renderChildren } from './model.js'
 import { useInView } from './viewport.js'
 
@@ -121,11 +121,11 @@ function CardBody ({ entry, layout, inView, menuOpen, busy, observe, projectName
   const body = (rest.length > 0 || isHtml) && (
     <div className='mc-cb'>
       {isHtml && <HtmlSlot card={card} runtime={runtime} hidden={flags.hidden} />}
-      {rest.map(({ item, index }) => {
-        const Widget = resolveWidget(item.type)
-        // index 是组件在 view.children 里的位置：按钮组件靠它告诉宿主要执行哪个动作
-        return <Widget key={index} item={item} ctx={ctx} index={index} />
-      })}
+      {/*
+        index 是组件在 view.children 里的位置：带动作的组件（和按钮）靠它告诉宿主要执行哪个动作。
+        铺满卡片的底图不在这里（它不包成可点击区域：整张卡片都是它，点它就是点卡片，用卡片的点击动作）
+      */}
+      {rest.map(({ item, index }) => <WidgetSlot key={index} item={item} index={index} ctx={ctx} clickable={!flags.hidden && isClickable(card.view.children[index])} />)}
     </div>
   )
   return (

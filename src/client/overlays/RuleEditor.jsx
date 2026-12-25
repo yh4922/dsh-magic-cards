@@ -45,14 +45,16 @@ function actionName (type) {
 
 /**
  * 一个动作的表单：类型下拉 + 该类型的字段
- * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean, rule?: boolean }} props
+ * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean, rule?: boolean, popups?: Array<{ value: string, label: string }>, hasPopups?: boolean }} props
  * errors 的键是「prefix.字段名」；label 是类型下拉的名称；granted 为真表示这个动作（已保存的内容）已经授权过，不必再提示「保存后需要授权」。
- * rule 为真表示这是告警规则里的动作：规则由宿主在后台触发，页面端动作（打开详情、打开链接）不会执行，所以类型下拉里不提供；
+ * rule 为真表示这是告警规则里的动作：规则由宿主在后台触发，页面端动作（打开详情、打开链接、刷新卡片、打开弹窗）不会执行，所以类型下拉里不提供；
  * 已有规格里带着的照原样只读显示并说明原因，用户可以换成别的类型或删掉它。
+ * popups 是「打开弹窗」可选的弹窗（settingsModel.js 的 popupSelectOptions），hasPopups 表示这张卡片有没有弹窗：
+ * 一个都没有时「打开弹窗」列在下拉里但不能选，选项上直接写明用「让 AI 修改」添加。只有「点击卡片时」的表单会给这两个属性。
  * 字段下方的提示按宿主实际的规则分开写：命令与工作目录、邮件收件人、Webhook 的主机是用户授权的对象，不能由数据源的数据决定；
  * 笼统地说「可以引用数据」会让人照着写、保存后却执行不了
  */
-export function ActionFields ({ form, onChange, errors, prefix, label, granted = false, rule = false }) {
+export function ActionFields ({ form, onChange, errors, prefix, label, granted = false, rule = false, popups = [], hasPopups = false }) {
   const set = patch => onChange({ ...form, ...patch })
   const err = name => errors[`${prefix}.${name}`]
   const invalid = name => (err(name) ? true : undefined)
@@ -80,11 +82,14 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
   const clickOnly = rule && CLICK_ONLY_ACTION_TYPES.includes(form.type)
   // 表单最下面那句「可以引用卡片的数据」：有字段另有限制的类型说「其余字段」，全部字段都有限制的命令动作不说这句
   const tail = clickOnly ? undefined : { link: 'templateHint', session: 'templateHint', notify: 'templateHint', webhook: 'templateHintRest', email: 'templateHintRest' }[form.type]
+  // 卡片没有弹窗时「打开弹窗」不能选；已经选着它的（旧数据）照样列出来，由校验报错
+  const noPopups = !rule && !hasPopups
   return (
     <>
       <div className='mc-f'>
         <span>{label}</span>
-        <Select label={label} value={form.type} options={types.map(type => ({ value: type, label: actionName(type) }))} onChange={type => set({ type })} />
+        {/* 弹窗没有表单可建：不能选的那一项上直接说清楚去哪儿加，不然它灰着却不知道为什么 */}
+        <Select label={label} value={form.type} options={types.map(type => (type === 'popup' && noPopups ? { value: type, label: t('actPopupNone'), disabled: form.type !== 'popup' } : { value: type, label: actionName(type) }))} onChange={type => set({ type })} />
         <FieldError text={err('type')} />
       </div>
       {clickOnly && (
@@ -93,6 +98,14 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
           {/* 内容只读：这个动作在规则里不会执行，改它没有意义 */}
           {form.type === 'link' && <dl className='mc-kv'><dt>{t('fieldLinkUrl')}</dt><dd className='mc-mono'>{form.url}</dd></dl>}
         </>
+      )}
+      {form.type === 'popup' && !clickOnly && (
+        <div className='mc-f'>
+          <span>{t('fieldPopup')}</span>
+          <Select label={t('fieldPopup')} value={form.popup} options={popups} disabled={!hasPopups} onChange={popup => set({ popup })} />
+          {!hasPopups && <small className='mc-hintline'>{t('popupNoneHint')}</small>}
+          <FieldError text={err('popup')} />
+        </div>
       )}
       {!granted && AUTH_ACTION_TYPES.includes(form.type) && <p className='mc-sub mc-s12 mc-p0 mc-row'><Icon name='lock' size={12} />{t('authAfterSave')}</p>}
       {form.type === 'link' && !clickOnly && (
@@ -291,6 +304,15 @@ export function RuleEditor ({ card, rules, baseRules, onChange, errors, fields, 
     if (tests[where]?.busy) return
     setTests(prev => ({ ...prev, [where]: { busy: true } }))
     const result = await onTest(where)
+    if (result.cancelled === true) {
+      // 用户在「放弃未保存的改动？」里选了继续编辑：动作没有执行，不算通过也不算失败，结果那一行不显示
+      setTests(prev => {
+        const next = { ...prev }
+        delete next[where]
+        return next
+      })
+      return
+    }
     setTests(prev => ({ ...prev, [where]: { busy: false, ok: result.ok, pending: result.pending === true, message: result.message } }))
   }
 

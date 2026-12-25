@@ -157,8 +157,8 @@ export function DetailDrawer ({ store, actions, id, initialTab = 'runs', initial
   const openAuth = () => setAsking({ kind: 'auth' })
   const askRevoke = item => setAsking({ kind: 'revoke', item })
   const records = runRows(runs.list)
-  // 点击事件、卡片按钮上需要授权的动作，以及自定义内容：数据源和规则各有地方标注，这几种单独列出来
-  const extraAuth = [...auth.values()].filter(mark => ['click', 'button', 'view'].includes(parseWhere(mark.item.where).scope))
+  // 点击事件、组件（卡片正文与弹窗里的）上需要授权的动作，以及卡片与弹窗的自定义内容：数据源和规则各有地方标注，这几种单独列出来
+  const extraAuth = [...auth.values()].filter(mark => ['click', 'button', 'view', 'popupView', 'popupWidget'].includes(parseWhere(mark.item.where).scope))
   const link = cardLink(card, runtime)
   const at = latestAt(runtime)
   const raw = rawJson(runtime.data)

@@ -9,6 +9,7 @@ import * as defaultApi from '../api.js'
 import { appLive } from '../app.js'
 import { createBoardActions, describeError } from '../board/actions.js'
 import { Grid } from '../board/Grid.jsx'
+import { popupViewIds } from '../board/popupModel.js'
 import { createViewTracker } from '../board/viewport.js'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
 import { trapTab, useCardBusy, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
@@ -18,9 +19,11 @@ import { Icon } from '../icons.jsx'
 import { notifyStore } from '../notify.js'
 import { AuthDialog } from '../overlays/AuthDialog.jsx'
 import { MenuList } from '../overlays/CardMenu.jsx'
+import { CardPopup } from '../overlays/CardPopup.jsx'
 import { FieldError } from '../overlays/controls.jsx'
 import { DetailDrawer } from '../overlays/DetailDrawer.jsx'
 import { DeleteConfirm, ManualSend, ModifyDialog, RefreshConfirm, useSessionLaunch } from '../overlays/Dialogs.jsx'
+import { ModelPicker, useModelChoice } from '../overlays/ModelPicker.jsx'
 import { SettingsDrawer } from '../overlays/SettingsDrawer.jsx'
 import { Toast } from '../overlays/Toast.jsx'
 import { boardStore, FILTER_ALL, PROJECT_ALL } from '../store.js'
@@ -64,9 +67,9 @@ function PanelCardMenu ({ store, actions, id, anchor, bounds }) {
 }
 
 /**
- * 面板里的「新建卡片」：只有描述输入与开始创建，关联的项目固定为当前项目。
+ * 面板里的「新建卡片」：只有描述输入、模型选择与开始创建，关联的项目固定为当前项目。
  * 模板、导入 JSON、示例卡片这些在完整看板的新建对话框里，窄栏放不下
- * @param {{ store: any, actions: any, projectId: string, name: string, initial?: { text?: string, busy?: boolean, error?: string | null, manual?: object | null } }} props
+ * @param {{ store: any, actions: any, projectId: string, name: string, initial?: { text?: string, busy?: boolean, error?: string | null, manual?: object | null, model?: object } }} props
  */
 function PanelCreate ({ store, actions, projectId, name, initial = {} }) {
   const ref = useRef(null)
@@ -74,6 +77,7 @@ function PanelCreate ({ store, actions, projectId, name, initial = {} }) {
   const [text, setText] = useState(initial.text ?? '')
   const launch = useSessionLaunch(actions, () => store.closeOverlay(), initial)
   const { busy, error, manual } = launch
+  const picker = useModelChoice({ initial: initial.model })
   useOverlayFocus(ref)
   // 会话正在创建时不让关：关了之后页面还是会自己跳走，反而莫名其妙
   const close = () => { if (!busy) store.closeOverlay() }
@@ -85,7 +89,12 @@ function PanelCreate ({ store, actions, projectId, name, initial = {} }) {
       try { inputRef.current?.focus() } catch {}
       return
     }
-    launch.submit({ kind: 'create', prompt: text, projectId })
+    // 模型列表还没读到、而上次选过模型：这时提交会静默改用默认模型，等列表到了再让提交
+    if (picker.waiting) {
+      launch.setError(t('modelWait'))
+      return
+    }
+    launch.submit({ kind: 'create', prompt: text, projectId, model: picker.model })
   }
 
   function onKeyDown (event) {
@@ -136,13 +145,14 @@ function PanelCreate ({ store, actions, projectId, name, initial = {} }) {
                   />
                   <FieldError text={error} />
                 </div>
+                <ModelPicker picker={picker} disabled={busy} />
                 {/* 项目名来自宿主的工作区，当纯文本显示 */}
                 <p><Icon name='folder' size={12} className='mc-proj' /> {t('panelCreateLinked', { name })}</p>
               </div>
               <div className='mc-df'>
                 <span className='mc-sp' />
                 <button className='mc-btn' type='button' disabled={busy} onClick={close}>{t('cancel')}</button>
-                <button className='mc-btn pri' type='button' disabled={busy} onClick={start}>{busy ? t('sessionStarting') : t('createStart')}</button>
+                <button className='mc-btn pri' type='button' disabled={busy || picker.waiting} title={picker.waiting ? t('modelWait') : undefined} onClick={start}>{busy ? t('sessionStarting') : t('createStart')}</button>
               </div>
               {busy && <div className='mc-loadbar mc-dlgbar' role='progressbar' aria-label={t('sessionStarting')} />}
             </>
@@ -166,6 +176,8 @@ function PanelOverlays ({ store, actions, overlay, toast, projectId, name }) {
   else if (overlay?.kind === 'confirmDelete') layer = <DeleteConfirm key={`delete:${overlay.id}`} store={store} actions={actions} id={overlay.id} />
   else if (overlay?.kind === 'aiModify') layer = <ModifyDialog key={`modify:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'auth') layer = <AuthDialog key={`auth:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
+  // 卡片弹窗挂在面板自己的浮层里：宽度按面板收窄（样式表里是百分比上限），不会盖到主区
+  else if (overlay?.kind === 'popup') layer = <CardPopup key={`popup:${overlay.id}:${overlay.popup}`} store={store} actions={actions} id={overlay.id} popup={overlay.popup} auth={overlay.auth === true} />
   else if (overlay?.kind === 'panelCreate' && projectId) layer = <PanelCreate key='create' store={store} actions={actions} projectId={projectId} name={name} initial={overlay.initial} />
   return (
     <>
@@ -231,6 +243,14 @@ export function PanelView ({ store: base, live = null, sessionId, visible = true
       store.setViewing(null)
     }
   }, [store, tracker, live, scope, visible])
+
+  // 弹窗开着的期间，它所属的卡片即使滚出了面板的视口也要算作可见：单独登记一个作用域并进上报，关掉后撤掉
+  const popupCard = popupViewIds(state.overlay)?.[0] ?? null
+  useEffect(() => {
+    if (!visible || popupCard === null) return undefined
+    try { live?.setScope(`${scope}:popup`, [popupCard]) } catch {}
+    return () => { try { live?.setScope(`${scope}:popup`, null) } catch {} }
+  }, [live, scope, visible, popupCard])
 
   const projectId = resolved.status === 'ready' ? resolved.projectId : null
   // 缓存筛选与排布的结果：只有列表或项目变了才重算

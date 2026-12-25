@@ -302,9 +302,55 @@
 }
 ```
 
+## 相册 + 弹窗：点卡片打开大图
+
+卡片上是裁切铺满的小图，点一下打开一个大尺寸弹窗，弹窗里用同一份数据（`{{pics.items}}`）轮播完整的图片（`fit` 为 `contain`）。弹窗写在 `popups` 里，用 `popup` 动作打开；这里把它放在卡片的 `onClick` 上，也可以放在某个组件的 `action` 上。目录同样要用户授权。
+
+```json
+{
+  "title": "旅行相册",
+  "showTitle": false,
+  "skin": "image",
+  "tags": ["生活"],
+  "layout": { "w": 3, "h": 3 },
+  "params": {
+    "schema": [{ "key": "dir", "label": "图片目录", "type": "text" }],
+    "values": { "dir": "D:/Pictures/travel" }
+  },
+  "sources": [
+    {
+      "id": "pics",
+      "type": "file",
+      "config": { "path": "{{params.dir}}", "mode": "images", "limit": 60, "order": "mtime" },
+      "schedule": { "mode": "interval", "every": 1, "unit": "h" }
+    }
+  ],
+  "view": {
+    "type": "stack",
+    "children": [
+      { "type": "image", "items": "{{pics.items}}", "interval": 8, "caption": "旅行相册", "sub": "点击看大图" }
+    ]
+  },
+  "popups": [
+    {
+      "id": "big",
+      "title": "旅行相册 · 共 {{pics.total}} 张",
+      "size": "lg",
+      "view": {
+        "type": "stack",
+        "children": [
+          { "type": "image", "items": "{{pics.items}}", "fit": "contain", "interval": 6 }
+        ]
+      }
+    }
+  ],
+  "onClick": { "type": "popup", "popup": "big" }
+}
+```
+
 ## 浏览器抓取：登录后才看得到的页面
 
-页面要登录或执行脚本才有内容、`html` 数据源取不到时，用 `browser`：它在用户本机的 EGO lite 浏览器里打开页面，带着用户的登录态。`waitFor` 等内容渲染出来再提取。浏览器没开时这一次会跳过，卡片继续显示上次的数据，这一点要告诉用户。
+页面要登录或执行脚本才有内容、`html` 数据源取不到时，用 `browser`：它在用户本机的 EGO lite 浏览器里打开页面，带着用户的登录态。`waitFor` 等内容渲染出来再提取。正因为带着登录态，站点要用户确认：创建结果的 `pendingAuth` 里会有一项 `浏览器抓取 → https://tickets.example.com`，要告诉用户去看板上确认，确认之前不抓取、也不能试跑。浏览器没开时这一次会跳过，卡片继续显示上次的数据，这一点也要告诉用户。
 
 ```json
 {
@@ -341,6 +387,39 @@
     ]
   },
   "onClick": { "type": "link", "url": "{{params.url}}" }
+}
+```
+
+## 自定义页面：带刷新图标的汇率卡片
+
+内置组件拼不出想要的版式时才用 `html` 视图：它要用户在看板上确认一次才会显示。数据从 `window.mcx.data` 读，监听 `mcx:data` 重画。右上角的刷新图标只加了一个属性 `data-mcx-action="refresh"`，不用写脚本；页面里能触发的只有 `refresh`、`detail`、`popup:<弹窗 id>`、`close` 这四个。它们只在用户刚点过（或用键盘操作过）这张卡片的页面后的几秒内生效，不能用定时器或在页面加载时自动调用；要支持键盘，就像这里一样用原生的 `<button>`（焦点在 `<div tabindex="0">` 上按回车不会触发）。点到页面的空白处时执行卡片的 `onClick`（这里是缺省的打开详情）。
+
+```json
+{
+  "title": "美元兑人民币",
+  "icon": "api",
+  "tags": ["资讯"],
+  "color": "c2",
+  "layout": { "w": 3, "h": 2 },
+  "params": {
+    "schema": [{ "key": "base", "label": "基准货币", "type": "text" }],
+    "values": { "base": "USD" }
+  },
+  "sources": [
+    {
+      "id": "fx",
+      "type": "http",
+      "config": {
+        "url": "https://api.example.com/v1/rates?base={{params.base}}",
+        "extract": { "rate": "json.rates.CNY", "date": "json.date" }
+      },
+      "schedule": { "mode": "interval", "every": 1, "unit": "h" }
+    }
+  ],
+  "view": {
+    "type": "html",
+    "html": "<style>.w{display:flex;flex-direction:column;justify-content:center;height:100%}.v{font-size:14vw;font-weight:600;line-height:1.1;color:var(--mcx-k)}.s{margin-top:4px;font-size:12px;color:var(--mcx-sub)}.f{position:absolute;top:0;right:0;border:0;background:none;padding:2px;color:var(--mcx-sub);cursor:pointer}.f:hover{color:var(--mcx-accent)}</style><div class=\"w\"><div class=\"v\" id=\"v\">–</div><div class=\"s\" id=\"s\"></div></div><button class=\"f\" data-mcx-action=\"refresh\" title=\"刷新\" aria-label=\"刷新\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 12a9 9 0 1 1-3-6.7\"/><path d=\"M21 4v5h-5\"/></svg></button><script>function draw(){var d=(window.mcx&&window.mcx.data&&window.mcx.data.fx)||{};var n=Number(d.rate);document.getElementById('v').textContent=d.rate==null||isNaN(n)?'–':n.toFixed(4);document.getElementById('s').textContent=d.date?'更新于 '+d.date:''}window.addEventListener('mcx:data',draw);draw()</script>"
+  }
 }
 ```
 

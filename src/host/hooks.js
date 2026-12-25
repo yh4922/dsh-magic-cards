@@ -1,5 +1,5 @@
 /*
- * @Description: 卡片变更的后续处理：修改后作废对不上的授权、AI 引入新的待授权项时提醒用户、删除后延迟清理这张卡片的密钥 / 授权 / 规则状态 / 运行记录 / 历史采样，启动时清掉孤儿数据
+ * @Description: 卡片变更的后续处理：修改后作废对不上的授权、AI 引入新的待授权项（含弹窗里的动作与自定义页面、浏览器抓取的站点）时提醒用户、删除后延迟清理这张卡片的密钥 / 授权 / 规则状态 / 运行记录 / 历史采样，启动时清掉孤儿数据
  * @Author: Yohann
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/hooks.js
@@ -76,7 +76,7 @@ export function createCardHooks ({ exists, authz, secrets, engine, runs, history
         // 密钥还没填的不算在「等待授权」里：用户去填写时页面会把这些用法逐条列出来，随填写一并确认，不需要另外提醒一次
         const count = authz?.takeNotice(card, item => !(item.kind === 'secret' && secrets?.has?.(card.id, item.key) !== true)) ?? 0
         if (count > 0) {
-          notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址、邮件收件人、密钥的使用位置要你确认后才会执行，自定义页面要你确认后才会显示，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })
+          notify?.push({ title: `「${card.title || '未命名卡片'}」有 ${count} 项能力等待授权`, body: '本机命令、本地文件、Webhook 地址、邮件收件人、浏览器抓取的站点、密钥的使用位置要你确认后才会执行，自定义页面（卡片里的与弹窗里的）要你确认后才会显示，请在看板上查看。', level: 'warn', cardId: card.id, cardTitle: card.title })
         } else if (event.reason === 'create') {
           // AI 是在会话里建卡的，用户此刻不在看板上：发一条通知，侧栏入口的角标会亮起，点通知能定位到新卡片
           notify?.push({ title: `新卡片「${card.title || '未命名卡片'}」已创建`, body: '在左侧「魔法卡片」里查看。', level: 'ok', cardId: card.id, cardTitle: card.title })

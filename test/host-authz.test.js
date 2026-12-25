@@ -352,7 +352,7 @@ test('authz：自定义 HTML 视图是第五类——按全文算指纹、不展
   assert.deepEqual(made.runtime.authorized, [])
   assert.equal(notices.length, 1, '自定义页面也会触发「等待授权」的提醒')
   assert.equal(notices[0].title, '「自定义页面」有 1 项能力等待授权')
-  assert.match(notices[0].body, /自定义页面要你确认后才会显示/)
+  assert.match(notices[0].body, /自定义页面（卡片里的与弹窗里的）要你确认后才会显示/)
 
   let result = await cards.authorize(made.card.id, [made.runtime.pendingAuth[0].fingerprint])
   assert.equal(result.granted, 1)

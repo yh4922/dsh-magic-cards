@@ -6,7 +6,7 @@
  */
 import { clampItem, collides, placeNew } from '../shared/layout.js'
 import { CARD_SOFT_LIMIT, GRID_COLS, TITLE_MAX } from '../shared/limits.js'
-import { createId, normalizeCard, publicCard, validateCard } from '../shared/spec.js'
+import { BROWSER_KIND, browserTarget, createId, normalizeCard, publicCard, validateCard } from '../shared/spec.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { describeItems, locate, SECRET_KIND } from './authz.js'
 
@@ -488,7 +488,15 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
     }
     let target = fingerprint ?? undefined
     if (target === undefined && typeof where === 'string') {
-      target = describeItems(card).find(item => item.where === where)?.fingerprint
+      const items = describeItems(card)
+      target = items.find(item => item.where === where)?.fingerprint
+      if (target === undefined) {
+        // 浏览器抓取按站点授权，同一站点的几个数据源合并成一项，条目的定位只记了第一个：
+        // 定位指向其余任何一个抓取该站点的数据源时，撤销的也是这个站点
+        const source = card.sources.find(item => item.type === BROWSER_KIND && `sources.${item.id}` === where)
+        const site = source ? browserTarget(source.config, card.params?.values) : null
+        if (site !== null) target = items.find(item => item.kind === BROWSER_KIND && item.target === site)?.fingerprint
+      }
       if (target === undefined) throw cardError(ERR.BAD_REQUEST, `卡片上没有这项内容：${where}`)
     }
     const { revoked } = authz.revoke(card.id, target)
@@ -578,7 +586,8 @@ export function createCardService ({ store, devlog, now = Date.now, scheduler, a
   /**
    * 取出卡片里某一处的动作，连同各数据源的当前数据（执行动作时展开模板用）
    * @param {string} id
-   * @param {unknown} where 'onClick'、'rules.<规则 id>.actions.<序号>' 或 'view.children.<序号>.action'
+   * @param {unknown} where 'onClick'、'rules.<规则 id>.actions.<序号>'、'view.children.<序号>.action'（正文里任意组件上的动作）
+   *   或 'popups.<弹窗 id>.view.children.<序号>.action'（弹窗里组件上的动作）
    * @returns {{ card: any, action: any, ruleId?: string, where: string, data: Record<string, unknown> }}
    */
   function actionAt (id, where) {

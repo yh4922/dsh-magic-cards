@@ -1,5 +1,5 @@
 /*
- * @Description: 图片 / 相册组件：单张或多张轮播（交叉淡入、上一张 / 下一张）；普通外观里占满剩余空间，图片外观的卡片里铺满整张卡片，文字压在底部渐变上
+ * @Description: 图片 / 相册组件：单张或多张轮播（交叉淡入、上一张 / 下一张）；普通外观里占满剩余空间，图片外观的卡片里铺满整张卡片，文字压在底部渐变上；在弹窗里撑满内容区，可以用左右方向键翻页
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/widgets/Image.jsx
@@ -35,6 +35,45 @@ function useAlbum (item) {
     }
   }, [count, ms])
   return { slides, index: slideIndex(at, count), go: step => setAt(value => slideIndex(value, count, step)) }
+}
+
+/** 焦点在这些元素里时方向键归它们自己（移动光标、换选项），不翻页 */
+const TYPING = 'input, textarea, select, [contenteditable]'
+
+/**
+ * 按下的键要不要翻页、往哪边翻（纯函数）
+ * @param {{ key?: string, defaultPrevented?: boolean, altKey?: boolean, ctrlKey?: boolean, metaKey?: boolean, shiftKey?: boolean } | null | undefined} event
+ * @returns {-1 | 0 | 1} 0 表示不翻
+ */
+export function arrowStep (event) {
+  if (!event || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 0
+  return event.key === 'ArrowLeft' ? -1 : (event.key === 'ArrowRight' ? 1 : 0)
+}
+
+/**
+ * 弹窗里的相册用左右方向键翻页。监听挂在 document 上：弹窗打开后焦点多半在关闭按钮上，不在图片上。
+ * 只在焦点位于这个弹窗里（或哪儿都不在）时才算数：弹窗上面叠着授权对话框时，方向键不该在底下翻页
+ * @param {boolean} enabled 在弹窗里且多于一张时才启用
+ * @param {{ current: Element | null }} ref 图片所在的节点
+ * @param {(step: number) => void} go
+ */
+function useArrowKeys (enabled, ref, go) {
+  const latest = useRef(go)
+  latest.current = go
+  useEffect(() => {
+    if (!enabled) return undefined
+    const onKey = event => {
+      const step = arrowStep(event)
+      if (step === 0) return
+      const scope = ref.current?.closest?.('.mc-popup')
+      const target = event.target
+      if (!scope || (target !== document.body && !scope.contains(target)) || target?.closest?.(TYPING)) return
+      event.preventDefault()
+      latest.current(step)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [enabled, ref])
 }
 
 /**
@@ -165,16 +204,19 @@ export function Cover ({ item, ctx, children }) {
 
 /**
  * 图片（普通外观）
- * @param {{ item: Record<string, any>, ctx?: { pending?: boolean } }} props
- * item：src 或 items（数组，每项 { url, name }）、interval（秒）、fit（cover | contain）、alt、caption、sub、index、total
+ * @param {{ item: Record<string, any>, ctx?: { pending?: boolean, popup?: boolean } }} props
+ * item：src 或 items（数组，每项 { url, name }）、interval（秒）、fit（cover | contain）、alt、caption、sub、index、total。
+ * ctx.popup 为真表示它在卡片弹窗里：撑满内容区可用的高度（样式表按 .mc-popup 处理），多于一张时可以用左右方向键翻页；其余行为不变
  */
 export function Image ({ item, ctx }) {
   const { slides, index, go } = useAlbum(item)
+  const ref = useRef(null)
+  useArrowKeys(ctx?.popup === true && slides.length > 1, ref, go)
   const text = [toText(item.caption), subText(item, position(item, index, slides.length))].filter(Boolean).join(' · ')
   const needAuth = slides.length === 0 && ctx?.pending === true
   return (
     <>
-      <figure className='mc-fig'>
+      <figure className='mc-fig' ref={ref}>
         <Slides slide={slides[index]} fit={item.fit} alt={slides.length > 1 ? undefined : toText(item.alt)} empty={emptyText(item, ctx)} tip={emptyTip(item)} />
         {slides.length > 1 && <Nav go={go} />}
       </figure>

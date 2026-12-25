@@ -1,5 +1,5 @@
 /*
- * @Description: EGO 抓取后端测试（命令行调用全部用桩，绝不真的启动浏览器或 ego-browser）：脚本组装与参数内嵌、输出解析、未运行跳过、找不到命令行、超时后仍清理、串行与队列上限、任务空间命名
+ * @Description: EGO 抓取后端测试（命令行调用全部用桩，绝不真的启动浏览器或 ego-browser）：脚本组装与参数内嵌、输出解析、未运行跳过、找不到命令行、超时后仍清理、落点校验、串行与队列上限、任务空间命名
  * @Author: Yohann
  * @Date: 2026-12-24 20:20:00
  * @FilePath: /test/host-ego.test.js
@@ -16,17 +16,22 @@ import {
   EGO_RUN_TIMEOUT_MS,
   EGO_RUNNING_CACHE_MS,
   normalizeScrapeConfig,
+  originOf,
   parseResult,
   RESULT_PREFIX,
   spaceName,
+  TEXT_LANDING_UNKNOWN,
   TEXT_NEED_INSTALL,
   TEXT_NOT_RUNNING,
   TEXT_QUEUE_FULL,
+  TEXT_REDIRECTED,
   TEXT_RUNNING_UNKNOWN
 } from '../src/host/ego.js'
 
 const EXE = 'C:\\ego\\ego-browser.exe'
 const CONFIG = { url: 'https://example.com/list', waitFor: '.item', extract: { title: 'h1', names: { selector: '.item', all: true, limit: 2 }, link: { selector: 'a.more', attr: 'href' } } }
+/** 用户确认过的站点：抓取后端要求调用方显式交代，不会自己从地址里推（M9 复核后加的执行层核对） */
+const SITE = { target: 'https://example.com' }
 
 /** 让已经就绪的 Promise 回调全部跑完 */
 const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -141,7 +146,7 @@ test('ego：脚本开头注入 INPUT，参数只以 JSON 字面量出现；输�
 
 test('ego：清理 → 抓取 → 再清理，任务空间名带卡片 id；all 字段按 limit 截取', async () => {
   const { ego, calls, kinds } = setup()
-  const data = await ego.scrape(CONFIG, { task: { cardId: 'c_1', sourceId: 'main' } })
+  const data = await ego.scrape(CONFIG, { ...SITE, task: { cardId: 'c_1', sourceId: 'main' } })
   assert.deepEqual(data, { title: '标题', names: ['a', 'b'], link: '/more' })
   assert.deepEqual(kinds(), ['tasklist', 'clean', 'scrape', 'clean'])
   assert.deepEqual(calls[0].args, ['/FI', 'IMAGENAME eq ego.exe', '/FO', 'CSV', '/NH'])
@@ -155,14 +160,14 @@ test('ego：清理 → 抓取 → 再清理，任务空间名带卡片 id；all 
   assert.equal(calls[1].signal, undefined, '清理轮不带取消信号')
   assert.deepEqual(calls[2].parsed, { url: 'https://example.com/list', extract: { title: { selector: 'h1' }, names: { selector: '.item', all: true }, link: { selector: 'a.more', attr: 'href' } }, gotoTimeoutMs: 20000, waitTimeoutMs: 10000, waitFor: '.item', space: 'dsh-magic-cards:c_1:main' })
 
-  await ego.scrape(CONFIG)
+  await ego.scrape(CONFIG, SITE)
   assert.equal(calls.at(-1).space, 'dsh-magic-cards:test:probe')
 })
 
 test('ego：浏览器未运行时跳过，不调用命令行；查不出来也跳过；结果缓存 5 秒', async () => {
   const { ego, kinds, state } = setup({ running: false })
-  await rejectsSkip(ego.scrape(CONFIG, { task: { cardId: 'c_1', sourceId: 'main' } }), TEXT_NOT_RUNNING)
-  await rejectsSkip(ego.scrape(CONFIG), '浏览器未运行，已跳过')
+  await rejectsSkip(ego.scrape(CONFIG, { ...SITE, task: { cardId: 'c_1', sourceId: 'main' } }), TEXT_NOT_RUNNING)
+  await rejectsSkip(ego.scrape(CONFIG, SITE), '浏览器未运行，已跳过')
   assert.deepEqual(kinds(), ['tasklist'], '只查了一次进程表，没有碰 ego-browser')
 
   // 缓存过期后重新查
@@ -175,14 +180,14 @@ test('ego：浏览器未运行时跳过，不调用命令行；查不出来也�
   assert.equal(kinds().filter(kind => kind === 'tasklist').length, 3)
 
   const unknown = setup({ running: null })
-  await rejectsSkip(unknown.ego.scrape(CONFIG), TEXT_RUNNING_UNKNOWN)
+  await rejectsSkip(unknown.ego.scrape(CONFIG, SITE), TEXT_RUNNING_UNKNOWN)
   assert.deepEqual(unknown.kinds(), ['tasklist'])
   assert.ok(unknown.events.some(item => item.event === 'ego.probe.failed'))
 })
 
 test('ego：找不到命令行报「需要安装」（不可用），什么进程都不起；设置里的位置优先', async () => {
   const { ego, kinds, state } = setup({ found: false, egoPath: '' })
-  await rejectsSkip(ego.scrape(CONFIG), TEXT_NEED_INSTALL, true)
+  await rejectsSkip(ego.scrape(CONFIG, SITE), TEXT_NEED_INSTALL, true)
   assert.equal(TEXT_NEED_INSTALL, '需要安装 EGO lite')
   assert.deepEqual(kinds(), [])
   assert.deepEqual(ego.locate(), { path: defaultEgoPath({ home: 'C:\\Users\\tester', platform: 'win32' }), found: false, custom: false })
@@ -199,39 +204,77 @@ test('ego：找不到命令行报「需要安装」（不可用），什么进�
 
   // 停用（单元测试装配入口时）：不查进程表，也不起任何进程
   const off = setup({ disabled: true })
-  await rejectsSkip(off.ego.scrape(CONFIG), '浏览器抓取在当前环境已停用', true)
+  await rejectsSkip(off.ego.scrape(CONFIG, SITE), '浏览器抓取在当前环境已停用', true)
   assert.equal(await off.ego.isRunning(), null)
   assert.deepEqual(off.kinds(), [])
 })
 
 test('ego：抓取失败、没有结果行、超时、被取消都算失败，且之后仍跑清理轮', async () => {
   const failed = setup({ onScript: () => outcome({ stderr: resultLine({ ok: false, error: { message: 'Timeout 20000ms exceeded' } }) }) })
-  await assert.rejects(failed.ego.scrape(CONFIG), err => err.skipped === undefined && err.message === '浏览器抓取失败：Timeout 20000ms exceeded')
+  await assert.rejects(failed.ego.scrape(CONFIG, SITE), err => err.skipped === undefined && err.message === '浏览器抓取失败：Timeout 20000ms exceeded')
   assert.deepEqual(failed.kinds(), ['tasklist', 'clean', 'scrape', 'clean'])
 
   const silent = setup({ onScript: () => outcome({ code: 1, stderr: Buffer.from('[error] ReferenceError: x is not defined\n') }) })
-  await assert.rejects(silent.ego.scrape(CONFIG), /浏览器没有返回结果（退出码 1）：\[error\] ReferenceError/)
+  await assert.rejects(silent.ego.scrape(CONFIG, SITE), /浏览器没有返回结果（退出码 1）：\[error\] ReferenceError/)
   assert.deepEqual(silent.kinds(), ['tasklist', 'clean', 'scrape', 'clean'])
 
   const slow = setup({ onScript: () => outcome({ code: null, timedOut: true }) })
-  await assert.rejects(slow.ego.scrape(CONFIG), /浏览器抓取超时（45 秒）/)
+  await assert.rejects(slow.ego.scrape(CONFIG, SITE), /浏览器抓取超时（45 秒）/)
   assert.deepEqual(slow.kinds(), ['tasklist', 'clean', 'scrape', 'clean'], '超时杀掉进程之后仍然清理')
 
   const controller = new AbortController()
   const aborted = setup({ onScript: () => { controller.abort(); return outcome({ code: null, aborted: true }) } })
-  await assert.rejects(aborted.ego.scrape(CONFIG, { signal: controller.signal }), /已取消/)
+  await assert.rejects(aborted.ego.scrape(CONFIG, { ...SITE, signal: controller.signal }), /已取消/)
   assert.deepEqual(aborted.kinds(), ['tasklist', 'clean', 'scrape', 'clean'])
   assert.equal(aborted.calls[2].signal, controller.signal)
 
   const broken = setup({ onScript: () => { throw new Error('进程启动失败：spawn EACCES') } })
-  await assert.rejects(broken.ego.scrape(CONFIG), /进程启动失败/)
+  await assert.rejects(broken.ego.scrape(CONFIG, SITE), /进程启动失败/)
   assert.deepEqual(broken.kinds(), ['tasklist', 'clean', 'scrape', 'clean'])
 
   // 清理自己失败只记日志，不影响抓取的结果
   const dirty = setup()
   dirty.state.onClean = call => (dirty.calls.filter(item => item.kind === 'clean').length === 1 ? outcome({ code: null, timedOut: true }) : outcome({ stderr: resultLine({ ok: false, error: { message: 'not agent-owned: user' } }) }))
-  assert.equal((await dirty.ego.scrape(CONFIG)).title, '标题')
+  assert.equal((await dirty.ego.scrape(CONFIG, SITE)).title, '标题')
   assert.deepEqual(dirty.events.filter(item => item.event === 'ego.clean.failed').map(item => [item.data.stage, item.data.message]), [['before', '清理超时'], ['after', 'not agent-owned: user']])
+})
+
+test('ego：落点校验——页面最终停在别的站点时丢弃抓到的数据并报错，报错里只带那个站点的源', async () => {
+  assert.equal(originOf('https://Example.com:443/a?b=1#c'), 'https://example.com')
+  assert.equal(originOf('http://127.0.0.1:8080/x'), 'http://127.0.0.1:8080')
+  for (const bad of ['about:blank', 'chrome-error://chromewebdata/', 'file:///C:/a.html', 'data:text/html,x', '', null, undefined, 5, 'not a url']) assert.equal(originOf(bad), null, String(bad))
+
+  const landing = url => setup({ onScript: () => outcome({ stderr: resultLine({ ok: true, data: { title: '别人的页面', names: ['机密'] }, url, title: 't', ms: 5 }) }) })
+  // 同源：路径、查询串、锚点变了都不算跳走（站内跳转、登录后回到原页）
+  for (const url of ['https://example.com/list', 'https://example.com/other/page?token=abc#top', 'https://EXAMPLE.com:443/']) {
+    const same = landing(url)
+    assert.equal((await same.ego.scrape(CONFIG, SITE)).title, '别人的页面', url)
+    assert.equal(same.events.some(item => item.event === 'ego.scrape.redirected'), false)
+  }
+  // 不同源：换了主机、协议或端口
+  for (const [url, origin] of [
+    ['https://login.example.net/sso?return=https%3A%2F%2Fexample.com%2Flist&token=tok_secret', 'https://login.example.net'],
+    ['http://example.com/list', 'http://example.com'],
+    ['https://example.com:8443/list', 'https://example.com:8443'],
+    ['https://www.example.com/list', 'https://www.example.com']
+  ]) {
+    const moved = landing(url)
+    await assert.rejects(moved.ego.scrape(CONFIG, { ...SITE, task: { cardId: 'c_1', sourceId: 'main' } }), err => {
+      assert.equal(err.message, `${TEXT_REDIRECTED}${origin}`)
+      assert.equal(err.message, `页面跳转到了未确认的站点：${origin}`)
+      assert.equal(err.skipped, undefined, '这是失败，不是跳过')
+      assert.equal(err.message.includes('tok_secret'), false, '不带完整地址：查询串里可能有令牌')
+      assert.equal(JSON.stringify(err).includes('机密'), false, '抓到的数据不随错误带出去')
+      return true
+    })
+    assert.deepEqual(moved.kinds(), ['tasklist', 'clean', 'scrape', 'clean'], '照常清理')
+    assert.deepEqual(moved.events.filter(item => item.event === 'ego.scrape.redirected').map(item => item.data), [{ space: 'dsh-magic-cards:c_1:main', expected: 'https://example.com', landed: origin }])
+    assert.equal(moved.events.some(item => item.event === 'ego.scrape'), false)
+  }
+  // 确认不了落点（脚本没带回地址、停在浏览器的错误页）：同样丢弃
+  for (const url of [undefined, null, '', 'about:blank', 'chrome-error://chromewebdata/']) {
+    await assert.rejects(landing(url).ego.scrape(CONFIG, SITE), err => err.message === TEXT_LANDING_UNKNOWN && /已丢弃抓到的数据/.test(err.message), String(url))
+  }
 })
 
 test('ego：全局串行——同一时间只跑一个，其余排队；排队到上限后直接跳过；排队中被取消就出队', async () => {
@@ -242,22 +285,22 @@ test('ego：全局串行——同一时间只跑一个，其余排队；排队�
     onScript: () => new Promise(resolve => {
       live++
       peak = Math.max(peak, live)
-      gates.push(() => { live--; resolve(outcome({ stderr: resultLine({ ok: true, data: { title: `第 ${gates.length} 个` } }) })) })
+      gates.push(() => { live--; resolve(outcome({ stderr: resultLine({ ok: true, data: { title: `第 ${gates.length} 个` }, url: 'https://example.com/' }) })) })
     })
   })
   const config = { url: 'https://example.com', extract: { title: 'h1' } }
-  const first = ego.scrape(config, { task: { cardId: 'c_0', sourceId: 'main' } })
+  const first = ego.scrape(config, { ...SITE, task: { cardId: 'c_0', sourceId: 'main' } })
   await settle()
   assert.deepEqual(ego.stats(), { busy: true, waiting: 0 })
 
   const controller = new AbortController()
   const queued = []
-  for (let i = 1; i <= EGO_QUEUE_MAX; i++) queued.push(ego.scrape(config, { task: { cardId: `c_${i}`, sourceId: 'main' }, signal: i === 3 ? controller.signal : undefined }))
+  for (let i = 1; i <= EGO_QUEUE_MAX; i++) queued.push(ego.scrape(config, { ...SITE, task: { cardId: `c_${i}`, sourceId: 'main' }, signal: i === 3 ? controller.signal : undefined }))
   for (const item of queued) item.catch(() => {})
   await settle()
   assert.equal(EGO_QUEUE_MAX, 20)
   assert.deepEqual(ego.stats(), { busy: true, waiting: 20 })
-  await rejectsSkip(ego.scrape(config), TEXT_QUEUE_FULL)
+  await rejectsSkip(ego.scrape(config, SITE), TEXT_QUEUE_FULL)
   assert.equal(calls.filter(call => call.kind === 'scrape').length, 1, '排队的都还没开始')
 
   controller.abort()
@@ -284,15 +327,15 @@ test('ego：全局串行——同一时间只跑一个，其余排队；排队�
 
 test('ego：卸载时放行还在排队的调用，之后不再接新的', async () => {
   let release
-  const { ego } = setup({ onScript: () => new Promise(resolve => { release = () => resolve(outcome({ stderr: resultLine({ ok: true, data: {} }) })) }) })
+  const { ego } = setup({ onScript: () => new Promise(resolve => { release = () => resolve(outcome({ stderr: resultLine({ ok: true, data: {}, url: 'https://example.com/' }) })) }) })
   const config = { url: 'https://example.com', extract: { title: 'h1' } }
-  const running = ego.scrape(config)
-  const waiting = ego.scrape(config)
+  const running = ego.scrape(config, SITE)
+  const waiting = ego.scrape(config, SITE)
   waiting.catch(() => {})
   await settle()
   ego.dispose()
   await assert.rejects(waiting, /插件正在卸载/)
-  await assert.rejects(ego.scrape(config), /插件正在卸载/)
+  await assert.rejects(ego.scrape(config, SITE), /插件正在卸载/)
   release()
   assert.deepEqual(await running, {})
   assert.equal(await ego.isRunning({ fresh: true }), null)

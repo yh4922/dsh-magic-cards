@@ -357,7 +357,7 @@ test('设置抽屉：通用、点击动作、外观与刷新、动态参数表�
 
   // 通用
   assert.ok(layer.includes('在卡片上显示<span class="mc-sw sm on" role="switch" aria-checked="true" aria-label="在卡片上显示标题" tabindex="0"></span></span><input class="mc-in" type="text" data-autofocus="" aria-label="标题" value="显示器到手价"/>'))
-  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="session">发起 AI 会话<\/option><option value="notify">发通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '七种动作都可以选')
+  assert.match(layer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail" selected="">打开详情<\/option><option value="link">打开链接<\/option><option value="refresh">刷新卡片<\/option><option value="popup" disabled="">打开弹窗（这张卡片还没有弹窗，用「让 AI 修改」添加）<\/option><option value="session">发起 AI 会话<\/option><option value="notify">发通知<\/option><option value="webhook">Webhook<\/option><option value="email">发送邮件<\/option><option value="command">执行命令<\/option><\/select>/, '九种动作都列着；这张卡片没有弹窗，「打开弹窗」不能选并说明去哪儿加')
   assert.equal(layer.includes('链接地址'), false, '点击动作是「打开详情」时不出地址输入框')
   assert.equal(layer.includes('保存后需要授权才会执行'), false)
   assert.match(layer, /<select class="mc-in" aria-label="关联项目"><option value="" selected="">不关联<\/option><\/select>/, '没有项目列表时只有「不关联」')

@@ -52,6 +52,25 @@ function loadBundle ({ health = { ok: true } } = {}) {
   return { code, seen }
 }
 
+/**
+ * React 的桩。工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用。
+ * 两个例外在模块加载时就执行：memo 包裹组件，桩里原样返回组件；createContext 建上下文（沙箱视图用它拿动作回调），桩里给个带 Provider 的对象
+ */
+function stubReact () {
+  return {
+    version: '0.0.0-stub',
+    Component: class {},
+    Fragment: 'fragment',
+    memo: component => component,
+    createContext: value => ({ Provider: 'provider', Consumer: 'consumer', value }),
+    useContext () {},
+    useState () {},
+    useEffect () {},
+    useMemo () {},
+    useSyncExternalStore () {}
+  }
+}
+
 test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React 源码', { skip }, () => {
   const { code, seen } = loadBundle()
   assert.ok(code.startsWith('window.__ModuleLoader__.load('))
@@ -74,16 +93,15 @@ test('产物：以 __ModuleLoader__.load 注册，id 等于包名，不含 React
   assert.equal(/document\.body\.(append|appendChild|prepend|insertBefore)/.test(code), false, '浮层都画在看板根节点内，不往 body 上挂节点')
   assert.equal(/localStorage\.setItem\([^)]*(secret|password|value)/i.test(code), false, '密钥的值不写进 localStorage')
   // 看板、组件库、各浮层、拖拽、实时连接、通知与授权、规则与动作的编辑表单、沙箱视图、相册与项目关联、
-  // 会话右侧栏面板、插件设置分区、整套样式与中英文案加起来约 435KB；超过上限说明有不该打进来的东西
-  assert.ok(Buffer.byteLength(code) < 480 * 1024, '产物应在 480KB 以内')
+  // 会话右侧栏面板、插件设置分区、整套样式与中英文案加起来约 435KB，组件级点击、卡片弹窗与沙箱点击通道之后约 506KB；
+  // 超过上限说明有不该打进来的东西
+  assert.ok(Buffer.byteLength(code) < 560 * 1024, '产物应在 560KB 以内')
 })
 
 test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角标、右侧栏页签、会话顶栏按钮、设置分区，注入并可移除样式、启动应用级连接、诊断开着时上报探测；ctx 异常时不抛错', { skip }, async () => {
   const { seen } = loadBundle({ health: { ok: true, diagnostics: true } })
   const required = []
-  // 工厂执行时只有「定义类」会用到 React（错误边界继承 Component），其余 Hook 在渲染时才调用
-  // memo 例外：它在模块加载时就包裹组件，桩里原样返回组件即可
-  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', memo: component => component, useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
+  const react = stubReact()
   const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
   const mod = seen.registered.factory(id => {
     required.push(id)
@@ -233,7 +251,7 @@ test('工厂与 apply：导出 inject/apply，注册主区、侧栏入口与角�
 test('槽位各自独立：任何一个新槽位（或页签类型）注册抛错时，其余槽位与看板入口照常注册', { skip }, () => {
   const ALL = ['main', 'sidebar.panellist', 'sidebar.panellist.trailing', 'sidebar.right.pane.tab', 'conversation.session.header.utilities', 'settings.section', 'settings.section.icon']
   const { seen } = loadBundle()
-  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', memo: component => component, useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
+  const react = stubReact()
   const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
   const mod = seen.registered.factory(id => (id === 'react' ? react : jsxRuntime))
   /** 跑一遍 apply：broken 里的槽位按 mode 出错（inject 抛错 / register 抛错 / 宿主根本没有这个槽位，回调不来） */
@@ -295,7 +313,7 @@ test('槽位各自独立：任何一个新槽位（或页签类型）注册抛�
 /** 用桩环境把产物的工厂与 apply 跑一遍，返回这期间发出的全部请求 */
 async function applyOnce (health) {
   const { seen } = loadBundle({ health })
-  const react = { version: '0.0.0-stub', Component: class {}, Fragment: 'fragment', memo: component => component, useState () {}, useEffect () {}, useMemo () {}, useSyncExternalStore () {} }
+  const react = stubReact()
   const jsxRuntime = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' }
   const mod = seen.registered.factory(id => (id === 'react' ? react : jsxRuntime))
   const registered = []

@@ -8,6 +8,7 @@ import { MIN_INTERVAL_SEC, TITLE_MAX } from '../../shared/limits.js'
 import { validateSchedule } from '../../shared/schedule.js'
 import { COLORS, SKINS, validateCard } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
+import { cardPopups, popupIds, popupName } from '../board/popupModel.js'
 import { t } from '../i18n.js'
 import { durationText } from './detailModel.js'
 import { actionFormErrors, actionToForm, formToAction, formToRule, ruleFormErrors, rulesToForm } from './ruleModel.js'
@@ -26,7 +27,7 @@ const NUMBER_RE = /^[+-]?(\d+\.?\d*|\.\d+)$/
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*([smh])$/
 const HTTP_RE = /^https?:\/\//i
 /** 动作表单里有对应输入框的字段：宿主报的错落在这些字段上时显示在输入框下面，其余的显示在动作类型下面 */
-const ACTION_FIELDS = ['url', 'command', 'cwd', 'to', 'title', 'prompt']
+const ACTION_FIELDS = ['url', 'command', 'cwd', 'to', 'title', 'prompt', 'popup']
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = value => (typeof value === 'string' ? value : (typeof value === 'number' && Number.isFinite(value) ? String(value) : ''))
@@ -240,6 +241,29 @@ export function specToForm (card) {
 }
 
 /**
+ * 设置抽屉里只读列出的弹窗：称呼（标题或 id）、尺寸、内容类型。弹窗没有表单编辑，改内容走「让 AI 修改」
+ * @param {any} card
+ * @returns {Array<{ id: string, name: string, size: 'sm' | 'md' | 'lg', kind: 'stack' | 'html' }>}
+ * kind 为 html 表示自定义内容，其余（内置组件）都算 stack
+ */
+export function popupRows (card) {
+  return cardPopups(card).map(popup => ({ id: popup.id, name: popupName(popup), size: popup.size, kind: popup.view?.type === 'html' ? 'html' : 'stack' }))
+}
+
+/**
+ * 「打开弹窗」动作的下拉选项：这张卡片现有的弹窗。表单里选着的那个已经不在了（弹窗被 AI 删掉、旧数据）时照样列出来并标明，
+ * 不能因为打开了表单就悄悄换成第一个
+ * @param {any} card
+ * @param {string} current 表单里当前选着的弹窗 id
+ * @returns {Array<{ value: string, label: string }>}
+ */
+export function popupSelectOptions (card, current) {
+  const options = popupRows(card).map(row => ({ value: row.id, label: row.name === row.id ? row.id : `${row.name}（${row.id}）` }))
+  if (current === '') return [{ value: '', label: t('selectNone') }, ...options]
+  return options.some(option => option.value === current) ? options : [{ value: current, label: t('popupGone', { id: current }) }, ...options]
+}
+
+/**
  * 加一个标签：去首尾空白，空的和重复的不加
  * @param {string[]} tags
  * @param {string} input
@@ -260,7 +284,8 @@ export function addTag (tags, input) {
 export function validateForm (card, form) {
   const errors = {}
   if (form.title.trim().length > TITLE_MAX) errors.title = t('errTitleLong', { n: TITLE_MAX })
-  const click = actionFormErrors(form.click)
+  // 「打开弹窗」选的弹窗在不在只在动过点击动作时才查：规格里原来就有的写法不该拦着用户保存别的改动
+  const click = actionFormErrors(form.click, deepEqual(form.click, actionToForm(card?.onClick)) ? {} : { popups: popupIds(card) })
   for (const key of Object.keys(click)) errors[`click.${key}`] = click[key]
   for (const source of form.sources) {
     const problem = scheduleError(source, source.type)

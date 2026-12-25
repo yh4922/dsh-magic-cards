@@ -6,7 +6,7 @@
  */
 import { MAX_CONCURRENCY, MIN_INTERVAL_SEC } from '../shared/limits.js'
 import { clampSchedule, intervalSeconds, nextRunAt } from '../shared/schedule.js'
-import { pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage, sensitiveItems } from '../shared/spec.js'
+import { BROWSER_KIND, browserTarget, pinnedOrigin, SECRET_KIND, SECRET_LOCAL_TARGET, secretUsage, sensitiveItems } from '../shared/spec.js'
 import { expandParams, expandSecrets, getPath, renderDeep } from '../shared/template.js'
 import { cloneJson, isPlainObject } from '../shared/util.js'
 import { GATED_SOURCE_TYPES } from './authz.js'
@@ -49,9 +49,13 @@ export const SELF_QUEUED_TIMEOUT_MS = 1800000
 export const DATA_MAX_CHARS = 200000
 
 const PENDING_TEXT = '待授权'
+/** 浏览器抓取的站点还没被用户确认时的状态文本 */
+export const BROWSER_PENDING_TEXT = '浏览器抓取的站点待确认'
 const SECRET_DRIFT_TEXT = '展开密钥后，请求地址的协议、主机或端口与用户确认过的不一致，已拒绝执行'
 const GATED_TEST_TEXT = '该类型需要授权后才能运行'
 const AI_TEST_TEXT = 'AI 刷新会消耗模型额度，不能试跑；请建卡后由用户手动刷新一次来验证'
+const BROWSER_TEST_TEXT = '浏览器抓取带着用户浏览器里的登录态，站点要用户确认后才能抓取：先创建卡片，待用户在看板上确认这个站点后再试跑（试跑时带上那张卡片的 cardId）'
+const BROWSER_TEST_URL_TEXT = '无法确定浏览器抓取的站点：url 必须是 http / https 地址，协议、主机与端口要写死或来自 params'
 /** system 的 CPU 使用率与网络速率要两次采样求差：试跑时首次采样为空就隔这么久再采一次（毫秒） */
 export const SYSTEM_RESAMPLE_MS = 600
 /** 授权、填密钥后等相关数据源出结果的最长时间（毫秒） */
@@ -187,9 +191,14 @@ export function createScheduler ({
    * 传给数据源的运行环境
    * @param {AbortSignal} signal
    * @param {object} [task] 这次执行归属的任务：{ cardId, sourceId, reason, maxAgeMs }；试跑没有归属
-   * @param {boolean} [secretBound] 配置里是否展开了密钥：抓取类数据源据此拒绝跨源重定向
+   * @param {{ secretBound?: boolean, secretTarget?: string | null, browserTarget?: string | null, permit?: () => boolean }} [pins]
+   *   secretBound：配置里是否展开了密钥，抓取类数据源据此拒绝跨源重定向；secretTarget：带密钥的请求经用户确认过的源；
+   *   browserTarget：浏览器抓取经用户确认过的站点。后两个是「核对过授权的目标」，数据源在真正发出请求、打开页面之前拿最终地址与它比对，
+   *   不自己从配置里再算一个；permit：自己排队的数据源轮到执行时再问一遍授权还在不在
    */
-  const envOf = (signal, task, secretBound = false) => ({ ...services, signal, secrets: {}, devlog, ctx, paths, task, secretBound })
+  const envOf = (signal, task, { secretBound = false, secretTarget = null, browserTarget = null, permit } = {}) => (
+    { ...services, signal, secrets: {}, devlog, ctx, paths, task, secretBound, secretTarget, browserTarget, permit }
+  )
 
   /** 卡片的参数取值 */
   const paramsOf = card => (isPlainObject(card?.params?.values) ? card.params.values : {})
@@ -212,20 +221,30 @@ export function createScheduler ({
   }
 
   /**
-   * 敏感数据源是否被授权闸门拦下。找不到对应的敏感条目、或闸门自己出错，都按未授权处理
+   * 敏感数据源被授权闸门拦下时的原因；放行时为 null。找不到对应的敏感条目、或闸门自己出错，都按未授权处理。
+   * 命令、文件按「这个数据源上的内容」核对；浏览器抓取按「站点」核对——它带着用户的登录态，
+   * 站点没被用户确认过（或根本确定不了）就不能打开
    * @param {any} task
-   * @returns {boolean}
+   * @returns {string | null}
    */
-  function isBlocked (task) {
-    if (!GATED_SOURCE_TYPES.includes(task.type)) return false
+  function blockText (task) {
     const card = cardsById.get(task.cardId)?.card
+    if (task.type === BROWSER_KIND) {
+      let allowed = false
+      try { allowed = task.browserTarget !== null && authz?.isAllowed(card, { kind: BROWSER_KIND, target: task.browserTarget }) === true } catch {}
+      return allowed ? null : BROWSER_PENDING_TEXT
+    }
+    if (!GATED_SOURCE_TYPES.includes(task.type)) return null
     try {
       const item = sensitiveItems(card).find(entry => entry.kind === task.type && entry.where === `sources.${task.sourceId}`)
-      return !item || authz?.isAllowed(card, item) !== true
+      return !item || authz?.isAllowed(card, item) !== true ? PENDING_TEXT : null
     } catch {
-      return true
+      return PENDING_TEXT
     }
   }
+
+  /** 敏感数据源是否被授权闸门拦下 */
+  const isBlocked = task => blockText(task) !== null
 
   /**
    * 这个数据源用到的密钥里，第一个「使用位置还没被用户确认」的。
@@ -263,13 +282,14 @@ export function createScheduler ({
    * 标记为待授权：不执行、不再排期，保留之前的数据
    * @param {any} task
    * @param {string} [text] 原因；缺省是命令、文件这类能力本身待授权
+   * @param {boolean} [quiet] 为 true 时不推送给页面：建任务时用，那一刻卡片的变更通知还没发出去，运行态随它一起到
    */
-  function markPending (task, text = PENDING_TEXT) {
+  function markPending (task, text = PENDING_TEXT, quiet = false) {
     task.blocked = true
     task.dueAt = null
     task.status = { ok: false, pending: true, error: text }
     // 密钥用法待确认可能发生在后台的某一次定时里（卡片刚被 AI 改过），页面要靠这条推送才知道
-    if (text !== PENDING_TEXT) emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
+    if (text !== PENDING_TEXT && !quiet) emit({ type: 'card.data', id: task.cardId, sourceId: task.sourceId, data: task.data ?? null, status: { ...task.status } })
     report({ cardId: task.cardId, sourceId: task.sourceId, ok: false, skipped: text, pending: true })
   }
 
@@ -498,6 +518,25 @@ export function createScheduler ({
     }
   }
 
+  /**
+   * 一次执行真正开始之前，把它名下的任务再过一遍授权闸门：入队时是放行的，可排队期间用户可能撤销了授权。
+   * 被拦下的任务从这次执行里摘出去、置为待授权；已经开始的执行不归这里管，不打断
+   * @param {any} job
+   * @returns {boolean} 是否还有任务等着这次执行的结果；一个都不剩时这次执行就不该再跑
+   */
+  function admit (job) {
+    for (const task of [...job.tasks]) {
+      let text = PENDING_TEXT
+      try { text = blockText(task) ?? secretGate(task) } catch {}
+      if (text === null) continue
+      job.tasks.delete(task)
+      task.job = null
+      // 任务已经被删或被新配置替换时不必再标：它的状态没人看了
+      if (tasks.get(task.key) === task) markPending(task, text)
+    }
+    return job.tasks.size > 0
+  }
+
   /** 真正开始一次执行 */
   function start (job) {
     job.startedAt = now()
@@ -509,7 +548,13 @@ export function createScheduler ({
     counters.executed++
     let promise
     try {
-      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal, job.owner, job.secretValues.size > 0)))
+      promise = Promise.resolve(registry.run(job.type, job.config, envOf(job.controller.signal, job.owner, {
+        secretBound: job.secretValues.size > 0,
+        secretTarget: job.secretTarget,
+        browserTarget: job.browserTarget,
+        // 浏览器抓取在自己的串行队列里可能再等几分钟，轮到时由它回头问一遍
+        permit: () => admit(job)
+      })))
     } catch (err) {
       promise = Promise.reject(err)
     }
@@ -526,7 +571,13 @@ export function createScheduler ({
       }
       queue.splice(i, 1)
       queuedByKey.delete(job.key)
-      start(job)
+      if (admit(job)) {
+        start(job)
+      } else {
+        // 等结果的任务全被授权闸门拦下了：这次执行作废，不占名额、不计执行次数
+        job.done = true
+        job.resolve()
+      }
     }
   }
 
@@ -539,8 +590,9 @@ export function createScheduler ({
    */
   function enqueue (task, why = 'schedule') {
     if (task.job) return task.job
-    if (isBlocked(task)) {
-      markPending(task)
+    const blockedBy = blockText(task)
+    if (blockedBy !== null) {
+      markPending(task, blockedBy)
       return null
     }
     task.blocked = false
@@ -592,11 +644,13 @@ export function createScheduler ({
       const promise = new Promise(done => { resolve = done })
       // owner 是这次执行归属的任务（合并进来的其他任务共用它）：浏览器抓取用它给任务空间起名，AI 刷新用它判断能否复用上一次的结果
       const owner = { cardId: task.cardId, sourceId: task.sourceId, reason, maxAgeMs: task.mode === 'interval' ? task.stepMs : (task.mode === 'times' ? 86400000 : null) }
-      job = { key, type: task.type, config, owner, tasks: new Set(), secretValues: new Set(), startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
+      // browserTarget / secretTarget 是闸门刚核对过授权的目标。合并进来的任务配置逐字节相同，目标也就相同
+      job = { key, type: task.type, config, owner, tasks: new Set(), secretValues: new Set(), secretTarget: null, browserTarget: task.browserTarget, startedAt: null, deadline: Infinity, controller: null, done: false, promise, resolve }
       queue.push(job)
       queuedByKey.set(key, job)
     }
     for (const value of used) job.secretValues.add(value)
+    if (task.secretKeys.length > 0) job.secretTarget = task.secretTarget
     job.tasks.add(task)
     task.job = job
     return job
@@ -730,8 +784,9 @@ export function createScheduler ({
 
   /** 新任务的初始状态 */
   function init (task) {
-    if (isBlocked(task)) {
-      markPending(task)
+    const blockedBy = blockText(task)
+    if (blockedBy !== null) {
+      markPending(task, blockedBy, true)
       return
     }
     if (task.type === 'static') {
@@ -800,6 +855,8 @@ export function createScheduler ({
           secretKeys: usage.keys,
           secretTarget: usage.target,
           secretError: usage.errors.length > 0 ? usage.errors[0].message : null,
+          // 浏览器抓取会打开的站点。和密钥的用法一样只在建任务时算一次（签名里含整份展开后的配置）；有没有被用户确认每次执行前再核对
+          browserTarget: source.type === BROWSER_KIND ? browserTarget(source.config, params) : null,
           dueAt: null,
           lastRunAt: null,
           lastManualAt: null,
@@ -1023,7 +1080,7 @@ export function createScheduler ({
 
   /**
    * 授权状态变化后重新检查一张卡片的数据源：被撤销的回到待授权，刚获授权的立即执行一次。
-   * 既管命令、文件这类能力本身的授权，也管密钥使用位置的确认
+   * 既管命令、文件、浏览器抓取这类能力本身的授权，也管密钥使用位置的确认
    * @param {string} cardId
    */
   function recheckAuth (cardId) {
@@ -1032,8 +1089,8 @@ export function createScheduler ({
     for (const key of entry.keys) {
       const task = tasks.get(key)
       if (!task || task.job) continue
-      if (!GATED_SOURCE_TYPES.includes(task.type) && task.secretKeys.length === 0) continue
-      const text = isBlocked(task) ? PENDING_TEXT : secretGate(task)
+      if (!GATED_SOURCE_TYPES.includes(task.type) && task.type !== BROWSER_KIND && task.secretKeys.length === 0) continue
+      const text = blockText(task) ?? secretGate(task)
       if (text !== null) {
         if (!task.blocked || task.status?.error !== text) markPending(task, text)
       } else if (task.blocked) {
@@ -1089,11 +1146,12 @@ export function createScheduler ({
 
   /**
    * 试跑一次数据源，不落任务表、不记历史。command 与 file 没有可核对的授权对象，一律拒绝；ai 会消耗模型额度，也拒绝。
-   * browser 可以试跑，同样走它自己的串行队列，浏览器没开时结果带 skipped: true。
-   * @param {{ type?: unknown, config?: unknown, params?: unknown }} input
-   * @returns {Promise<{ ok: boolean, data?: unknown, error?: string, skipped?: boolean, unavailable?: boolean, ms: number }>}
+   * browser 带着用户的登录态，只有指明一张卡片（cardId）、且用户已在那张卡片上确认过同一个站点时才试跑，否则拒绝（结果带 pending: true）；
+   * 放行后同样走它自己的串行队列，浏览器没开时结果带 skipped: true。
+   * @param {{ type?: unknown, config?: unknown, params?: unknown, cardId?: unknown }} input
+   * @returns {Promise<{ ok: boolean, data?: unknown, error?: string, skipped?: boolean, unavailable?: boolean, pending?: boolean, ms: number }>}
    */
-  async function testRun ({ type, config, params } = {}) {
+  async function testRun ({ type, config, params, cardId } = {}) {
     const started = now()
     const result = (ok, extra) => ({ ok, ...extra, ms: Math.max(0, now() - started) })
     if (disposed) return result(false, { error: '插件正在卸载' })
@@ -1102,6 +1160,20 @@ export function createScheduler ({
     if (type === 'ai') return result(false, { error: AI_TEST_TEXT })
     // 试跑不给密钥：{{secret.x}} 原样保留
     const expanded = expandParams(isPlainObject(config) ? config : {}, isPlainObject(params) ? params : {})
+    // 核对过授权的目标，随运行环境交给数据源：它在打开页面之前拿最终地址与之比对
+    const pins = {}
+    if (type === BROWSER_KIND) {
+      // 站点按试跑的这份配置算，授权按卡片的当前内容核对：卡片上确认的是别的站点、或卡片后来换了站点，都不放行
+      const target = pinnedOrigin(expanded.url)
+      if (target === null) return result(false, { error: BROWSER_TEST_URL_TEXT })
+      const confirmed = () => {
+        try { return typeof cardId === 'string' && authz?.isAllowed(cardsById.get(cardId)?.card, { kind: BROWSER_KIND, target }) === true } catch { return false }
+      }
+      if (!confirmed()) return result(false, { error: BROWSER_TEST_TEXT, pending: true })
+      pins.browserTarget = target
+      // 试跑同样要排浏览器的串行队列：轮到时再问一遍，期间被撤销的站点不打开
+      pins.permit = confirmed
+    }
     const controller = new AbortController()
     testRuns.add(controller)
     const limit = type === 'browser' ? TEST_TIMEOUT_BROWSER_MS : TEST_TIMEOUT_MS
@@ -1115,11 +1187,11 @@ export function createScheduler ({
       handle?.unref?.()
     })
     try {
-      let data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal)), timeout])) ?? null
+      let data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal, undefined, pins)), timeout])) ?? null
       // CPU 使用率与网络速率靠「和上一次的差值」算：没有卡片在采样时第一次必然是空的，试跑看到空值会以为取不到
       if (type === 'system' && isPlainObject(data) && (data.cpu === null || (isPlainObject(data.net) && data.net.rx === null)) && !controller.signal.aborted) {
         await Promise.race([new Promise(resolve => { pause = setTimer(resolve, SYSTEM_RESAMPLE_MS); pause?.unref?.() }), timeout])
-        data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal)), timeout])) ?? null
+        data = cloneJson(await Promise.race([registry.run(type, expanded, envOf(controller.signal, undefined, pins)), timeout])) ?? null
       }
       const tooBig = oversize(data)
       return tooBig ? result(false, { error: tooBig }) : result(true, { data })

@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/host/actions/webhook.js
  */
-import { checkUrl, clampInt, cleanHeaders } from '../fetching.js'
+import { checkUrl, clampInt, cleanHeaders, SECRET_TARGET_TEXT } from '../fetching.js'
 import { maskUntrusted, untrustedRoots } from './util.js'
 
 export const WEBHOOK_TIMEOUT_DEFAULT = 10000
@@ -28,14 +28,18 @@ export default {
     ]
   },
   /**
-   * @param {{ action: any, full: (value: unknown) => any, expand: (value: unknown) => any, fillRest: (value: unknown) => any, fillSecrets: (value: unknown) => any, signal?: AbortSignal }} env
+   * @param {{ action: any, full: (value: unknown) => any, expand: (value: unknown) => any, fillRest: (value: unknown) => any, fillSecrets: (value: unknown) => any, secretTarget?: string | null, signal?: AbortSignal }} env
+   *   secretTarget：这个动作用到了密钥时，用户确认过的那个源；没用密钥时为 null
    * @returns {Promise<{ ok: boolean, message: string, status: number, response: string }>}
    */
-  async run ({ action, full, expand, fillRest, fillSecrets, signal }) {
+  async run ({ action, full, expand, fillRest, fillSecrets, secretTarget = null, signal }) {
     if (typeof action.url !== 'string') throw new Error('webhook 动作的 url 必须是字符串')
     // 展开参数之后的地址就是用户授权时看到的那一条，下面的检查都从它出发
     const template = expand(action.url)
     const url = checkUrl(fillRest(template))
+    // 带着密钥时，即将交给 fetch 的这个地址的源必须就是用户确认过的那个。
+    // 不靠执行器那边的判定：它算目标时地址里还留着引用，这里拿到的才是最终的字符串
+    if (secretTarget !== null && url.origin !== secretTarget) throw new Error(SECRET_TARGET_TEXT)
     if (untrustedRoots(template).length > 0) {
       // 用户授权的是「发到哪里」。地址里夹了数据引用时，数据只能影响路径与查询串：
       // 把这些引用换成占位符后算出的源（协议 + 主机 + 端口）必须与最终地址的源相同

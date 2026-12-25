@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/secretModel.js
  */
-import { pinnedOrigin, SECRET_FIELDS, SECRET_KIND, SECRET_LOCAL_TARGET, sensitiveItems } from '../../shared/spec.js'
+import { actionSites, pinnedOrigin, SECRET_FIELDS, SECRET_KIND, SECRET_LOCAL_TARGET, sensitiveItems } from '../../shared/spec.js'
 import { collectRefs, expandParams } from '../../shared/template.js'
 import { t } from '../i18n.js'
 import { toText } from '../widgets/calc.js'
@@ -25,6 +25,8 @@ function typeName (prefix, type) {
  * 页面自己从规格里推算的「这个密钥会被用在哪里」。凡是引用了 {{secret.键}} 的位置都列出来，口径与宿主一致（判断用的是同一份 shared/spec.js）：
  * 只有 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令文本里可以用密钥，
  * 目标是「协议 + 主机 + 端口」或本机命令；其余位置（旧数据里可能有）标成不允许，保存时宿主会拒绝。
+ * 动作的位置取自 shared/spec.js 的 actionSites（点击事件、规则动作、正文里任意组件上的动作——不只是按钮），与宿主的校验是同一份清单；
+ * 弹窗里任何位置都不允许引用密钥，弹窗组件上的动作也一样，所以弹窗整个算在「其余位置」里。
  * 和宿主一样先展开参数再看：参数值也是规格的一部分。
  * 这份清单只用来给提示（不允许的位置、尚未保存的修改），不作为确认的依据：用户确认的是宿主列出的那些项（见 secretPlaces）
  * @param {any} card 卡片规格
@@ -67,30 +69,25 @@ export function secretUsages (card, key) {
       out.push({ ...base, kind: 'dynamic', text: t('usageSendToDynamic', { url: literal }), insecure: scheme !== null && scheme[1].toLowerCase() !== 'https', unpinned: true })
     }
   }
-  const action = (where, item) => {
-    if (isObject(item)) site('action', item.type, item, where, typeName('act_', item.type))
-  }
   const sources = Array.isArray(card.sources) ? card.sources : []
   for (const source of sources) {
     if (isObject(source)) site('source', source.type, source.config, `sources.${source.id}`, typeName('srcType_', source.type))
   }
-  action('onClick', card.onClick)
-  const rules = Array.isArray(card.rules) ? card.rules : []
-  for (const rule of rules) {
-    if (!isObject(rule) || !Array.isArray(rule.actions)) continue
-    rule.actions.forEach((item, index) => action(`rules.${rule.id}.actions.${index}`, item))
+  // 弹窗里的动作不走这里（留在下面的「其余位置」里，一律不允许）
+  for (const at of actionSites(card)) {
+    if (!at.popup) site('action', at.action.type, at.action, at.where, typeName('act_', at.action.type))
   }
+  const rules = Array.isArray(card.rules) ? card.rules : []
   const view = card.view
   const children = isObject(view) && Array.isArray(view.children) ? view.children : []
-  children.forEach((child, index) => { if (isObject(child) && child.type === 'button') action(`view.children.${index}.action`, child.action) })
-  // 上面几处之外的任何地方（标题、文本组件、自定义内容、数据源的其他字段……）都不该出现密钥：按规格的顶层字段各列一条
+  // 上面几处之外的任何地方（标题、文本组件、自定义内容、数据源的其他字段、弹窗……）都不该出现密钥：按规格的顶层字段各列一条
   const rest = {
     ...card,
     sources: Array.isArray(card.sources) ? sources.map(source => (isObject(source) ? { ...source, config: undefined } : source)) : card.sources,
     onClick: undefined,
     rules: Array.isArray(card.rules) ? rules.map(rule => (isObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
     view: isObject(view) && Array.isArray(view.children)
-      ? { ...view, children: children.map(child => (isObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+      ? { ...view, children: children.map(child => (isObject(child) && isObject(child.action) ? { ...child, action: undefined } : child)) }
       : view
   }
   for (const field of Object.keys(rest)) {

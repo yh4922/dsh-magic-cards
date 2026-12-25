@@ -26,9 +26,10 @@ const TAIL = '\nreturn module.exports\n  }\n})\n'
 const EXTERNAL = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client']
 const FORBIDDEN = ['react.production', 'react.development', '__SECRET_INTERNALS', '__CLIENT_INTERNALS', 'react-jsx-runtime.production']
 // 看板交互、AI 建卡、动作与告警（通知中心、授权、规则与动作的编辑表单、中英文案）接入后产物约 330KB，
-// 沙箱视图、相册与项目关联之后约 375KB，再加上会话右侧栏面板与插件设置分区约 435KB；上限留出一点余量。
+// 沙箱视图、相册与项目关联之后约 375KB，再加上会话右侧栏面板与插件设置分区约 435KB，
+// 组件级点击、卡片弹窗与沙箱点击通道之后约 506KB；上限留出一点余量。
 // 产物从本机宿主加载，不走公网，体积主要影响解析时间；真要是把 React 之类打了进来，会远超这个数
-const MAX_BYTES = 480 * 1024
+const MAX_BYTES = 560 * 1024
 
 /**
  * 校验产物形态：外壳、模块 id、未混入 React 源码、体积上限

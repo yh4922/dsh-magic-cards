@@ -438,11 +438,15 @@ test('固定时刻模式下必然失败的 ai / browser 数据源：重试间隔
     const clock = fakeClock(new Date(2026, 11, 24, 8, 0, 0, 0).getTime())
     const starts = []
     const registry = createRegistry([{ type, describe: { summary: type, config: [], output: '' }, run: async () => { starts.push(clock.now()); throw new Error('上游不可用') } }])
-    const scheduler = createScheduler({ registry, authz: createAuthz(), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
-    scheduler.applyCard(normalizeCard({
+    const authz = createAuthz()
+    const scheduler = createScheduler({ registry, authz, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
+    const card = normalizeCard({
       id: `c_retry_${type}`,
       sources: [{ id: 'main', type, config: type === 'ai' ? { prompt: '总结' } : { url: 'https://a.example/', extract: { t: 'h1' } }, schedule: { mode: 'times', times: [{ days: 'daily', at: '08:10' }, { days: 'daily', at: '09:10' }] } }]
-    }))
+    })
+    // 浏览器抓取的站点要用户确认过才会执行：这里测的是重试间隔，先放行
+    authz.grant(card, 'all')
+    scheduler.applyCard(card)
     await clock.advance(2 * 3600 * 1000)
     scheduler.dispose()
     assert.ok(starts.length >= 2, `${type}：失败后仍会重试`)

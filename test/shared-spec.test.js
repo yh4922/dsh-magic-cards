@@ -61,6 +61,7 @@ const example = () => ({
       { type: 'line', series: [{ from: 'main.price' }], step: true }
     ]
   },
+  popups: [],
   onClick: { type: 'detail' },
   rules: [
     {
@@ -97,7 +98,7 @@ test('常量：枚举与文档一致', () => {
   assert.equal(WIDGET_TYPES.length, 20)
   assert.equal(new Set(WIDGET_TYPES).size, 20)
   for (const type of ['metrics', 'caption', 'spacer']) assert.ok(WIDGET_TYPES.includes(type), `组件类型应包含 ${type}`)
-  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'session', 'notify', 'webhook', 'email', 'command'])
+  assert.deepEqual(ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'session', 'notify', 'webhook', 'email', 'command'])
 })
 
 test('createId：前缀 + 下划线 + 8 位小写字母数字', () => {
@@ -127,6 +128,7 @@ test('normalizeCard：空输入补全全部默认值', () => {
     params: { schema: [], values: {} },
     sources: [],
     view: { type: 'stack', children: [] },
+    popups: [],
     onClick: { type: 'detail' },
     rules: [],
     createdAt: '2026-12-24T03:20:00.000Z',
@@ -389,7 +391,9 @@ test('sensitiveItems：命令、文件、Webhook、邮件四种来源', () => {
 })
 
 test('sensitiveItems：没有敏感内容或输入异常时返回空数组', () => {
-  assert.deepEqual(sensitiveItems(normalizeCard(example(), { now: NOW })), [])
+  // 文档示例用的是浏览器抓取：它带着用户的登录态，打开哪个站点要确认（源取自展开参数后的地址）
+  assert.deepEqual(sensitiveItems(normalizeCard(example(), { now: NOW })), [{ kind: 'browser', where: 'sources.main', target: 'https://shop.example.com', value: '浏览器抓取 → https://shop.example.com' }])
+  assert.deepEqual(sensitiveItems(normalizeCard({ ...example(), sources: [{ id: 'main', type: 'static', config: {} }] }, { now: NOW })), [])
   assert.deepEqual(sensitiveItems(null), [])
   assert.deepEqual(sensitiveItems({ sources: 'x', rules: [null, { actions: 'x' }], onClick: 'x' }), [])
   // 缺字段的不列出（校验会报错）；非字符串的命令不能借此绕开授权

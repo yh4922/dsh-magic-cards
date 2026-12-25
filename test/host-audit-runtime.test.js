@@ -101,7 +101,7 @@ test('fetchText：手动跟随重定向——同源保留请求头，跨源去�
   assert.match(leaked.headers['user-agent'], /DSH-Magic-Cards/, '只剩默认请求头')
 
   // 请求里用到了密钥：遇到跨源重定向直接失败，另一个站点一次都没请求到
-  await assert.rejects(fetchText({ url: `${main.origin}/cross`, headers, secretBound: true }), err => {
+  await assert.rejects(fetchText({ url: `${main.origin}/cross`, headers, secretBound: true, secretTarget: main.origin }), err => {
     assert.match(err.message, /带着密钥/)
     assert.match(err.message, /跳转到另一个站点/)
     assert.equal(err.message.includes('tok_123456'), false)
@@ -109,7 +109,7 @@ test('fetchText：手动跟随重定向——同源保留请求头，跨源去�
   })
   assert.equal(other.requests.length, 1)
   // 带密钥的同源重定向不受影响
-  result = await fetchText({ url: `${main.origin}/same`, headers, secretBound: true })
+  result = await fetchText({ url: `${main.origin}/same`, headers, secretBound: true, secretTarget: main.origin })
   assert.equal(main.requests.at(-1).headers.authorization, 'Bearer tok_123456')
 
   // 同源也按规范降级：303 改 GET、不带请求体；307 原样重发
@@ -126,12 +126,13 @@ test('fetchText：手动跟随重定向——同源保留请求头，跨源去�
   await assert.rejects(fetchText({ url: `${main.origin}/to-file` }), /http \/ https 以外/)
   await assert.rejects(fetchText({ url: `${main.origin}/to-js` }), /http \/ https 以外/)
 
-  // 经数据源：调度器给的 secretBound 传到了请求上
+  // 经数据源：调度器给的 secretBound 与 secretTarget（用户确认过的源）传到了请求上
   const registry = createRegistry()
-  await assert.rejects(registry.run('http', { url: `${main.origin}/cross`, headers }, { secretBound: true }), /带着密钥/)
+  const bound = { secretBound: true, secretTarget: main.origin }
+  await assert.rejects(registry.run('http', { url: `${main.origin}/cross`, headers }, bound), /带着密钥，对方却要跳转到另一个站点/)
   assert.deepEqual(await registry.run('http', { url: `${main.origin}/cross`, headers, as: 'text' }, {}), { status: 200, body: 'other-site' })
-  await assert.rejects(registry.run('rss', { url: `${main.origin}/cross` }, { secretBound: true }), /带着密钥/)
-  await assert.rejects(registry.run('html', { url: `${main.origin}/cross`, extract: { t: 'h1' } }, { secretBound: true }), /带着密钥/)
+  await assert.rejects(registry.run('rss', { url: `${main.origin}/cross` }, bound), /带着密钥，对方却要跳转到另一个站点/)
+  await assert.rejects(registry.run('html', { url: `${main.origin}/cross`, extract: { t: 'h1' } }, bound), /带着密钥，对方却要跳转到另一个站点/)
 })
 
 test('system：磁盘路径只接受本机磁盘上的绝对路径，UNC 与设备前缀一律拒绝；条数上限 8', async () => {
@@ -325,10 +326,11 @@ function schedulerWith ({ impl = {}, history } = {}) {
   })))
   const events = []
   const devlog = { write: (event, data) => { events.push({ event, data }) } }
-  const scheduler = createScheduler({ registry, history, authz: createAuthz(), devlog, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
+  const authz = createAuthz()
+  const scheduler = createScheduler({ registry, history, authz, devlog, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer })
   cleanups.push(() => scheduler.dispose())
   const count = type => calls.filter(call => call.type === type).length
-  return { clock, calls, scheduler, count, events }
+  return { clock, calls, scheduler, count, events, authz }
 }
 
 let cardSeq = 0
@@ -403,13 +405,15 @@ test('scheduler：时钟自愈不打乱失败退避——退避中的任务不�
 
 test('scheduler：手动刷新的节流按类型——ai 60 秒、browser 30 秒、其余 2 秒；被节流不算失败，并说明还要等多久', async () => {
   assert.deepEqual([MANUAL_THROTTLE_MS, { ...MANUAL_THROTTLE_BY_TYPE }], [2000, { ai: 60000, browser: 30000 }])
-  const { clock, scheduler, count } = schedulerWith()
+  const { clock, scheduler, count, authz } = schedulerWith()
   const manual = { mode: 'manual' }
   const item = cardOf([
     { id: 'sum', type: 'ai', config: { prompt: '总结' }, schedule: manual },
     { id: 'web', type: 'browser', config: { url: 'https://a.test/', extract: { t: 'h1' } }, schedule: manual },
     { id: 'api', type: 'http', config: { url: 'https://a.test/' }, schedule: manual }
   ])
+  // 浏览器抓取的站点要用户确认过才会执行：这里测的是节流，先放行
+  authz.grant(item, 'all')
   scheduler.applyCard(item)
   await clock.advance(0)
   assert.deepEqual([count('ai'), count('browser'), count('http')], [1, 1, 1], '建好各取一次')

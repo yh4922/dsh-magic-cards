@@ -1,5 +1,5 @@
 /*
- * @Description: 浮层的出口：按仓库里的 overlay 渲染对应的菜单 / 对话框 / 抽屉 / 通知弹层，外加底部的轻提示。全部画在看板根节点内部
+ * @Description: 浮层的出口：按仓库里的 overlay 渲染对应的菜单 / 对话框 / 抽屉 / 通知弹层 / 卡片弹窗，外加底部的轻提示。全部画在看板根节点内部
  * @Author: Yohann
  * @Date: 2026-12-24 16:30:00
  * @FilePath: /src/client/overlays/Overlays.jsx
@@ -7,6 +7,7 @@
 import { notifyStore } from '../notify.js'
 import { AuthDialog } from './AuthDialog.jsx'
 import { CardMenu, ProjectMenu } from './CardMenu.jsx'
+import { CardPopup } from './CardPopup.jsx'
 import { DetailDrawer } from './DetailDrawer.jsx'
 import { CreateDialog, DeleteConfirm, ModifyDialog, RefreshConfirm } from './Dialogs.jsx'
 import { NotifyPopover } from './NotifyPopover.jsx'
@@ -31,6 +32,8 @@ export function Overlays ({ store, actions, notify = notifyStore, overlay, toast
   else if (overlay?.kind === 'aiModify') layer = <ModifyDialog key={`modify:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'auth') layer = <AuthDialog key={`auth:${overlay.id}`} store={store} actions={actions} id={overlay.id} initial={overlay.initial} />
   else if (overlay?.kind === 'notify') layer = <NotifyPopover key='notify' store={store} actions={actions} notify={notify} />
+  // 卡片弹窗同一时间只开一个；key 带上弹窗 id，换一个弹窗时重新挂载（沙箱随之重建）。叠上授权对话框时 key 不变，弹窗原样留着
+  else if (overlay?.kind === 'popup') layer = <CardPopup key={`popup:${overlay.id}:${overlay.popup}`} store={store} actions={actions} id={overlay.id} popup={overlay.popup} auth={overlay.auth === true} />
   return (
     <>
       {layer && <div className='mc-ov'>{layer}</div>}

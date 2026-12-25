@@ -705,5 +705,42 @@ body[data-ds-dark-theme] .mcx .mc-frame { color-scheme: dark; }
 .mcx .mc-secret .mc-in::placeholder { letter-spacing: 0; }
 /* 面板里的卡片都属于同一个项目（头部已经写了），卡片标题旁的项目标记就不重复了 */
 .mcx .mc-page.side .mc-card .mc-proj { display: none; }
+/* 模型选择那一行：下拉占满剩余宽度、名字太长就截断；窄栏里放不下时强度选择自己换到下一行 */
+.mcx .mc-model { row-gap: 8px; }
+.mcx .mc-model > .mc-lbl { flex: none; white-space: nowrap; }
+.mcx .mc-in.mc-model-sel { flex: 1 1 180px; width: auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.mcx .mc-model > .mc-seg { flex: none; max-width: 100%; overflow-x: auto; }
 /* 右侧栏的页签区域是弹性布局还是定高的块，宿主两种都可能：两边都接得住 */
 .mcx.mcx-side { flex: 1 1 auto; min-width: 0; }
+
+/* ---------- M9：组件级点击与卡片弹窗 ---------- */
+/* 带动作的组件包成的可点击区域：负外边距让悬停底色比内容宽出一圈，又不挤动原来的排版 */
+.mcx .mc-wact { display: flex; flex-direction: column; flex: none; min-width: 0; margin: -3px -4px; padding: 3px 4px; border-radius: 8px; cursor: pointer; transition: background .15s var(--mc-ease); }
+.mcx .mc-wact.grow { flex: 1 1 auto; min-height: 0; }
+.mcx .mc-wact:hover { background: var(--dsh-hover); }
+.mcx .mc-wact:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: 1px; }
+.mcx .mc-wact:active { background: color-mix(in srgb, var(--dsh-fg) 12%, var(--dsh-bg)); }
+/* 动作执行期间（忙碌标记在卡片或弹窗上）不再接点击：防连点 */
+.mcx .mc-card[data-busy] .mc-wact, .mcx .mc-popup[data-busy] .mc-wact, .mcx .mc-popup[data-busy] .mc-pb .mc-btn { pointer-events: none; }
+/* 卡片弹窗：居中，三档宽度；宽不超过容器（看板，或右侧栏的面板）的 92%，高不超过 86%，内容区自己滚动 */
+.mcx .mc-popup { --dsh-card: var(--dsw-alias-bg-layer-2, #ffffff); position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; width: 640px; max-width: 92%; max-height: 86%; border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-lg); background: var(--dsh-card); box-shadow: var(--mc-shadow); }
+body[data-ds-dark-theme] .mcx .mc-popup { --dsh-card: var(--dsw-alias-bg-layer-2, #2c2c2f); }
+.mcx .mc-popup.sm { width: 420px; }
+.mcx .mc-popup.md { width: 640px; }
+.mcx .mc-popup.lg { width: 920px; }
+/* 自定义内容和带图片的弹窗占满允许的高度：iframe 与铺开的图片都没有自己的高度 */
+.mcx .mc-popup.fill { height: 86%; }
+.mcx .mc-popup:focus { outline: 0; }
+.mcx .mc-popup[data-busy] { cursor: progress; }
+.mcx .mc-popup > .mc-dh { flex: none; padding: 14px 48px 0 20px; }
+.mcx .mc-popup > .mc-dh h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcx .mc-px { position: absolute; top: 12px; right: 12px; z-index: 2; }
+/* 没有标题栏时关闭按钮浮在内容上面：垫一层底色，压在图片或自定义内容上也看得清 */
+.mcx .mc-popup.bare > .mc-px { background: color-mix(in srgb, var(--dsh-card) 82%, transparent); }
+.mcx .mc-pb { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px 20px 18px; overflow: auto; }
+.mcx .mc-popup.bare > .mc-pb { padding-top: 18px; }
+.mcx .mc-pb > .mc-frame { min-height: 120px; }
+/* 弹窗里的图片撑满内容区可用的高度；翻页按钮一直显示（弹窗里没有「悬停卡片」这回事） */
+.mcx .mc-pb .mc-fig { min-height: 160px; }
+.mcx .mc-pb .mc-nav { display: inline-flex; }
+.mcx .mc-pb .mc-crash { padding: 0; font-size: 12px; }

@@ -12,8 +12,8 @@ import { NOTIFY_LEVELS } from '../notify.js'
 export { ACTION_TYPES, NOTIFY_LEVELS, RULE_ACTION_TYPES }
 
 /**
- * 只能用于点击的动作（打开详情、打开链接）：它们在页面上执行，要有人在页面前才有意义。
- * 规则是宿主在后台触发的，这两种动作不会执行，所以规则里不提供；宿主的校验也会拒绝带着它们的规则
+ * 只能用于点击的动作（打开详情、打开链接、刷新卡片、打开弹窗）：它们在页面上执行，要有人在页面前才有意义。
+ * 规则是宿主在后台触发的，这几种动作不会执行，所以规则里不提供；宿主的校验也会拒绝带着它们的规则
  */
 export const CLICK_ONLY_ACTION_TYPES = Object.freeze(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)))
 export const LINK_TARGETS = Object.freeze(['browser', 'sidebar'])
@@ -43,8 +43,8 @@ const text = value => (typeof value === 'string' ? value : (typeof value === 'nu
 /**
  * 一个空的动作表单。各类型的字段都留着位置，切换类型时已经填过的内容不丢
  * @param {string} [type]
- * @returns {{ type: string, url: string, target: string, prompt: string, title: string, body: string, level: string, desktop: boolean, method: string, headers: string, payload: string, to: string, subject: string, text: string, command: string, cwd: string, timeoutSec: string, stdin: boolean }}
- * stdin 是命令动作的开关：是否把卡片数据从标准输入传给命令（规格里写作 stdin: 'data'）
+ * @returns {{ type: string, url: string, target: string, popup: string, prompt: string, title: string, body: string, level: string, desktop: boolean, method: string, headers: string, payload: string, to: string, subject: string, text: string, command: string, cwd: string, timeoutSec: string, stdin: boolean }}
+ * popup 是「打开弹窗」动作要打开的弹窗 id；stdin 是命令动作的开关：是否把卡片数据从标准输入传给命令（规格里写作 stdin: 'data'）
  */
 export function emptyActionForm (type = 'detail') {
   return {
@@ -52,6 +52,7 @@ export function emptyActionForm (type = 'detail') {
     // link / webhook 共用
     url: '',
     target: 'browser',
+    popup: '',
     prompt: '',
     title: '',
     body: '',
@@ -115,6 +116,9 @@ export function actionToForm (action) {
       // 不认识的取值原样留着（界面上两个选项都不选中），保存别的字段时不会被悄悄改掉
       form.target = typeof source.target === 'string' && source.target ? source.target : 'browser'
       break
+    case 'popup':
+      form.popup = typeof source.popup === 'string' ? source.popup : ''
+      break
     case 'session':
       form.prompt = text(source.prompt)
       break
@@ -169,6 +173,11 @@ export function formToAction (form, original) {
   switch (form.type) {
     case 'detail':
       return { type: 'detail' }
+    case 'refresh':
+      return { type: 'refresh' }
+    case 'popup':
+      // 只有类型和弹窗 id 两个字段：弹窗的内容在卡片的 popups 里，不在动作上
+      return { type: 'popup', popup: form.popup }
     case 'link':
       out.url = form.url.trim()
       // 默认就是系统浏览器，原来没写就不多写一个字段
@@ -229,9 +238,10 @@ export function formToAction (form, original) {
 /**
  * 就地校验一个动作表单
  * @param {ReturnType<typeof emptyActionForm>} form
+ * @param {{ popups?: string[] }} [context] popups 是这张卡片现有弹窗的 id；给了就检查「打开弹窗」选的那个还在不在
  * @returns {Record<string, string>} 字段名 → 原因；空对象表示可以保存
  */
-export function actionFormErrors (form) {
+export function actionFormErrors (form, context = {}) {
   const errors = {}
   const needUrl = () => {
     const url = form.url.trim()
@@ -240,7 +250,10 @@ export function actionFormErrors (form) {
     else if (!HTTP_RE.test(url) && !TEMPLATE_RE.test(url)) errors.url = t('errUrlScheme')
   }
   if (form.type === 'link') needUrl()
-  else if (form.type === 'notify') {
+  else if (form.type === 'popup') {
+    if (form.popup === '') errors.popup = t('errPopupRequired')
+    else if (Array.isArray(context.popups) && !context.popups.includes(form.popup)) errors.popup = t('errPopupMissing')
+  } else if (form.type === 'notify') {
     if (form.title.trim() === '') errors.title = t('errNotifyTitle')
   } else if (form.type === 'webhook') {
     needUrl()

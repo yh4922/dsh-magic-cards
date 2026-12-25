@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { pinnedOrigin } from '../shared/spec.js'
 
 const TIMEOUT_MS = 20000
 // 自带队列与超时的数据源要等得久一些：浏览器抓取连同前后两轮清理、AI 刷新的一个完整回合
@@ -35,11 +36,16 @@ export function shapeOf (value, depth = 0) {
 }
 
 /**
- * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有四种：
+ * 读取触发文件。格式：{ "nonce": "任意串", "cases": [...] }，用例有这几种：
  *   数据源 { "type": "system", "config": {...}, "repeat": 2, "gapMs": 1500 }
  *     browser 与 ai 也走这里：经注册表直接执行，不过授权闸门、不计 AI 每日次数（任务空间名用固定的 test:probe）
+ *     browser 的站点取触发文件里写的那个地址的源（自检没有卡片可核对授权，写触发文件的人就是确认的人）；
+ *     抓取后端照常拿它核对「打开前的地址」与「打开后的落点」，地址的源确定不了就不执行
  *   AI 工具 { "op": "tool", "name": "magic_cards_list", "args": {} }
  *   建卡会话 { "op": "session", "input": { "kind": "create", "prompt": "…" } }
+ *     input 里可以带 model: { provider, id, effort? }，结果里会多记 modelApplied 与 modelNote
+ *   模型列表 { "op": "models" }
+ *     把当前可选的模型原样记下来（供应商、模型 id、显示名、强度档位都不是用户内容），用来在真实宿主里确认目录读得到
  *   动作 { "op": "action", "action": { "type": "notify", "title": "…" }, "data": { "main": {...} } }
  *     绕过授权直接执行一次，只用来在真实宿主里验证系统通知、Webhook 等。触发文件在用户自己的数据目录里，写得了它的人本来就能执行任意命令
  * 同一个 nonce 只跑一次：跑完把 nonce 记到同目录的 dev-selftest.done，热加载不会反复执行
@@ -61,11 +67,11 @@ function readPlan (dataDir) {
 
 /**
  * 有新的触发文件就跑一遍自检，没有就什么都不做
- * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, services?: Record<string, unknown>, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null, actions?: () => { run: Function } | null }} deps
- *   tools、sessions、actions 是取值函数：这几样装配得比自检晚，用到时才取；services 原样并入数据源的运行环境（浏览器抓取后端、AI 刷新执行器）
+ * @param {{ registry: { run: Function }, devlog: { write: Function }, ctx: any, paths: { dataDir: string }, services?: Record<string, unknown>, tools?: () => Array<{ name: string, execute: Function }>, sessions?: () => { launchCardSession: Function } | null, actions?: () => { run: Function } | null, models?: () => { listModels: Function } | null }} deps
+ *   tools、sessions、actions、models 是取值函数：这几样装配得比自检晚，用到时才取；services 原样并入数据源的运行环境（浏览器抓取后端、AI 刷新执行器）
  * @returns {() => void} 清理函数：中止还没跑完的用例
  */
-export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, sessions, actions, secrets }) {
+export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, sessions, actions, secrets, models }) {
   const plan = readPlan(paths.dataDir)
   if (!plan) return () => {}
   const controller = new AbortController()
@@ -115,7 +121,7 @@ export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, 
       const launcher = sessions?.()
       if (!launcher) throw new Error('会话功能未启用')
       const result = await launcher.launchCardSession(item.input ?? {})
-      devlog.write('selftest.case', {
+      const entry = {
         ...base,
         ok: result.sent === true,
         ms: Date.now() - startedAt,
@@ -125,6 +131,43 @@ export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, 
         workspaceId: result.workspaceId ?? null,
         cwd: result.cwd,
         draftChars: typeof result.draft === 'string' ? result.draft.length : 0
+      }
+      // 带了模型的用例：有没有指定上、没指定上的原因，正是自检要看的东西
+      if (typeof result.modelApplied === 'boolean') {
+        entry.modelApplied = result.modelApplied
+        entry.modelNote = result.modelNote ?? null
+      }
+      devlog.write('selftest.case', entry)
+    } catch (err) {
+      devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
+    }
+  }
+
+  /** 读一次模型列表（不走缓存）。列表原样记录，最多 80 条：它们是 DSH 里配置的模型，不是用户内容 */
+  async function runModels (item) {
+    const startedAt = Date.now()
+    const base = { op: 'models', label: item.label ?? null }
+    try {
+      const catalog = models?.()
+      if (!catalog) throw new Error('模型列表功能未启用')
+      const result = await catalog.listModels({ fresh: true })
+      const list = Array.isArray(result.list) ? result.list : []
+      devlog.write('selftest.case', {
+        ...base,
+        ok: result.available === true,
+        ms: Date.now() - startedAt,
+        available: result.available === true,
+        reason: result.reason ?? null,
+        current: result.current ?? null,
+        count: list.length,
+        list: list.slice(0, 80).map(model => ({
+          provider: model.provider,
+          providerLabel: model.providerLabel,
+          id: model.id,
+          label: model.label,
+          efforts: model.efforts.map(effort => `${effort.id}:${effort.label}`),
+          defaultEffort: model.defaultEffort
+        }))
       })
     } catch (err) {
       devlog.write('selftest.case', { ...base, ok: false, ms: Date.now() - startedAt, error: errorText(err) })
@@ -171,6 +214,10 @@ export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, 
         await runSession(item)
         continue
       }
+      if (item?.op === 'models') {
+        await runModels(item)
+        continue
+      }
       if (item?.op === 'action') {
         await runAction(item)
         continue
@@ -186,7 +233,10 @@ export function startSelfTest ({ registry, devlog, ctx, paths, services, tools, 
         const timeout = AbortSignal.timeout(TIMEOUT_BY_TYPE[item?.type] ?? TIMEOUT_MS)
         const signal = AbortSignal.any([controller.signal, timeout])
         try {
-          const data = await registry.run(item.type, item.config ?? {}, { ...services, signal, devlog, ctx, paths })
+          const env = { ...services, signal, devlog, ctx, paths }
+          // 抓取后端要求调用方显式交代站点，不会自己从地址里推
+          if (item.type === 'browser') env.browserTarget = pinnedOrigin(item.config?.url)
+          const data = await registry.run(item.type, item.config ?? {}, env)
           devlog.write('selftest.case', { type: item.type, label: item.label ?? null, round, ok: true, ms: Date.now() - startedAt, shape: shapeOf(data) })
         } catch (err) {
           const entry = { type: item.type, label: item.label ?? null, round, ok: false, ms: Date.now() - startedAt, error: String(err?.message ?? err).slice(0, 300) }

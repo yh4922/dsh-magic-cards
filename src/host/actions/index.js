@@ -14,12 +14,14 @@ import detail from './detail.js'
 import email from './email.js'
 import link from './link.js'
 import notify from './notify.js'
+import popup from './popup.js'
+import refresh from './refresh.js'
 import session from './session.js'
 import { untrustedRoots } from './util.js'
 import webhook from './webhook.js'
 
 /** 内置动作，顺序即能力清单里的顺序。新增类型只需加一个模块并在这里登记 */
-export const BUILTIN_ACTIONS = [detail, link, session, notify, webhook, email, command]
+export const BUILTIN_ACTIONS = [detail, link, refresh, popup, session, notify, webhook, email, command]
 export const ACTION_TRIGGERS = Object.freeze(['click', 'rule', 'test'])
 /** 规则触发的动作每分钟最多执行这么多次，超出的丢弃 */
 export const STORM_LIMIT = 30
@@ -95,9 +97,9 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
    * @param {any} card 动作所属的卡片
    * @param {any} action 规格里的动作对象（未展开模板）
    * @param {{ trigger?: 'click' | 'rule' | 'test', ruleId?: string, where?: string, data?: Record<string, unknown>, bypassAuth?: boolean }} [options]
-   *   where 为动作在卡片里的定位，授权按它核对；data 为各数据源的当前数据；bypassAuth 只给开发期自检用
+   *   where 为动作在卡片里的定位（onClick、规则动作、正文或弹窗里组件上的动作），授权按它核对；data 为各数据源的当前数据；bypassAuth 只给开发期自检用
    * @returns {Promise<{ client: object } | { ok: boolean, message: string, pending?: boolean, skipped?: boolean }>}
-   *   页面端动作（detail、link）返回 { client }；宿主端动作返回 { ok, message }，各类型另带自己的附加字段
+   *   页面端动作（detail、link、refresh、popup）返回 { client }；宿主端动作返回 { ok, message }，各类型另带自己的附加字段
    */
   async function run (card, action, { trigger = 'click', ruleId, where = '', data, bypassAuth = false } = {}) {
     const type = isPlainObject(action) ? action.type : undefined
@@ -148,6 +150,8 @@ export function createActionRunner ({ authz, secrets, notify, settings, mailer, 
       expand,
       fillRest: expanded => renderRest(expanded, restScope),
       fillSecrets: expanded => expandSecrets(expanded, secret),
+      // 用到了密钥、且是发请求的动作时，用户确认过的那个源：动作模块在发出请求之前拿最终地址再核对一次
+      secretTarget: keys.length > 0 && usage.target !== SECRET_LOCAL_TARGET ? usage.target : null,
       requireTrusted: (value, label) => {
         // 按展开参数之后的内容查：参数值里夹带的数据引用同样不行
         const expanded = expand(value)

@@ -14,6 +14,7 @@ import {
   HISTORY_MAX,
   HTML_MAX_CHARS,
   MIN_INTERVAL_SEC,
+  POPUPS_MAX,
   SELECTOR_MAX,
   TITLE_MAX,
   VIEW_CHILDREN_MAX
@@ -33,11 +34,15 @@ export const WIDGET_TYPES = [
   'feed', 'table', 'kv', 'text', 'heatmap', 'clock', 'image', 'button',
   'metrics', 'caption', 'spacer'
 ]
-export const ACTION_TYPES = ['detail', 'link', 'session', 'notify', 'webhook', 'email', 'command']
-// 页面端动作要有人在页面前才有意义：规则在后台触发时没人看得到，所以规则里不提供
-const CLIENT_ACTION_TYPES = ['detail', 'link']
+export const ACTION_TYPES = ['detail', 'link', 'refresh', 'popup', 'session', 'notify', 'webhook', 'email', 'command']
+/** 页面端动作：要有人在页面前才有意义。规则在后台触发时没人看得到，所以规则里不提供 */
+export const CLIENT_ACTION_TYPES = Object.freeze(['detail', 'link', 'refresh', 'popup'])
 /** 告警规则里可用的动作类型 */
 export const RULE_ACTION_TYPES = ACTION_TYPES.filter(type => !CLIENT_ACTION_TYPES.includes(type))
+/** 自定义弹窗的尺寸，缺省 md */
+export const POPUP_SIZES = ['sm', 'md', 'lg']
+// 弹窗 id 会出现在授权定位（popups.<id>.view…）与自定义页面的 data-mcx-action="popup:<id>" 里，不能带点号、冒号与空白
+export const POPUP_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/
 /** 缺省看板的 id。多看板还没做，字段先留着，卡片都落在这一块上 */
 export const DEFAULT_BOARD_ID = 'default'
 /** ai 数据源没写定时时的缺省：每天 09:00。AI 刷新要花模型额度，缺省成「仅手动」的话摘要卡片建好就再也不更新 */
@@ -47,6 +52,11 @@ export const AI_DEFAULT_SCHEDULE = Object.freeze({ mode: 'times', times: Object.
 export const SECRET_KIND = 'secret'
 /** 密钥用在本机命令里时的目标 */
 export const SECRET_LOCAL_TARGET = 'local-command'
+/**
+ * 「浏览器抓取会打开哪个站点」这一类授权的种类名。
+ * 浏览器抓取用的是用户本机浏览器里的真实登录态：不经确认的话，写规格的一方（AI、导入的卡片）可以借它读任何已登录站点的页面
+ */
+export const BROWSER_KIND = 'browser'
 const REQUEST_FIELDS = Object.freeze(['url', 'headers', 'body'])
 /**
  * 允许出现 {{secret.x}} 的位置：数据源按类型列出 config 里的字段，动作按类型列出动作上的字段。
@@ -184,6 +194,26 @@ function normalizeView (view) {
 }
 
 /**
+ * 自定义弹窗：每项补尺寸与视图，整理 id 与标题。
+ * 不是数组的值原样留给校验报错：悄悄丢掉的话，写错了形态的一方会以为弹窗已经建好
+ * @param {unknown} popups
+ * @returns {any}
+ */
+function normalizePopups (popups) {
+  if (popups === undefined || popups === null) return []
+  if (!Array.isArray(popups)) return cloneJson(popups)
+  return popups.map(popup => {
+    const copy = cloneJson(popup)
+    if (!isPlainObject(copy)) return copy
+    if (typeof copy.id === 'string') copy.id = copy.id.trim()
+    if (typeof copy.title === 'string') copy.title = copy.title.trim()
+    copy.size = copy.size ?? 'md'
+    copy.view = normalizeView(copy.view)
+    return copy
+  })
+}
+
+/**
  * 补全默认值并做无损的整理（去空白、布局钳制、剔除密钥值、丢弃未知顶层字段）。
  * 枚举或类型不对的值不在这里纠正，留给 validateCard 报出来，方便 AI 按错误修改。
  * @param {unknown} input
@@ -213,6 +243,7 @@ export function normalizeCard (input, { now = Date.now() } = {}) {
     params: normalizeParams(source.params),
     sources: (Array.isArray(source.sources) ? source.sources : []).map(normalizeSource),
     view: normalizeView(source.view),
+    popups: normalizePopups(source.popups),
     onClick: source.onClick === undefined || source.onClick === null ? { type: 'detail' } : cloneJson(source.onClick),
     rules: normalizeRules(source.rules),
     createdAt: isNonEmptyString(source.createdAt) ? source.createdAt : stamp,
@@ -222,12 +253,13 @@ export function normalizeCard (input, { now = Date.now() } = {}) {
 }
 
 /**
- * 校验一个动作（点击事件与告警规则共用）
+ * 校验一个动作（点击事件、组件上的动作与告警规则共用）
  * @param {unknown} action
  * @param {string} path
  * @param {(path: string, message: string) => void} add
+ * @param {Set<string>} [popupIds] 卡片里定义了的弹窗 id，popup 动作必须指向其中之一
  */
-function validateAction (action, path, add) {
+function validateAction (action, path, add, popupIds = new Set()) {
   if (!isPlainObject(action)) {
     add(path, '动作必须是对象')
     return
@@ -252,6 +284,11 @@ function validateAction (action, path, add) {
   }
   // 没有标题的通知执行时才会失败，而规则往往很久才触发一次：在保存时就拦住
   if (action.type === 'notify' && !isNonEmptyString(action.title)) add(`${path}.title`, 'notify 动作必须填写 title')
+  // 弹窗 id 必须写死：它不参与模板，指向不存在的弹窗时点了没反应，用的人无从知道是哪里错了
+  if (action.type === 'popup') {
+    if (!isNonEmptyString(action.popup)) add(`${path}.popup`, 'popup 动作必须填写 popup（要打开的弹窗 id，在卡片的 popups 里定义）')
+    else if (!popupIds.has(action.popup)) add(`${path}.popup`, `弹窗「${action.popup}」不存在：popup 必须是卡片 popups 里某一项的 id${popupIds.size > 0 ? `（现有：${[...popupIds].join('、')}）` : '（这张卡片还没有定义弹窗）'}`)
+  }
 }
 
 /**
@@ -327,9 +364,11 @@ function validateParams (params, add) {
  * 校验数据源列表
  * @param {unknown} sources
  * @param {(path: string, message: string) => void} add
+ * @param {Record<string, unknown> | null} [params] 卡片的 params.values：浏览器抓取的站点要展开参数之后才知道。
+ *   为 null 表示参数本身就不合法（另有报错），此时不查站点，免得一处错报成两处
  * @returns {Set<string>} 合法的数据源 id，供规则交叉检查
  */
-function validateSources (sources, add) {
+function validateSources (sources, add, params = null) {
   const ids = new Set()
   if (!Array.isArray(sources)) {
     add('sources', '数据源必须是数组')
@@ -362,6 +401,11 @@ function validateSources (sources, add) {
       if (!isNonEmptyString(source.config.path)) add(`${path}.config.path`, 'file 数据源必须填写 path')
     } else if (source.type === 'html' || source.type === 'browser') {
       validateExtract(source.config.extract, `${path}.config.extract`, add)
+      // 站点是用户要确认的对象，必须在保存时就能确定；确定不了的话这个数据源永远停在「待确认」，却没有可确认的东西。
+      // 地址里写了密钥引用的另有一条更准确的报错（密钥的位置校验），这里不重复
+      if (source.type === 'browser' && params !== null && browserTarget(source.config, params) === null && !hasSecretRef(source.config.url)) {
+        add(`${path}.config.url`, 'browser 数据源的 url 必须是 http / https 地址，协议、主机与端口要写死或来自有值的参数（{{params.x}}），不能来自数据源的数据：浏览器抓取带着用户的登录态，用户要确认的正是「打开哪个站点」')
+      }
     }
     for (const message of validateSchedule(source.schedule, typeOk ? source.type : undefined)) {
       add(`${path}.schedule`, message)
@@ -398,35 +442,70 @@ function validateExtract (extract, path, add) {
 }
 
 /**
- * 校验视图
+ * 校验视图（卡片正文与各弹窗共用）
  * @param {unknown} view
  * @param {(path: string, message: string) => void} add
+ * @param {string} [base] 报错路径的前缀：正文为 view，弹窗为 popups.<序号>.view
+ * @param {Set<string>} [popupIds] 卡片里定义了的弹窗 id
  */
-function validateView (view, add) {
+function validateView (view, add, base = 'view', popupIds = new Set()) {
   if (!isPlainObject(view)) {
-    add('view', '视图必须是对象')
+    add(base, '视图必须是对象')
     return
   }
   if (view.type === 'stack') {
     if (!Array.isArray(view.children)) {
-      add('view.children', 'stack 视图的 children 必须是数组')
+      add(`${base}.children`, 'stack 视图的 children 必须是数组')
       return
     }
-    if (view.children.length > VIEW_CHILDREN_MAX) add('view.children', `stack 视图最多放 ${VIEW_CHILDREN_MAX} 个组件`)
+    if (view.children.length > VIEW_CHILDREN_MAX) add(`${base}.children`, `stack 视图最多放 ${VIEW_CHILDREN_MAX} 个组件`)
     view.children.forEach((child, index) => {
-      if (!isPlainObject(child)) add(`view.children.${index}`, '组件必须是对象')
-      else if (!WIDGET_TYPES.includes(child.type)) add(`view.children.${index}.type`, `组件类型必须是 ${WIDGET_TYPES.join('、')} 之一`)
-      // 按钮上的动作与点击事件、规则动作走同一套执行与授权，也要走同一套校验
-      else if (child.type === 'button' && child.action !== undefined && child.action !== null) validateAction(child.action, `view.children.${index}.action`, add)
+      if (!isPlainObject(child)) add(`${base}.children.${index}`, '组件必须是对象')
+      else if (!WIDGET_TYPES.includes(child.type)) add(`${base}.children.${index}.type`, `组件类型必须是 ${WIDGET_TYPES.join('、')} 之一`)
+      // 任何组件都可以带点击动作（不只是按钮）。它与点击事件、规则动作走同一套执行与授权，也要走同一套校验
+      else if (child.action !== undefined && child.action !== null) validateAction(child.action, `${base}.children.${index}.action`, add, popupIds)
     })
     return
   }
   if (view.type === 'html') {
-    if (typeof view.html !== 'string') add('view.html', 'html 视图的 html 必须是字符串')
-    else if (view.html.length > HTML_MAX_CHARS) add('view.html', `html 内容不能超过 ${HTML_MAX_CHARS / 1024}KB`)
+    if (typeof view.html !== 'string') add(`${base}.html`, 'html 视图的 html 必须是字符串')
+    else if (view.html.length > HTML_MAX_CHARS) add(`${base}.html`, `html 内容不能超过 ${HTML_MAX_CHARS / 1024}KB`)
     return
   }
-  add('view.type', '视图类型必须是 stack 或 html')
+  add(`${base}.type`, '视图类型必须是 stack 或 html')
+}
+
+/**
+ * 校验自定义弹窗的 id、标题、尺寸与数量（视图另行校验：要先知道全部弹窗 id，弹窗里的组件才能互相引用）
+ * @param {unknown} popups
+ * @param {(path: string, message: string) => void} add
+ * @returns {Set<string>} 合法的弹窗 id，供 popup 动作交叉检查
+ */
+function validatePopups (popups, add) {
+  const ids = new Set()
+  // 归一化会补上空数组；直接拿未归一化的规格来校验时，缺这个字段不算错
+  if (popups === undefined || popups === null) return ids
+  if (!Array.isArray(popups)) {
+    add('popups', '弹窗必须是数组，每项形如 { id, title?, size?, view }')
+    return ids
+  }
+  if (popups.length > POPUPS_MAX) add('popups', `一张卡片最多定义 ${POPUPS_MAX} 个弹窗`)
+  popups.forEach((popup, index) => {
+    const path = `popups.${index}`
+    if (!isPlainObject(popup)) {
+      add(path, '弹窗必须是对象')
+      return
+    }
+    if (typeof popup.id !== 'string' || !POPUP_ID_RE.test(popup.id)) add(`${path}.id`, '弹窗 id 必须以小写字母开头，只含小写字母、数字、下划线、连字符，最长 32 个字符')
+    else if (ids.has(popup.id)) add(`${path}.id`, `弹窗 id「${popup.id}」重复`)
+    else ids.add(popup.id)
+    if (popup.title !== undefined && popup.title !== null) {
+      if (typeof popup.title !== 'string') add(`${path}.title`, '弹窗标题必须是字符串')
+      else if (popup.title.length > TITLE_MAX) add(`${path}.title`, `弹窗标题不能超过 ${TITLE_MAX} 个字符`)
+    }
+    if (popup.size !== undefined && !POPUP_SIZES.includes(popup.size)) add(`${path}.size`, `弹窗尺寸必须是 ${POPUP_SIZES.join('、')} 之一`)
+  })
+  return ids
 }
 
 /**
@@ -493,6 +572,11 @@ function validateRules (rules, sourceIds, add) {
 // 与 shared/template.js 的引用写法一致，只用来把剩下的引用换成占位符
 const REF_RE = /\{\{\s*[^{}\s]+\s*\}\}/g
 const SECRET_PREFIX = 'secret.'
+// 地址解析器会把制表符与换行符从地址的任何位置剥掉：「{<制表符>{」到了解析器眼里就是「{{」
+const URL_IGNORED_RE = /[\t\n\r]/g
+// 决定源的那一段：协议、冒号后任意多个斜杠（http / https 里 \ 等同 /，个数与方向都不影响解析），
+// 再到第一个 / \ ? # 之前——用户名、密码、主机、端口都在这里
+const URL_AUTHORITY_RE = /^[^:]*:[/\\]*[^/\\?#]*/
 
 /**
  * 一段内容里引用了哪些密钥参数（{{secret.键}} 里的键；{{secret.键.x}} 也算引用了这个键）
@@ -514,23 +598,30 @@ const hasSecretRef = value => collectRefs(value).some(ref => ref === 'secret' ||
 
 /**
  * 一个地址（已展开参数）会把请求发到哪个源（协议 + 主机 + 端口）。
- * 地址里还留着的引用（密钥、数据源的数据）只允许出现在路径、查询串这些不影响源的位置：
- * 把它们换成两种不同的占位符各解析一次，两次得到的源必须相同，否则说明源本身取决于运行时才知道的值
+ * 地址里还留着的引用（密钥、数据源的数据、认不出来的 {{…}}）只允许出现在路径、查询串这些不影响源的位置。
+ * 这里给出的源必须就是执行时解析器眼里的源——执行时拿到的是原文（引用要么原样留着、要么被换成真实值），不是占位符：
+ * 1. 决定源的那一段（协议到第一个 / \ ? # 之前，含用户名、密码、端口）里出现「{{」就判为无法确定。
+ *    只看占位符替换后的结果不够：「https://a{{@内网主机/}}@good.example」替换后主机是 good.example，原文的主机却是那台内网主机
+ * 2. 原文不替换直接解析、把引用换成两种不同的占位符各解析一次，三次得到的源必须相同
  * @param {unknown} url
  * @returns {string | null} 形如 https://api.example.com；无法确定时为 null
  */
 export function pinnedOrigin (url) {
   if (typeof url !== 'string' || url.trim() === '') return null
-  const originWith = placeholder => {
+  const text = url.trim()
+  const head = URL_AUTHORITY_RE.exec(text.replace(URL_IGNORED_RE, ''))
+  if (head === null || head[0].includes('{{')) return null
+  const originOf = value => {
     try {
-      const parsed = new URL(url.trim().replace(REF_RE, placeholder))
+      const parsed = new URL(value)
       return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null
     } catch {
       return null
     }
   }
-  const first = originWith('x')
-  return first !== null && first === originWith('y1') ? first : null
+  const literal = originOf(text)
+  if (literal === null) return null
+  return literal === originOf(text.replace(REF_RE, 'x')) && literal === originOf(text.replace(REF_RE, 'y1')) ? literal : null
 }
 
 /**
@@ -599,8 +690,112 @@ export function secretUsage (scope, type, target, params) {
   return out
 }
 
+/** 数据源、规则、弹窗的定位：有 id 用 id，没有（未归一化、老数据）退回序号 */
+const whereKey = (item, index) => (isNonEmptyString(item?.id) ? item.id : index)
+
 /**
- * 遍历卡片里所有可能用到密钥的地方（数据源、点击事件、规则动作、按钮动作），顺序与授权清单一致
+ * 卡片里的全部视图：正文在前，各弹窗按定义的顺序在后
+ * @param {any} card
+ * @returns {Array<{ view: unknown, where: string, path: string, popup: boolean }>}
+ *   where 是授权用的定位（弹窗按 id），path 是校验报错用的路径（按序号）
+ */
+function viewSites (card) {
+  const out = [{ view: card.view, where: 'view', path: 'view', popup: false }]
+  const popups = Array.isArray(card.popups) ? card.popups : []
+  popups.forEach((popup, index) => {
+    if (isPlainObject(popup)) out.push({ view: popup.view, where: `popups.${whereKey(popup, index)}.view`, path: `popups.${index}.view`, popup: true })
+  })
+  return out
+}
+
+/**
+ * 卡片里全部动作所在的位置，顺序固定：点击事件、规则动作、正文组件上的动作、各弹窗组件上的动作。
+ * 校验、授权清单（这里的 sensitiveItems 与宿主的 describeItems）、密钥位置检查都从这一个函数取位置，
+ * 新增一处能放动作的地方时只改这里，几处的定位与顺序不会各说各话
+ * @param {unknown} card
+ * @returns {Array<{ action: any, where: string, path: string, popup: boolean }>}
+ *   where 是授权与执行用的定位（按 id），path 是校验报错用的路径（按序号）；popup 表示这个动作在弹窗里。不是对象的动作不列出
+ */
+export function actionSites (card) {
+  const out = []
+  if (!isPlainObject(card)) return out
+  const push = (action, where, path, popup = false) => {
+    if (isPlainObject(action)) out.push({ action, where, path, popup })
+  }
+  push(card.onClick, 'onClick', 'onClick')
+  const rules = Array.isArray(card.rules) ? card.rules : []
+  rules.forEach((rule, index) => {
+    if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
+    rule.actions.forEach((item, i) => push(item, `rules.${whereKey(rule, index)}.actions.${i}`, `rules.${index}.actions.${i}`))
+  })
+  for (const site of viewSites(card)) {
+    const children = isPlainObject(site.view) && Array.isArray(site.view.children) ? site.view.children : []
+    children.forEach((child, index) => {
+      if (isPlainObject(child)) push(child.action, `${site.where}.children.${index}.action`, `${site.path}.children.${index}.action`, site.popup)
+    })
+  }
+  return out
+}
+
+/**
+ * 卡片里全部自定义页面（html 视图）所在的位置：正文在前，各弹窗在后。空白的页面不列出
+ * @param {unknown} card
+ * @returns {Array<{ where: string, html: string }>} where 为 view 或 popups.<弹窗 id>.view
+ */
+export function htmlSites (card) {
+  const out = []
+  if (!isPlainObject(card)) return out
+  for (const site of viewSites(card)) {
+    const view = site.view
+    if (isPlainObject(view) && view.type === 'html' && typeof view.html === 'string' && view.html.trim() !== '') out.push({ where: site.where, html: view.html })
+  }
+  return out
+}
+
+/**
+ * 一个 browser 数据源会用用户的登录态打开哪个站点：地址只展开参数之后的源（协议 + 主机 + 端口）。
+ * 校验、授权清单、调度闸门、试跑都调用这一个函数
+ * @param {unknown} config browser 数据源的 config
+ * @param {unknown} [params] 卡片的 params.values
+ * @returns {string | null} 形如 https://tickets.example.com；地址缺失、不是 http / https、或源取决于运行时才知道的值时为 null
+ */
+export function browserTarget (config, params) {
+  if (!isPlainObject(config)) return null
+  return pinnedOrigin(expandParams(config.url, isPlainObject(params) ? params : {}))
+}
+
+/**
+ * 浏览器抓取这一项授权给用户看的文本
+ * @param {string} target 源字符串
+ * @returns {string}
+ */
+export function browserUseText (target) {
+  return `浏览器抓取 → ${target}`
+}
+
+/**
+ * 卡片里的浏览器抓取会打开哪些站点。同一个源只列一次（where 取第一个指向它的数据源）：
+ * 用户确认的是「可以带着我的登录态读这个站点」，站点上的哪个页面不再逐个确认。
+ * 站点无法确定的数据源（校验会拦住；老数据里可能有）不出现在这里，它们也不会被执行
+ * @param {unknown} card
+ * @returns {Array<{ target: string, where: string }>}
+ */
+export function browserUses (card) {
+  const out = []
+  if (!isPlainObject(card)) return out
+  const params = isPlainObject(card.params) ? card.params.values : undefined
+  const sources = Array.isArray(card.sources) ? card.sources : []
+  sources.forEach((source, index) => {
+    if (!isPlainObject(source) || source.type !== BROWSER_KIND) return
+    const target = browserTarget(source.config, params)
+    if (target !== null && !out.some(item => item.target === target)) out.push({ target, where: `sources.${whereKey(source, index)}` })
+  })
+  return out
+}
+
+/**
+ * 遍历卡片里所有可能用到密钥的地方（数据源、点击事件、规则动作、正文组件上的动作），顺序与授权清单一致。
+ * 弹窗里的动作不在其中：弹窗里任何位置都不允许引用密钥（见 validateRefs）
  * @param {any} card
  * @param {(site: { scope: 'source' | 'action', type: unknown, target: unknown, where: string, path: string }) => void} visit
  *   where 是授权用的定位（按 id），path 是校验报错用的路径（按下标）
@@ -609,22 +804,11 @@ function eachSecretSite (card, visit) {
   const sources = Array.isArray(card.sources) ? card.sources : []
   sources.forEach((source, index) => {
     if (!isPlainObject(source)) return
-    visit({ scope: 'source', type: source.type, target: source.config, where: `sources.${isNonEmptyString(source.id) ? source.id : index}`, path: `sources.${index}.config` })
+    visit({ scope: 'source', type: source.type, target: source.config, where: `sources.${whereKey(source, index)}`, path: `sources.${index}.config` })
   })
-  const action = (item, where, path) => {
-    if (isPlainObject(item)) visit({ scope: 'action', type: item.type, target: item, where, path })
+  for (const site of actionSites(card)) {
+    if (!site.popup) visit({ scope: 'action', type: site.action.type, target: site.action, where: site.where, path: site.path })
   }
-  action(card.onClick, 'onClick', 'onClick')
-  const rules = Array.isArray(card.rules) ? card.rules : []
-  rules.forEach((rule, index) => {
-    if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
-    const base = `rules.${isNonEmptyString(rule.id) ? rule.id : index}`
-    rule.actions.forEach((item, i) => action(item, `${base}.actions.${i}`, `rules.${index}.actions.${i}`))
-  })
-  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
-  children.forEach((child, index) => {
-    if (isPlainObject(child) && child.type === 'button') action(child.action, `view.children.${index}.action`, `view.children.${index}.action`)
-  })
 }
 
 /**
@@ -683,7 +867,8 @@ function validateRefs (card, sourceIds, add) {
   eachSecretSite(card, site => {
     for (const error of secretUsage(site.scope, site.type, site.target, values).errors) add(`${site.path}.${error.field}`, error.message)
   })
-  // 其余位置：把数据源的 config 与各处动作摘掉之后，剩下的任何地方都不该出现密钥引用
+  // 其余位置：把数据源的 config 与各处动作摘掉之后，剩下的任何地方都不该出现密钥引用。
+  // 弹窗整个留在「其余位置」里：弹窗的标题、组件、自定义页面，连同弹窗组件上的动作，都不能引用密钥
   const view = card.view
   const rest = {
     ...card,
@@ -691,18 +876,21 @@ function validateRefs (card, sourceIds, add) {
     onClick: undefined,
     rules: Array.isArray(card.rules) ? card.rules.map(rule => (isPlainObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
     view: isPlainObject(view) && Array.isArray(view.children)
-      ? { ...view, children: view.children.map(child => (isPlainObject(child) && child.type === 'button' ? { ...child, action: undefined } : child)) }
+      ? { ...view, children: view.children.map(child => (isPlainObject(child) ? { ...child, action: undefined } : child)) }
       : view
   }
   for (const key of Object.keys(rest)) {
     if (hasSecretRef(rest[key])) add(key, '这里不能引用 {{secret.…}}：密钥只在宿主端发请求、执行命令时使用，只能写在 http / html / rss 数据源与 webhook 动作的地址、请求头、请求体，以及 command 的命令里')
   }
   // 无字段的引用会被渲染成整个对象（{{params}} 就是全部参数）：授权时看到的是字面，执行时却成了另一样东西。
-  // 自定义页面的正文不查 params / card：那里是任意的 HTML 与脚本，而且页面自有一道授权
+  // 自定义页面的正文（卡片的与各弹窗的）不查 params / card：那里是任意的 HTML 与脚本，而且页面自有一道授权
   const bare = ['params', 'secret']
   if (!sourceIds.has('card')) bare.push('card')
+  const withoutHtml = item => (isPlainObject(item) && item.type === 'html' ? { ...item, html: undefined } : item)
   for (const key of Object.keys(card)) {
-    const value = key === 'view' && isPlainObject(view) && view.type === 'html' ? { ...view, html: undefined } : card[key]
+    let value = card[key]
+    if (key === 'view') value = withoutHtml(view)
+    else if (key === 'popups' && Array.isArray(value)) value = value.map(popup => (isPlainObject(popup) ? { ...popup, view: withoutHtml(popup.view) } : popup))
     const hit = collectRefs(value).find(ref => bare.includes(ref))
     if (hit !== undefined) add(key, `不能写无字段的 {{${hit}}}：引用必须带字段，如 {{${hit}.${hit === 'card' ? 'title' : '键'}}}`)
   }
@@ -733,9 +921,15 @@ export function validateCard (card) {
   if (!COLORS.includes(card.color)) add('color', `颜色必须是 ${COLORS.join('、')} 之一`)
   validateLayout(card.layout, add)
   validateParams(card.params, add)
-  const sourceIds = validateSources(card.sources, add)
-  validateView(card.view, add)
-  validateAction(card.onClick, 'onClick', add)
+  const sourceIds = validateSources(card.sources, add, isPlainObject(card.params) && isPlainObject(card.params.values) ? card.params.values : null)
+  const popupIds = validatePopups(card.popups, add)
+  validateView(card.view, add, 'view', popupIds)
+  if (Array.isArray(card.popups)) {
+    card.popups.forEach((popup, index) => {
+      if (isPlainObject(popup)) validateView(popup.view, add, `popups.${index}.view`, popupIds)
+    })
+  }
+  validateAction(card.onClick, 'onClick', add, popupIds)
   validateRules(card.rules, sourceIds, add)
   try {
     validateRefs(card, sourceIds, add)
@@ -804,12 +998,15 @@ function collectAction (action, where, out) {
 }
 
 /**
- * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、密钥的使用位置、自定义 HTML 视图。
- * value 取规格里的原文，不展开模板（密钥项例外：请求要展开参数才知道，value 是「密钥 → 方法 地址」或「密钥 → 本机命令」的说明文本，另带 key 与 target）。
+ * 列出需要人工授权的内容：本机命令、本地文件路径、外发目标（Webhook 地址、邮件收件人）、浏览器抓取的站点、密钥的使用位置、自定义 HTML 视图（卡片正文的与各弹窗的）。
+ * value 取规格里的原文，不展开模板（两类例外，都要展开参数才知道：浏览器抓取项的 value 是「浏览器抓取 → 源」，另带 target；
+ * 密钥项的 value 是「密钥 → 方法 地址」或「密钥 → 本机命令」的说明文本，另带 key 与 target）。
+ * 顺序固定，与宿主授权模块的 describeItems 一致：数据源（命令、文件）、点击事件、规则动作、正文组件上的动作、各弹窗组件上的动作、
+ * 浏览器抓取的站点（同源合并为一项）、密钥的使用位置、自定义页面（先正文、后各弹窗）。
  * 密钥项里发请求的位置逐条列出（同一个源上的两个数据源是两项），本机命令合并成一项。
- * 密钥项排在其余各项之后、自定义页面之前；自定义页面排在最后，定位固定为 view，value 是页面全文。
+ * 自定义页面的定位为 view 或 popups.<弹窗 id>.view，value 是页面全文，每个页面各是一项。
  * @param {unknown} card
- * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'secret' | 'html', where: string, value: string, key?: string, target?: string }>}
+ * @returns {Array<{ kind: 'command' | 'file' | 'webhook' | 'email' | 'browser' | 'secret' | 'html', where: string, value: string, key?: string, target?: string }>}
  */
 export function sensitiveItems (card) {
   const out = []
@@ -817,7 +1014,7 @@ export function sensitiveItems (card) {
   const sources = Array.isArray(card.sources) ? card.sources : []
   sources.forEach((source, index) => {
     if (!isPlainObject(source) || !isPlainObject(source.config)) return
-    const where = `sources.${isNonEmptyString(source.id) ? source.id : index}`
+    const where = `sources.${whereKey(source, index)}`
     if (source.type === 'command') {
       const value = commandText(source.config.command, source.config.cwd)
       if (value) out.push({ kind: 'command', where, value })
@@ -826,26 +1023,18 @@ export function sensitiveItems (card) {
       if (value.trim()) out.push({ kind: 'file', where, value })
     }
   })
-  collectAction(card.onClick, 'onClick', out)
-  const rules = Array.isArray(card.rules) ? card.rules : []
-  rules.forEach((rule, index) => {
-    if (!isPlainObject(rule) || !Array.isArray(rule.actions)) return
-    const base = `rules.${isNonEmptyString(rule.id) ? rule.id : index}`
-    rule.actions.forEach((action, i) => collectAction(action, `${base}.actions.${i}`, out))
-  })
-  // 按钮组件上的动作同样需要授权；定位与顺序和宿主授权模块保持一致（规则之后、自定义页面之前）
-  const children = isPlainObject(card.view) && Array.isArray(card.view.children) ? card.view.children : []
-  children.forEach((child, index) => {
-    if (isPlainObject(child) && child.type === 'button') collectAction(child.action, `view.children.${index}.action`, out)
-  })
+  // 点击事件、规则动作、正文与弹窗里任意组件上的动作：受管的三种（command / webhook / email）同样需要授权
+  for (const site of actionSites(card)) collectAction(site.action, site.where, out)
+  // 浏览器抓取带着用户的登录态：打开哪个站点要用户确认；AI 改卡后换了站点就是一项新的待授权
+  for (const use of browserUses(card)) {
+    out.push({ kind: BROWSER_KIND, where: use.where, target: use.target, value: browserUseText(use.target) })
+  }
   // 密钥用在哪一次请求里要用户确认：AI 改卡后把已填的密钥指向另一台主机、或在同一个源上换了接口，都是一项新的待授权
   for (const use of secretUses(card)) {
     out.push({ kind: SECRET_KIND, where: use.where, key: use.key, target: use.target, value: secretUseText(use.label, use.target, use.request) })
   }
-  // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示
-  if (isPlainObject(card.view) && card.view.type === 'html' && typeof card.view.html === 'string' && card.view.html.trim() !== '') {
-    out.push({ kind: 'html', where: 'view', value: card.view.html })
-  }
+  // 页面的沙箱挡不住所有的数据外传途径，所以自定义页面本身要用户确认一次才显示；弹窗里的页面各自确认
+  for (const site of htmlSites(card)) out.push({ kind: 'html', where: site.where, value: site.html })
   return out
 }
 

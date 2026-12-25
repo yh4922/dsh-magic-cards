@@ -19,12 +19,15 @@ import { boardStore, filterByProject, isTempView, projectOptions, selectEntries,
 import { createBoardActions, describeError } from './actions.js'
 import { Filters } from './Filters.jsx'
 import { Grid } from './Grid.jsx'
+import { popupViewIds } from './popupModel.js'
 import { createViewTracker } from './viewport.js'
 
 export { describeError }
 
 /** AI 刚建好的卡片高亮多久（毫秒），与样式表里 mcx-spot 动画的时长一致 */
 export const SPOTLIGHT_MS = 2000
+/** 弹窗所属的卡片在实时连接里登记的作用域名：与看板视口内的卡片取并集上报 */
+const POPUP_SCOPE = 'board:popup'
 
 /** 系统是否开了「减少动态效果」；判断不了时按没开 */
 function prefersReducedMotion () {
@@ -107,6 +110,8 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
   const tracker = useMemo(() => createViewTracker(), [])
   const pageRef = useRef(null)
   const scrollRef = useRef(null)
+  /** 这次挂载用的实时连接（应用级的，或看板自己建的那条），弹窗的可见性登记要用 */
+  const liveRef = useRef(null)
 
   useEffect(() => {
     // 每次挂载都拉一次：首次是加载，之后（切走再切回来）是静默刷新
@@ -129,6 +134,7 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
     store.setViewing(Date.now())
     const own = live ? null : createLiveClient({ store, notify })
     const client = live ?? own
+    liveRef.current = client
     tracker.setOnChange(ids => client.setIds(ids))
     // 入口没能把连接启动起来（比如 apply 中途出错）时在这里补上；已经启动的话这一句什么也不做
     client.start()
@@ -144,6 +150,9 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
       offArrival()
       tracker.setOnChange(null)
       tracker.disconnect()
+      liveRef.current = null
+      // 弹窗的可见性登记随看板一起撤掉：应用级的连接留着，不撤的话宿主会一直给那张卡片推数据
+      try { client.setScope?.(POPUP_SCOPE, null) } catch {}
       // 自己建的连接随看板断开；应用级的连接留着收通知，只告诉宿主看板不显示了
       if (own) own.stop()
       else client.setBoardShown(false)
@@ -153,6 +162,14 @@ export function BoardView ({ store, notify = notifyStore, live, prefs = prefsSto
       store.dismissToast()
     }
   }, [store, tracker, notify, live, actions])
+
+  // 弹窗开着的期间，它所属的卡片即使滚出视口也要算作可见（并入可见卡片上报），否则宿主不再推数据、弹窗里的内容会停更；关掉后恢复
+  const popupCard = popupViewIds(overlay)?.[0] ?? null
+  useEffect(() => {
+    if (popupCard === null) return undefined
+    try { liveRef.current?.setScope?.(POPUP_SCOPE, [popupCard]) } catch {}
+    return () => { try { liveRef.current?.setScope?.(POPUP_SCOPE, null) } catch {} }
+  }, [popupCard])
 
   useEffect(() => {
     if (!spotlight) return undefined

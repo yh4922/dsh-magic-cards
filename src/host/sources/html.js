@@ -48,10 +48,11 @@ export default {
   },
   /**
    * @param {any} config
-   * @param {{ signal?: AbortSignal, secretBound?: boolean }} env secretBound 表示这次请求里用到了密钥，不能跟着重定向跨到别的站点
+   * @param {{ signal?: AbortSignal, secretBound?: boolean, secretTarget?: string }} env secretBound 表示这次请求里用到了密钥，不能跟着重定向跨到别的站点；
+   *   secretTarget 是用户确认过的那个源，带着密钥时请求只能发往它
    * @returns {Promise<Record<string, unknown>>}
    */
-  async run (config, { signal, secretBound } = {}) {
+  async run (config, { signal, secretBound, secretTarget } = {}) {
     if (!isPlainObject(config)) throw new Error('html 数据源的配置必须是对象')
     if (!isPlainObject(config.extract) || Object.keys(config.extract).length === 0) throw new Error('html 数据源必须填写 extract')
     // 规模上限在发请求之前查：选择器来自规格，超长的选择器只会是误用或有意拖慢解析
@@ -61,7 +62,7 @@ export default {
       const selector = typeof rule === 'string' ? rule : rule?.selector
       if (typeof selector === 'string' && selector.length > SELECTOR_MAX) throw new Error(`extract.${key} 的选择器超过 ${SELECTOR_MAX} 个字符`)
     }
-    const res = await fetchText({ url: config.url, headers: config.headers, timeoutMs: config.timeoutMs, signal, secretBound: secretBound === true })
+    const res = await fetchText({ url: config.url, headers: config.headers, timeoutMs: config.timeoutMs, signal, secretBound: secretBound === true, secretTarget })
     if (res.status >= 400) throw new Error(`网页返回 HTTP ${res.status}`)
     // 用到时才加载：cheerio 加载失败只影响网页类数据源，不拖累其余功能
     const { load } = await import('cheerio')

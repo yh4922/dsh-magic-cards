@@ -17,6 +17,7 @@ import { createHistory } from './history.js'
 import { createCardHooks } from './hooks.js'
 import { createMailer } from './mailer.js'
 import { ENTRY_ID, PKG_NAME, readPackageVersion } from './meta.js'
+import { createModelCatalog } from './models.js'
 import { createNotifyCenter } from './notify.js'
 import { ensureDataDirs, resolvePaths } from './paths.js'
 import { createProjects } from './projects.js'
@@ -40,7 +41,7 @@ export const name = ENTRY_ID
 export const inject = ['webServer']
 
 /** 用到的宿主服务，全部可选：缺哪个就少哪项功能（没有 credentials 时密钥退回存本地文件），插件照常启动。host.apply 里记下各自在不在 */
-const OPTIONAL_SERVICES = ['skills', 'tools', 'sessionController', 'workspaceRegistry', 'agents', 'agentPresets', 'agentDefaultModel', 'workingDirectory', 'systemPrompt', 'credentials']
+const OPTIONAL_SERVICES = ['skills', 'tools', 'sessionController', 'workspaceRegistry', 'agents', 'agentPresets', 'agentDefaultModel', 'modelController', 'llm', 'workingDirectory', 'systemPrompt', 'credentials']
 
 /**
  * 某个可选服务就绪时挂载一项功能，服务消失或插件卸载时自动撤掉。
@@ -168,11 +169,14 @@ export function apply (ctx, config) {
     const sessionProjects = createSessionProjects({ file: paths.sessionProjectsFile, devlog })
     sessionProjects.load()
     const tools = createTools({ cards, scheduler, sessionProjects })
+    // 模型目录：给「新建卡片」「让 AI 修改」里的模型选择用，也负责把选中的模型记到新会话上。服务都是用到时现取
+    const models = createModelCatalog({ ctx, devlog })
     const sessions = createSessionLauncher({
       ctx,
       paths,
       cards,
       devlog,
+      models,
       // 会话一建好就登记：它的 Agent 出现时按会话 id 就能认出来并挂上工具
       onSession: sessionId => m5.toolScope?.markSession(sessionId),
       onProjectSession: (sessionId, projectId) => { sessionProjects.set(sessionId, projectId) },
@@ -184,7 +188,7 @@ export function apply (ctx, config) {
     })
     late.sessions = sessions
     const projects = createProjects({ ctx, workspaceDir: paths.workspaceDir, devlog })
-    const rt = { version, paths, devlog, dataDirError, config: config ?? {}, store, cards, registry, history, scheduler, sessions, actions, authz, secrets, notify, settings, mailer, runs, ego, projects, diagnostics }
+    const rt = { version, paths, devlog, dataDirError, config: config ?? {}, store, cards, registry, history, scheduler, sessions, actions, authz, secrets, notify, settings, mailer, runs, ego, projects, models, diagnostics }
 
     ctx.effect(() => registerRoutes(ctx, rt), 'magic-cards: routes')
     // 宿主没有升级路由时不启动：同步判断，结果记在 host.apply 里
@@ -237,6 +241,19 @@ export function apply (ctx, config) {
         if (m5.toolScope === scope) m5.toolScope = null
       }
     })
+    // 用户在 DSH 里增删了模型或供应商：丢掉缓存的模型列表，下次打开对话框拿到的就是新的。监听挂不上只是多等一个缓存周期
+    ctx.effect(() => {
+      const offs = []
+      for (const event of ['llm/models-updated', 'llm/adapters-updated']) {
+        try {
+          const off = ctx.on?.(event, () => { models.invalidate() })
+          if (typeof off === 'function') offs.push(off)
+        } catch {}
+      }
+      return () => {
+        for (const off of offs.splice(0)) { try { off() } catch {} }
+      }
+    }, 'magic-cards: models')
     // 开发期自检：诊断开启、且数据目录里有新的触发文件才会跑，平时什么都不做
     // 除了加载时检查一次，页面端每次加载也会经接口再触发一次：宿主只在文件内容变化时才重载，不能指望靠重载来触发
     ctx.effect(() => {
@@ -244,7 +261,7 @@ export function apply (ctx, config) {
       const run = () => {
         if (!diagnostics().on) return false
         // 自检直接经注册表执行数据源，绕过授权与 AI 每日次数：触发文件在用户自己的数据目录里，写得了它的人本来就能做这些事
-        offs.push(startSelfTest({ registry, devlog, ctx, paths, services: { ego, airun, bypassQuota: true }, tools: () => tools, sessions: () => sessions, actions: () => actions, secrets: () => secrets }))
+        offs.push(startSelfTest({ registry, devlog, ctx, paths, services: { ego, airun, bypassQuota: true }, tools: () => tools, sessions: () => sessions, actions: () => actions, secrets: () => secrets, models: () => models }))
         return true
       }
       rt.runSelfTest = run
