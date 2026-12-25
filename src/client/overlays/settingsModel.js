@@ -27,7 +27,7 @@ const NUMBER_RE = /^[+-]?(\d+\.?\d*|\.\d+)$/
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*([smh])$/
 const HTTP_RE = /^https?:\/\//i
 /** 动作表单里有对应输入框的字段：宿主报的错落在这些字段上时显示在输入框下面，其余的显示在动作类型下面 */
-const ACTION_FIELDS = ['url', 'command', 'cwd', 'to', 'title', 'prompt', 'popup']
+const ACTION_FIELDS = ['url', 'command', 'cwd', 'to', 'title', 'prompt', 'popup', 'sessionId']
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = value => (typeof value === 'string' ? value : (typeof value === 'number' && Number.isFinite(value) ? String(value) : ''))

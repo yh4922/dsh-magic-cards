@@ -214,20 +214,21 @@ test('actGate：同一个沙箱两次动作之间至少 400 毫秒；页面不�
 
 // ============================================================ 二、沙箱点击通道：执行规则
 
-test('sandboxPlan：沙箱发来的 click 只在卡片点击动作是 detail / popup / refresh 时执行；九种 onClick 类型逐一核对', () => {
+test('sandboxPlan：沙箱发来的 click 只在卡片点击动作是 detail / popup / refresh 时执行；十种 onClick 类型逐一核对', () => {
   assert.deepEqual(SANDBOX_CLICK_TYPES, ['detail', 'popup', 'refresh'])
   const samples = {
     detail: { type: 'detail' },
     link: { type: 'link', url: 'https://example.com/?d={{main.n}}' },
     refresh: { type: 'refresh' },
     popup: { type: 'popup', popup: 'gallery' },
+    openSession: { type: 'openSession', sessionId: 'session-1' },
     session: { type: 'session', prompt: '{{main.n}}' },
     notify: { type: 'notify', title: 'x' },
     webhook: { type: 'webhook', url: 'https://hooks.example.com/x' },
     email: { type: 'email', to: 'a@example.com', subject: 's', text: 't' },
     command: { type: 'command', command: 'rm -rf /' }
   }
-  assert.deepEqual(Object.keys(samples).sort(), [...ACTION_TYPES].sort(), '九种动作类型都在这张表里')
+  assert.deepEqual(Object.keys(samples).sort(), [...ACTION_TYPES].sort(), '十种动作类型都在这张表里')
   const expected = { detail: { do: 'detail' }, refresh: { do: 'refresh' }, popup: { do: 'popup', id: 'gallery' } }
   for (const type of ACTION_TYPES) {
     const card = galleryCard({ onClick: samples[type] })
@@ -245,8 +246,8 @@ test('sandboxPlan：沙箱发来的 click 只在卡片点击动作是 detail / p
   assert.deepEqual(sandboxPlan({ verb: 'click' }, { origin: 'card', card: { id: 'c1', onClick: { type: 'popup', popup: 'gone' }, popups: [{ id: 'gallery', view: {} }] } }), { do: 'none' }, 'onClick 指向的弹窗不存在')
 })
 
-test('sandboxPlan：结果只有五种；沙箱永远到不了 link / session / notify / webhook / email / command', () => {
-  const FORBIDDEN = ['link', 'session', 'notify', 'webhook', 'email', 'command']
+test('sandboxPlan：结果只有五种；沙箱永远到不了 link / openSession / session / notify / webhook / email / command', () => {
+  const FORBIDDEN = ['link', 'openSession', 'open-session', 'session', 'notify', 'webhook', 'email', 'command']
   const ALLOWED = ['refresh', 'detail', 'popup', 'close', 'none']
   const verbs = [...ACT_VERBS, ...FORBIDDEN, 'run', 'open', undefined, null, 1, ['click']]
   const overlays = [null, undefined, { kind: 'popup', id: 'c_g', popup: 'page' }, { kind: 'popup', id: 'c_g', popup: 'page', auth: true }, { kind: 'popup', id: 'other', popup: 'page' }, { kind: 'settings', id: 'c_g' }, { kind: 'auth', id: 'c_g' }, { kind: 'menu', id: 'c_g' }]
@@ -1081,7 +1082,7 @@ test('设置抽屉「点击卡片时」：刷新卡片、打开弹窗（从卡�
   const pending = [{ kind: 'html', where: 'popups.page.view', value: PAGE_HTML, fingerprint: 'fp_page' }]
   const { store, actions } = setup([entryOf(card, runtimeOf({ pendingAuth: pending }))])
   const drawer = renderToStaticMarkup(createElement(ui.SettingsDrawer, { store, actions, id: 'c_g' }))
-  assert.match(drawer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail">打开详情<\/option><option value="link">打开链接<\/option><option value="refresh">刷新卡片<\/option><option value="popup" selected="">打开弹窗<\/option><option value="session">/)
+  assert.match(drawer, /<select class="mc-in" aria-label="点击卡片时"><option value="detail">打开详情<\/option><option value="link">打开链接<\/option><option value="refresh">刷新卡片<\/option><option value="popup" selected="">打开弹窗<\/option><option value="openSession">打开会话<\/option><option value="session">/)
   assert.ok(drawer.includes('<span>要打开的弹窗</span><select class="mc-in" aria-label="要打开的弹窗"><option value="gallery" selected="">相册 {{main.n}} 张（gallery）</option><option value="page">page</option></select>'))
   // 只读的弹窗列表：称呼、尺寸、内容类型、预览；自定义内容的授权状态标在它那一行
   assert.ok(drawer.includes('<h3>弹窗</h3><p class="mc-sub mc-s12 mc-p0">弹窗的内容由卡片规格决定，这里只能查看；要增删或调整弹窗，用「让 AI 修改」。</p>'))

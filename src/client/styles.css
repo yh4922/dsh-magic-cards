@@ -744,3 +744,32 @@ body[data-ds-dark-theme] .mcx .mc-popup { --dsh-card: var(--dsw-alias-bg-layer-2
 .mcx .mc-pb .mc-fig { min-height: 160px; }
 .mcx .mc-pb .mc-nav { display: inline-flex; }
 .mcx .mc-pb .mc-crash { padding: 0; font-size: 12px; }
+
+/* ---------- M10：可点的行、运行中标记、卡片内滚动 ---------- */
+/* 可点的一行：底色往两侧各宽出 4px，与带动作的组件一致，文字位置不动 */
+.mcx .mc-fi.act { margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; cursor: pointer; transition: background .15s var(--mc-ease); }
+.mcx .mc-fi.act:hover { background: var(--dsh-hover); }
+.mcx .mc-fi.act:active { background: color-mix(in srgb, var(--dsh-fg) 12%, var(--dsh-bg)); }
+.mcx .mc-fi.act:focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: -2px; }
+/* 组件自己也带动作时，指着某一行就只亮那一行：点下去触发的是行，不是整个组件 */
+.mcx .mc-wact:has(.mc-fi.act:hover) { background: transparent; }
+.mcx .mc-card[data-busy] .mc-fi.act, .mcx .mc-popup[data-busy] .mc-fi.act { pointer-events: none; }
+/* 运行中：文字加圆点，不只靠颜色区分 */
+.mcx .mc-run { display: inline-flex; align-items: center; gap: 4px; flex: none; padding-top: 2px; font-size: 12px; color: var(--mc-ok-ink); white-space: nowrap; }
+.mcx .mc-run::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--mc-ok); }
+.mcx .mc-card.sk-solid .mc-run, .mcx .mc-card.sk-image .mc-run { color: inherit; }
+.mcx .mc-card.sk-solid .mc-run::before, .mcx .mc-card.sk-image .mc-run::before { background: currentColor; }
+/* 滚动区：左右各借 4px 卡片内边距，光晕与悬停底色不会被裁；滚动条颜色跟着卡片外观走 */
+.mcx .mc-cb.one > :is(.mc-feed, .mc-list, .mc-tblw), .mcx .mc-cb.one > .mc-wact > :is(.mc-feed, .mc-list, .mc-tblw), .mcx .mc-cb[data-scroll] { overflow-x: hidden; overflow-y: auto; margin-left: -4px; margin-right: -4px; padding-left: 4px; padding-right: 4px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--mc-sub) 45%, transparent) transparent; }
+.mcx .mc-cb.one > .mc-tblw, .mcx .mc-cb.one > .mc-wact:has(> .mc-tblw) { flex: 0 1 auto; min-height: 0; }
+.mcx .mc-cb.one > .mc-wact > :is(.mc-feed, .mc-list, .mc-tblw) { min-height: 0; }
+.mcx .mc-cb.one .mc-fi, .mcx .mc-cb.one .mc-li { flex: none; }
+/* 旁边还有别的组件时，列表至少留出一行多的高度；连这点也放不下就改由正文区滚动 */
+.mcx .mc-cb.one > :is(.mc-feed, .mc-list, .mc-tblw, .mc-wact:has(> :is(.mc-feed, .mc-list, .mc-tblw))):not(:only-child) { min-height: 48px; }
+/* 正文区滚动：列表按内容撑开，不再自己滚 */
+.mcx .mc-cb[data-scroll] > :is(.mc-feed, .mc-list, .mc-tblw, .mc-wact:has(> :is(.mc-feed, .mc-list, .mc-tblw))), .mcx .mc-cb[data-scroll] > .mc-wact > :is(.mc-feed, .mc-list, .mc-tblw) { flex-shrink: 0; min-height: 0; overflow: visible; }
+.mcx .mc-card.sk-image > .mc-cb[data-scroll] { margin-left: 0; margin-right: 0; padding: 0 12px; }
+.mcx .mc-cb[data-scroll]:focus-visible, .mcx .mc-cb.one > :focus-visible { outline: 2px solid var(--dsh-accent); outline-offset: -2px; border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .mcx .mc-fi.act { transition: none; }
+}

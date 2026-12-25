@@ -6,13 +6,13 @@
  */
 import { useCallback, useEffect, useRef } from 'react'
 import { popupTitle, renderViewChildren } from '../board/model.js'
-import { findPopup, popupAlive, popupBase, popupFill, widgetWhere } from '../board/popupModel.js'
+import { findPopup, popupAlive, popupBase, popupFill, rowWhere, widgetWhere } from '../board/popupModel.js'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
 import { trapTab, useCardBusy, useCardEntry, useOverlayFocus, useOverlayKeys } from '../hooks.js'
 import { t } from '../i18n.js'
 import { Icon } from '../icons.jsx'
 import { HtmlView, SandboxActContext } from '../widgets/HtmlView.jsx'
-import { isClickable, widgetHit, WidgetSlot } from '../widgets/Slot.jsx'
+import { isClickable, isRowClickable, widgetHit, WidgetSlot } from '../widgets/Slot.jsx'
 import { AuthDialog } from './AuthDialog.jsx'
 import { isHtmlGrantedAt, pendingItems } from './authModel.js'
 
@@ -45,7 +45,7 @@ function PopupStack ({ card, runtime, popup }) {
   if (children.length === 0) return <p className='mc-sub mc-s12 mc-p0'>{t('popupEmpty')}</p>
   // popup: true 告诉图片组件它在弹窗里（撑满内容区、方向键翻页）；弹窗没有卡片的外观，一律按默认外观渲染
   const ctx = { history: runtime?.history, skin: 'plain', pending: Array.isArray(runtime?.pendingAuth) && runtime.pendingAuth.length > 0, popup: true }
-  return children.map((item, index) => <WidgetSlot key={index} item={item} index={index} ctx={ctx} clickable={isClickable(popup.view.children[index])} />)
+  return children.map((item, index) => <WidgetSlot key={index} item={item} index={index} ctx={ctx} clickable={isClickable(popup.view.children[index])} rowClickable={isRowClickable(popup.view.children[index])} />)
 }
 
 /**
@@ -86,14 +86,16 @@ export function CardPopup ({ store, actions, id, popup: popupId, auth = false })
     Promise.resolve(pending).then(done, done)
   }
 
-  /** 弹窗内容里的点击统一在这里接（事件委托）：授权入口、按钮组件、带动作的组件。组件自己不带回调 */
+  /** 弹窗内容里的点击统一在这里接（事件委托）：授权入口、按钮组件、带动作的组件、列表里可点的行。组件自己不带回调 */
   function onClick (event) {
     const kind = event.target.closest?.('[data-act]')?.getAttribute('data-act')
     if (kind === 'auth') actions.openAuth(id)
-    else if (kind === 'widget') {
+    else if (kind === 'widget' || kind === 'row') {
       const hit = widgetHit(event.target)
+      if (!hit) return
       // 位置带着弹窗的前缀：宿主按它在 popups.<id>.view.children 里找到动作
-      if (hit) busyWhile(actions.pressWidget(id, widgetWhere(popupBase(popup.id), hit.index)))
+      const base = popupBase(popup.id)
+      busyWhile(hit.row === undefined ? actions.pressWidget(id, widgetWhere(base, hit.index)) : actions.pressRow(id, rowWhere(base, hit.index), hit.row))
     }
   }
 

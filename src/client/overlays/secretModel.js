@@ -87,7 +87,7 @@ export function secretUsages (card, key) {
     onClick: undefined,
     rules: Array.isArray(card.rules) ? rules.map(rule => (isObject(rule) ? { ...rule, actions: undefined } : rule)) : card.rules,
     view: isObject(view) && Array.isArray(view.children)
-      ? { ...view, children: children.map(child => (isObject(child) && isObject(child.action) ? { ...child, action: undefined } : child)) }
+      ? { ...view, children: children.map(child => (isObject(child) && (isObject(child.action) || isObject(child.rowAction)) ? { ...child, action: undefined, rowAction: undefined } : child)) }
       : view
   }
   for (const field of Object.keys(rest)) {

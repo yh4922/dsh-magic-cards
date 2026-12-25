@@ -43,6 +43,22 @@ export function safeGet (ctx, name) {
 }
 
 /**
+ * 一个会话此刻能不能打开（纯函数）。判断口径与 DSH 自带的定时任务页一致（dsh-client-ui-schedule 的 sessionLinkState）：
+ * 归档名单在工作区快照里；「在不在」只看会话快照的 ids——byId 里还留着本地的后备条目，不能拿来判断。
+ * 冷会话（没有加载到内存里的）同样在 ids 里，照常能打开
+ * @param {string} sessionId
+ * @param {any} sessions sessions.list 的快照：{ ids, byId, phase }
+ * @param {any} workspaces workspaces.list 的快照：{ archivedSessionIds, phase, state }
+ * @returns {'available' | 'archived' | 'missing' | 'unknown'} unknown 表示快照读不到或还没加载完，判断不了
+ */
+export function sessionLinkState (sessionId, sessions, workspaces) {
+  const loaded = (snapshot, key) => snapshot?.phase !== 'pending' && Array.isArray(snapshot?.[key])
+  if (loaded(workspaces, 'archivedSessionIds') && workspaces.archivedSessionIds.includes(sessionId)) return 'archived'
+  if (!loaded(sessions, 'ids')) return 'unknown'
+  return sessions.ids.includes(sessionId) ? 'available' : 'missing'
+}
+
+/**
  * 往输入框填草稿时的选项。
  * 知道魔法卡片自己的工作区时直接替换（那里留下的草稿只会是上一次没发出去的建卡消息）；
  * 不知道时会落到用户当前的工作区，那里的草稿是用户自己写的，只能接在后面，不能冲掉
@@ -261,6 +277,28 @@ export function createHostBridge ({ getCtx, env = {} }) {
   }
 
   /**
+   * 读一个服务的 list 快照。只读，不会激活或恢复任何会话
+   * @param {'sessions' | 'workspaces'} name
+   * @returns {any} 服务不存在、没有快照或抛错时为 null
+   */
+  function listSnapshot (name) {
+    try { return safeGet(getCtx(), name)?.list?.getSnapshot?.() ?? null } catch { return null }
+  }
+
+  /**
+   * 打开会话之前看它还在不在。列表里没有时先同步一次再判断：宿主刚建的会话可能还没推到页面上
+   * @param {string} sessionId
+   * @returns {Promise<ReturnType<typeof sessionLinkState>>}
+   */
+  async function sessionState (sessionId) {
+    const read = () => sessionLinkState(sessionId, listSnapshot('sessions'), listSnapshot('workspaces'))
+    const state = read()
+    if (state !== 'missing') return state
+    await syncSessions()
+    return read()
+  }
+
+  /**
    * 复制一段文字到剪贴板
    * @param {string} value
    * @returns {Promise<boolean>}
@@ -386,6 +424,7 @@ export function createHostBridge ({ getCtx, env = {} }) {
     showConversation: () => selectPanel(null),
     resolveWorkspace,
     syncSessions,
+    sessionState,
     copyText,
     openInSidebar,
     openPanelTab,

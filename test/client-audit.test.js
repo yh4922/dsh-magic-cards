@@ -559,9 +559,9 @@ function renderRules (card, { open = null, rules, errors = {} } = {}) {
   }))
 }
 
-test('规则编辑器不提供页面端动作：下拉里没有「打开详情」「打开链接」「刷新卡片」「打开弹窗」，点击动作不受影响；规格里已有的只读显示并说明', () => {
+test('规则编辑器不提供页面端动作：下拉里没有「打开详情」「打开链接」「刷新卡片」「打开弹窗」「打开会话」，点击动作不受影响；规格里已有的只读显示并说明', () => {
   assert.deepEqual(RULE_ACTION_TYPES, ['session', 'notify', 'webhook', 'email', 'command'])
-  assert.deepEqual(CLICK_ONLY_ACTION_TYPES, ['detail', 'link', 'refresh', 'popup'])
+  assert.deepEqual(CLICK_ONLY_ACTION_TYPES, ['detail', 'link', 'refresh', 'popup', 'openSession'])
   const fields = (action, props = {}) => renderToStaticMarkup(createElement(ui.ActionFields, { form: ui.actionToForm(action), onChange: noop, errors: {}, prefix: 'x', label: '动作', ...props }))
   /** 类型下拉（表单里的第一个下拉）的选项 */
   const options = html => [...html.slice(0, html.indexOf('</select>')).matchAll(/<option value="(\w+)"(?: disabled="")?(?: selected="")?>[^<]+<\/option>/g)].map(match => match[1])
@@ -569,8 +569,8 @@ test('规则编辑器不提供页面端动作：下拉里没有「打开详情�
 
   const inRule = fields({ type: 'notify', title: 't' }, { rule: true })
   assert.deepEqual(options(inRule), RULE_ACTION_TYPES)
-  assert.equal(/打开详情|打开链接|刷新卡片|打开弹窗/.test(inRule), false)
-  // 「点击卡片时」与按钮动作：九种都在
+  assert.equal(/打开详情|打开链接|刷新卡片|打开弹窗|打开会话/.test(inRule), false)
+  // 「点击卡片时」与按钮动作：十种都在
   assert.deepEqual(options(fields({ type: 'notify', title: 't' })), ACTION_TYPES)
   const clickLink = fields({ type: 'link', url: 'https://example.com' })
   assert.ok(clickLink.includes('<input class="mc-in mono" type="text" inputMode="url" placeholder="https://" value="https://example.com"/>'), '点击动作里的链接照常可以编辑')

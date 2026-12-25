@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 19:05:00
  * @FilePath: /src/client/overlays/ruleModel.js
  */
-import { ACTION_TYPES, RULE_ACTION_TYPES } from '../../shared/spec.js'
+import { ACTION_TYPES, RULE_ACTION_TYPES, SESSION_ID_RE } from '../../shared/spec.js'
 import { deepEqual } from '../../shared/util.js'
 import { t } from '../i18n.js'
 import { NOTIFY_LEVELS } from '../notify.js'
@@ -12,7 +12,7 @@ import { NOTIFY_LEVELS } from '../notify.js'
 export { ACTION_TYPES, NOTIFY_LEVELS, RULE_ACTION_TYPES }
 
 /**
- * 只能用于点击的动作（打开详情、打开链接、刷新卡片、打开弹窗）：它们在页面上执行，要有人在页面前才有意义。
+ * 只能用于点击的动作（打开详情、打开链接、刷新卡片、打开弹窗、打开会话）：它们在页面上执行，要有人在页面前才有意义。
  * 规则是宿主在后台触发的，这几种动作不会执行，所以规则里不提供；宿主的校验也会拒绝带着它们的规则
  */
 export const CLICK_ONLY_ACTION_TYPES = Object.freeze(ACTION_TYPES.filter(type => !RULE_ACTION_TYPES.includes(type)))
@@ -53,6 +53,8 @@ export function emptyActionForm (type = 'detail') {
     url: '',
     target: 'browser',
     popup: '',
+    // openSession：要打开的会话 id，可以是模板
+    sessionId: '',
     prompt: '',
     title: '',
     body: '',
@@ -119,6 +121,9 @@ export function actionToForm (action) {
     case 'popup':
       form.popup = typeof source.popup === 'string' ? source.popup : ''
       break
+    case 'openSession':
+      form.sessionId = text(source.sessionId)
+      break
     case 'session':
       form.prompt = text(source.prompt)
       break
@@ -178,6 +183,9 @@ export function formToAction (form, original) {
     case 'popup':
       // 只有类型和弹窗 id 两个字段：弹窗的内容在卡片的 popups 里，不在动作上
       return { type: 'popup', popup: form.popup }
+    case 'openSession':
+      out.sessionId = form.sessionId.trim()
+      break
     case 'link':
       out.url = form.url.trim()
       // 默认就是系统浏览器，原来没写就不多写一个字段
@@ -253,6 +261,11 @@ export function actionFormErrors (form, context = {}) {
   else if (form.type === 'popup') {
     if (form.popup === '') errors.popup = t('errPopupRequired')
     else if (Array.isArray(context.popups) && !context.popups.includes(form.popup)) errors.popup = t('errPopupMissing')
+  } else if (form.type === 'openSession') {
+    const sessionId = form.sessionId.trim()
+    if (sessionId === '') errors.sessionId = t('errSessionIdRequired')
+    // 写了模板的展开之后由宿主再检查
+    else if (!TEMPLATE_RE.test(sessionId) && !SESSION_ID_RE.test(sessionId)) errors.sessionId = t('errSessionIdFormat')
   } else if (form.type === 'notify') {
     if (form.title.trim() === '') errors.title = t('errNotifyTitle')
   } else if (form.type === 'webhook') {

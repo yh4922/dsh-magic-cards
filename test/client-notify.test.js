@@ -715,13 +715,15 @@ test('操作：试跑动作与读取运行记录；运行记录的展示行', as
   assert.deepEqual(runRows(undefined), [])
 })
 
-test('动作表单：九种动作与规格之间的往返转换', () => {
+test('动作表单：十种动作与规格之间的往返转换', () => {
   const samples = [
     { type: 'detail' },
     { type: 'link', url: 'https://example.com/{{main.id}}' },
     { type: 'link', url: 'https://example.com', target: 'sidebar' },
     { type: 'refresh' },
     { type: 'popup', popup: 'gallery' },
+    { type: 'openSession', sessionId: '{{main.list.0.id}}' },
+    { type: 'openSession', sessionId: 'session-1' },
     { type: 'session', prompt: '看看这张卡片：{{main.price}}' },
     { type: 'notify', title: '价格变化', desktop: true },
     { type: 'notify', title: '降价了', body: '现在是 ¥{{main.price}}', level: 'ok', desktop: false },
@@ -738,7 +740,7 @@ test('动作表单：九种动作与规格之间的往返转换', () => {
     assert.deepEqual(actionFormErrors(form), {}, `${action.type} 的示例没有校验错误`)
     assert.deepEqual(Object.keys(form), Object.keys(emptyActionForm()), '各类型的表单字段集合相同，切换类型不丢已填的内容')
   }
-  assert.deepEqual([...new Set(samples.map(item => item.type))], ACTION_TYPES, '九种动作都覆盖到')
+  assert.deepEqual([...new Set(samples.map(item => item.type))], ACTION_TYPES, '十种动作都覆盖到')
 
   // 新建的动作（没有原来的规格）
   assert.deepEqual(formToAction({ ...emptyActionForm('notify'), title: ' 标题 ' }), { type: 'notify', title: '标题', desktop: true })

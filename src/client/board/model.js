@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 16:15:00
  * @FilePath: /src/client/board/model.js
  */
-import { COLORS, POPUP_ID_RE, SKINS } from '../../shared/spec.js'
+import { COLORS, POPUP_ID_RE, SESSION_ID_RE, SKINS } from '../../shared/spec.js'
 import { renderDeep } from '../../shared/template.js'
 import { safeHref, toText, toTime } from '../widgets/calc.js'
 import { imageSlides } from '../widgets/imageModel.js'
@@ -269,7 +269,7 @@ export const SANDBOX_CLICK_TYPES = Object.freeze(['detail', 'popup', 'refresh'])
 /**
  * 沙箱发来一个动作请求（已经过 widgets/htmlModel.js 的 frameAct 白名单）之后，页面该做什么。
  *
- * 沙箱里无论如何都不能触发 link、session、notify、webhook、email、command：
+ * 沙箱里无论如何都不能触发 link、openSession、session、notify、webhook、email、command：
  * 中转层与父页面能判断最近有没有真实的用户手势（navigator.userActivation，见 widgets/htmlModel.js），没有手势的请求到不了这里；
  * 但激活状态会保持几秒，窗口之内页面脚本可以自己发消息，谁也分辨不了某一条具体的消息是不是那次点击发的。一旦允许，
  * AI 写的页面就能搭着用户的一次点击把数据带出去（link 的地址、webhook / email 的内容里都能拼数据）或执行命令。
@@ -315,8 +315,8 @@ export function sandboxPlan (act, { origin, card, overlay = null } = {}) {
 /**
  * 宿主的点击 / 执行动作接口返回之后，页面该做什么（纯函数）
  * @param {unknown} result POST /cards/:id/click 或 /actions/run 的结果
- * @returns {{ do: 'detail' } | { do: 'refresh' } | { do: 'popup', id: string } | { do: 'link', url: string, target: 'browser' | 'sidebar' } | { do: 'auth', message: string } | { do: 'session', session: object, message: string } | { do: 'result', ok: boolean, message: string } | { do: 'invalid', reason: 'link' | 'shape' }}
- * detail / refresh / popup / link 由页面执行；auth 表示这个动作还没授权，要打开授权对话框；
+ * @returns {{ do: 'detail' } | { do: 'refresh' } | { do: 'popup', id: string } | { do: 'open-session', sessionId: string } | { do: 'link', url: string, target: 'browser' | 'sidebar' } | { do: 'auth', message: string } | { do: 'session', session: object, message: string } | { do: 'result', ok: boolean, message: string } | { do: 'invalid', reason: 'link' | 'shape' }}
+ * detail / refresh / popup / open-session（打开一个已有的会话）/ link 由页面执行；auth 表示这个动作还没授权，要打开授权对话框；
  * session 表示宿主为这次动作开了会话，页面要跳过去（或把没发出去的首条消息交到用户手里）；result 是宿主已经执行完的结果；
  * invalid 表示返回的内容用不了（链接不是 http / https，或结构不认识）
  */
@@ -331,6 +331,10 @@ export function clickOutcome (result) {
     if (result.client.type === 'refresh') return { do: 'refresh' }
     if (result.client.type === 'popup') {
       return typeof result.client.popup === 'string' && POPUP_ID_RE.test(result.client.popup) ? { do: 'popup', id: result.client.popup } : { do: 'invalid', reason: 'shape' }
+    }
+    if (result.client.type === 'openSession') {
+      const { sessionId } = result.client
+      return typeof sessionId === 'string' && SESSION_ID_RE.test(sessionId) ? { do: 'open-session', sessionId } : { do: 'invalid', reason: 'shape' }
     }
     if (result.client.type === 'link') {
       // 地址来自卡片规格与抓取到的数据，只放行 http / https

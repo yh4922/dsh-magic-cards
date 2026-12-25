@@ -11,6 +11,7 @@ import { widgetHit } from '../widgets/Slot.jsx'
 import { CardSlot } from './Card.jsx'
 import { dragCancel, dragEnd, dragMove, dragPreview, startDrag } from './drag.js'
 import { GRID_STYLE, gridMetrics } from './geometry.js'
+import { rowWhere, VIEW_BASE } from './popupModel.js'
 
 /** 在这些元素上按下不触发拖拽，交给它们自己处理点击 */
 const INTERACTIVE = 'button, a, input, textarea, select, label, summary, [role="button"], [contenteditable=""], [contenteditable="true"], [data-no-drag]'
@@ -45,6 +46,18 @@ function hitsGrip (event, el) {
   if (event.target.closest('.mc-grip')) return true
   const rect = el.getBoundingClientRect()
   return event.clientX >= rect.right - GRIP_ZONE && event.clientY >= rect.bottom - GRIP_ZONE
+}
+
+/**
+ * 这次按下是不是落在卡片内滚动区的滚动条上：那是在滚动，不能当成拖卡片
+ * @param {{ target: Element, clientX: number }} event
+ * @returns {boolean}
+ */
+function hitsScrollbar (event) {
+  const el = event.target
+  // 滚动条不是独立的节点，按在上面时事件目标就是滚动容器本身；没有滚动条时 offsetWidth 与 clientWidth 只差边框
+  if (!(el.offsetWidth - el.clientWidth - el.clientLeft * 2 > 0)) return false
+  return event.clientX >= el.getBoundingClientRect().left + el.clientLeft + el.clientWidth
 }
 
 /**
@@ -195,6 +208,7 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     const el = event.target.closest?.('[data-card-id]')
     if (!grid || !el || !grid.contains(el)) return
     if (event.target.closest(INTERACTIVE)) return
+    if (hitsScrollbar(event)) return
     const grip = hitsGrip(event, el)
     const { entries: list, canDrag: enabled } = latest.current
     // 不能调整布局时缩放手柄不起作用，也不当成点击卡片
@@ -329,10 +343,10 @@ export function Grid ({ store, actions, tracker, entries, draft, label, canDrag,
     if (kind === 'restore') actions.setHidden(id, false)
     else if (kind === 'auth') actions.openAuth(id)
     else if (kind === 'secret') actions.openSecret(id, act.getAttribute('data-key') ?? undefined)
-    else if (kind === 'widget') {
-      // 按钮组件，或任何带动作的组件包成的可点击区域；点在区域里的链接、翻页按钮上时由它们自己处理，不算点了这个组件
+    else if (kind === 'widget' || kind === 'row') {
+      // 按钮组件、任何带动作的组件包成的可点击区域，或列表里可点的一行；点在区域里的链接、翻页按钮上时由它们自己处理，不算点了这个组件
       const hit = widgetHit(event.target)
-      if (hit) busyWhile(el, id, actions.pressButton(id, hit.index))
+      if (hit) busyWhile(el, id, hit.row === undefined ? actions.pressButton(id, hit.index) : actions.pressRow(id, rowWhere(VIEW_BASE, hit.index), hit.row))
     }
     // 可拖拽的网格里「点击卡片」是在指针松开时判定的（没拖动才算）；固定模式没有那条路，在这里接
     else if (fixed && !kind && !event.target.closest(INTERACTIVE)) {

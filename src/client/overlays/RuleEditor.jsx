@@ -47,7 +47,7 @@ function actionName (type) {
  * 一个动作的表单：类型下拉 + 该类型的字段
  * @param {{ form: ReturnType<typeof emptyActionForm>, onChange: (form: object) => void, errors: Record<string, string>, prefix: string, label: string, granted?: boolean, rule?: boolean, popups?: Array<{ value: string, label: string }>, hasPopups?: boolean }} props
  * errors 的键是「prefix.字段名」；label 是类型下拉的名称；granted 为真表示这个动作（已保存的内容）已经授权过，不必再提示「保存后需要授权」。
- * rule 为真表示这是告警规则里的动作：规则由宿主在后台触发，页面端动作（打开详情、打开链接、刷新卡片、打开弹窗）不会执行，所以类型下拉里不提供；
+ * rule 为真表示这是告警规则里的动作：规则由宿主在后台触发，页面端动作（打开详情、打开链接、刷新卡片、打开弹窗、打开会话）不会执行，所以类型下拉里不提供；
  * 已有规格里带着的照原样只读显示并说明原因，用户可以换成别的类型或删掉它。
  * popups 是「打开弹窗」可选的弹窗（settingsModel.js 的 popupSelectOptions），hasPopups 表示这张卡片有没有弹窗：
  * 一个都没有时「打开弹窗」列在下拉里但不能选，选项上直接写明用「让 AI 修改」添加。只有「点击卡片时」的表单会给这两个属性。
@@ -108,6 +108,7 @@ export function ActionFields ({ form, onChange, errors, prefix, label, granted =
         </div>
       )}
       {!granted && AUTH_ACTION_TYPES.includes(form.type) && <p className='mc-sub mc-s12 mc-p0 mc-row'><Icon name='lock' size={12} />{t('authAfterSave')}</p>}
+      {form.type === 'openSession' && !clickOnly && input('sessionId', 'fieldSessionId', { mono: true, placeholder: 'session-…', hint: 'sessionIdHint' })}
       {form.type === 'link' && !clickOnly && (
         <>
           {input('url', 'fieldLinkUrl', { mono: true, inputMode: 'url', placeholder: 'https://' })}

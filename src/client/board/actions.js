@@ -214,6 +214,8 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
         return refresh(id)
       case 'popup':
         return openPopup(id, outcome.id)
+      case 'open-session':
+        return openExistingSession(outcome.sessionId)
       case 'link': {
         let inSidebar = false
         // 看板里一律开新窗口；面板里动作写明 sidebar 才用右侧栏的浏览器
@@ -333,6 +335,21 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
+   * 点击列表里的一行（feed 的行级动作）。与点击组件是同一条执行路径，只是多告诉宿主是哪一行；
+   * 跳去哪个会话由宿主按当前数据展开后给出，页面不自己拼
+   * @param {string} id
+   * @param {string} where 行级动作的位置：view.children.<下标>.rowAction 或 popups.<弹窗id>.view.children.<下标>.rowAction
+   * @param {string} row 这一行的 id
+   * @returns {Promise<boolean>}
+   */
+  async function pressRow (id, where, row) {
+    const entry = store.getEntry(id)
+    // 规格刚被改过、这个位置上已经没有行级动作了：什么都不做，界面随后会更新
+    if (!entry || !actionAt(entry.card, where)?.action) return false
+    return execute(id, () => api.runAction(id, where, row))
+  }
+
+  /**
    * 点击卡片正文里的组件
    * @param {string} id
    * @param {number} index 组件在 view.children 里的下标
@@ -384,7 +401,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
    * @returns {boolean}
    */
   function replacesOverlay (id, outcome) {
-    if (outcome.do === 'detail' || outcome.do === 'popup' || outcome.do === 'session') return true
+    if (['detail', 'popup', 'session', 'open-session'].includes(outcome.do)) return true
     return outcome.do === 'refresh' && hasAiSource(store.getEntry(id)?.card)
   }
 
@@ -931,6 +948,22 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
   }
 
   /**
+   * 打开一个已有的会话（openSession 动作）。先看它还在不在：已归档或不存在时说明一声，留在看板上，不切走主区。
+   * 判断不了时照常尝试打开
+   * @param {string} sessionId
+   * @returns {Promise<boolean>}
+   */
+  async function openExistingSession (sessionId) {
+    let state = 'unknown'
+    try { state = await host.sessionState(sessionId) } catch {}
+    if (state === 'archived' || state === 'missing') {
+      toast(t(state === 'archived' ? 'sessionArchived' : 'sessionMissing'))
+      return false
+    }
+    return openSession(sessionId)
+  }
+
+  /**
    * 请求「让 AI 修改」：弹出小输入框
    * @param {string} id
    */
@@ -942,6 +975,7 @@ export function createBoardActions ({ store, api = defaultApi, undo = createUndo
     activate,
     pressButton,
     pressWidget,
+    pressRow,
     openPopup,
     sandboxAct,
     testAction,

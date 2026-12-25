@@ -367,10 +367,10 @@ test('规则编辑器：且 / 或组合、连续失败、持续满足、内容�
   assert.ok(editing.includes('aria-label="冷却时间" value="0"/>'), '动作与冷却时间照常可以改')
 })
 
-test('动作表单：九种类型各自的字段；需要授权的类型就地提示；内容只当纯文本', () => {
+test('动作表单：十种类型各自的字段；需要授权的类型就地提示；内容只当纯文本', () => {
   const fields = (action, errors = {}) => renderToStaticMarkup(createElement(ui.ActionFields, { form: ui.actionToForm(action), onChange: noop, errors, prefix: 'click', label: '点击卡片时' }))
   const detail = fields({ type: 'detail' })
-  assert.equal(count(detail, '<option '), 9)
+  assert.equal(count(detail, '<option '), 10)
   assert.equal(detail.includes('<input'), false, '打开详情没有要填的')
   assert.equal(detail.includes('引用卡片的数据'), false)
 
@@ -417,5 +417,5 @@ test('动作表单：九种类型各自的字段；需要授权的类型就地�
   // 规格比页面新：不认识的类型列在下拉里，不丢
   const future = fields({ type: 'sms', to: '10086' })
   assert.ok(future.includes('<option value="sms" selected="">sms</option>'))
-  assert.equal(count(future, '<option '), 10)
+  assert.equal(count(future, '<option '), 11)
 })

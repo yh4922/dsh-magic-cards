@@ -4,7 +4,7 @@
  * @Date: 2026-12-24 16:40:00
  * @FilePath: /src/client/board/Card.jsx
  */
-import { memo, useCallback, useSyncExternalStore } from 'react'
+import { memo, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ErrorBoundary } from '../ErrorBoundary.jsx'
 import { useCardBusy, useCardEntry } from '../hooks.js'
 import { t } from '../i18n.js'
@@ -16,7 +16,7 @@ import { dateTimeText, toText } from '../widgets/calc.js'
 import { HtmlView } from '../widgets/HtmlView.jsx'
 import { Cover } from '../widgets/Image.jsx'
 import { vettedSlides } from '../widgets/imageModel.js'
-import { isClickable, WidgetSlot } from '../widgets/Slot.jsx'
+import { isClickable, isRowClickable, LIST_TYPES, WidgetSlot } from '../widgets/Slot.jsx'
 import { cardClassName, cardFlags, cardStyle, latestAt, renderChildren } from './model.js'
 import { useInView } from './viewport.js'
 
@@ -93,6 +93,60 @@ function HtmlSlot ({ card, runtime, hidden }) {
 }
 
 /**
+ * 内容比正文区高出这么多像素才开始滚动。小卡片里数字的行高、可点击区域的外扩常会多出几个像素，
+ * 那点高度本来就看不出被裁，为它冒出一条滚动条反而难看
+ */
+const SCROLL_SLACK = 8
+
+/**
+ * 正文里的组件比正文区高出多少像素。不直接用 scrollHeight 的差：大号数字的行高比字形矮，
+ * 字形上下溢出的那几像素也会算进去，一行高的小卡片就会平白冒出滚动条。所以按每个组件自己的盒子量，
+ * 只有组件被压缩、里面的内容明显超出它的盒子时才把超出的部分加上
+ * @param {HTMLElement} node 正文区，此刻处于不滚动的排版
+ * @returns {number}
+ */
+function overflowOf (node) {
+  // 绝大多数卡片在这里就结束了，不用逐个量
+  if (node.scrollHeight - node.clientHeight <= SCROLL_SLACK) return 0
+  let bottom = 0
+  for (const child of node.children) {
+    const inner = child.scrollHeight - child.clientHeight
+    bottom = Math.max(bottom, child.getBoundingClientRect().bottom + (inner > SCROLL_SLACK && !/auto|scroll/.test(getComputedStyle(child).overflowY) ? inner : 0))
+  }
+  return bottom - node.getBoundingClientRect().bottom
+}
+
+/**
+ * 卡片正文。谁来滚动分两种情况：
+ * 只有一个列表类组件时，由列表自己滚动（样式表按 .one 处理），上面的数值、说明留在原处；
+ * 其余情况、或列表被别的组件挤得只剩一条缝时，由正文区滚动，列表按内容撑开——任何时候都只有一条滚动条。
+ * 正文区要不要滚动得量过才知道：没超出时不设标记，排版、光晕、图表撑满都与不能滚动时完全一样，滚轮也照常滚看板
+ * @param {{ lists: number, measure: boolean, children: any }} props lists 是列表类组件的个数；measure 为假时不滚动（自定义内容的 iframe 自己会滚）
+ */
+function CardContent ({ lists, measure, children }) {
+  const ref = useRef(null)
+  const check = useCallback(() => {
+    const node = ref.current
+    if (!node) return
+    // 先回到不滚动的排版再量，不然量到的是上一次的结果；量完之前不会绘制，用户看不到中间状态
+    const top = node.scrollTop
+    node.removeAttribute('data-scroll')
+    if (overflowOf(node) <= SCROLL_SLACK) return
+    node.setAttribute('data-scroll', '')
+    if (top > 0) node.scrollTop = top
+  }, [])
+  // 数据更新后内容高度可能变了：每次渲染都重新量
+  useLayoutEffect(() => { if (measure) check() })
+  useLayoutEffect(() => {
+    if (!measure || typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(check)
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [measure, check])
+  return <div ref={ref} className={lists === 1 ? 'mc-cb one' : 'mc-cb'}>{children}</div>
+}
+
+/**
  * 卡片本体
  * @param {{ entry: { card: any, runtime: any }, layout: { x: number, y: number, w: number, h: number }, inView: boolean, menuOpen: boolean, busy?: boolean, observe?: (node: Element | null) => unknown, projectName?: string | null, projectGone?: boolean }} props
  * busy 为真表示这张卡片正在「立即刷新」：打上 data-busy（和动作执行期间的忙碌标记是同一个样式），请求结束后摘掉
@@ -119,14 +173,14 @@ function CardBody ({ entry, layout, inView, menuOpen, busy, observe, projectName
   // 待授权的卡片在底部给一个明确的按钮（设计稿如此）：标题栏上的标签只是状态标记，不像能点的东西
   const askAuth = flags.pending && !flags.hidden && !contentAsksAuth(card, runtime, children)
   const body = (rest.length > 0 || isHtml) && (
-    <div className='mc-cb'>
+    <CardContent lists={rest.filter(({ item }) => LIST_TYPES.includes(item.type)).length} measure={!isHtml}>
       {isHtml && <HtmlSlot card={card} runtime={runtime} hidden={flags.hidden} />}
       {/*
         index 是组件在 view.children 里的位置：带动作的组件（和按钮）靠它告诉宿主要执行哪个动作。
         铺满卡片的底图不在这里（它不包成可点击区域：整张卡片都是它，点它就是点卡片，用卡片的点击动作）
       */}
-      {rest.map(({ item, index }) => <WidgetSlot key={index} item={item} index={index} ctx={ctx} clickable={!flags.hidden && isClickable(card.view.children[index])} />)}
-    </div>
+      {rest.map(({ item, index }) => <WidgetSlot key={index} item={item} index={index} ctx={ctx} clickable={!flags.hidden && isClickable(card.view.children[index])} rowClickable={!flags.hidden && isRowClickable(card.view.children[index])} />)}
+    </CardContent>
   )
   return (
     <article className={className} style={cardStyle(flags, layout)} aria-label={title || undefined} data-card-id={card.id} tabIndex={0} ref={observe} {...busyMark}>

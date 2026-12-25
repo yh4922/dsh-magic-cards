@@ -91,22 +91,34 @@ export function widgetWhere (base, index) {
   return `${base}.children.${index}.action`
 }
 
-const WIDGET_WHERE_RE = /^(?:view|popups\.([a-z][a-z0-9_-]{0,31})\.view)\.children\.(\d+)\.action$/
+/**
+ * 一个组件的行级动作（feed 的 rowAction）在规格里的位置。点的是哪一行另外用行的 id 告诉宿主
+ * @param {string} base VIEW_BASE（卡片正文）或 popupBase(id)（弹窗）
+ * @param {number} index 组件在 children 里的下标
+ * @returns {string}
+ */
+export function rowWhere (base, index) {
+  return `${base}.children.${index}.rowAction`
+}
+
+const WIDGET_WHERE_RE = /^(?:view|popups\.([a-z][a-z0-9_-]{0,31})\.view)\.children\.(\d+)\.(action|rowAction)$/
 
 /**
  * 把组件动作的位置拆开
  * @param {unknown} where
- * @returns {{ popupId: string | null, index: number } | null} popupId 为 null 表示卡片正文；不是组件动作的位置时返回 null
+ * @returns {{ popupId: string | null, index: number, row?: true } | null} popupId 为 null 表示卡片正文；row 为真表示行级动作；不是组件动作的位置时返回 null
  */
 export function parseWidgetWhere (where) {
   const match = typeof where === 'string' ? WIDGET_WHERE_RE.exec(where) : null
-  return match ? { popupId: match[1] ?? null, index: Number(match[2]) } : null
+  if (!match) return null
+  const at = { popupId: match[1] ?? null, index: Number(match[2]) }
+  return match[3] === 'rowAction' ? { ...at, row: true } : at
 }
 
 /**
  * 按位置找到规格里的那个组件和它的动作
  * @param {any} card
- * @param {unknown} where widgetWhere 给出的位置
+ * @param {unknown} where widgetWhere / rowWhere 给出的位置
  * @returns {{ child: Record<string, any>, action: Record<string, any> | null } | null} 位置不对、弹窗或组件不存在时返回 null
  */
 export function actionAt (card, where) {
@@ -115,7 +127,8 @@ export function actionAt (card, where) {
   const view = at.popupId === null ? card?.view : findPopup(card, at.popupId)?.view
   const child = isObject(view) && view.type === 'stack' && Array.isArray(view.children) ? view.children[at.index] : null
   if (!isObject(child)) return null
-  return { child, action: isObject(child.action) ? child.action : null }
+  const action = at.row === true ? child.rowAction : child.action
+  return { child, action: isObject(action) ? action : null }
 }
 
 /**

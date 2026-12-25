@@ -215,11 +215,12 @@ export function clickCard (id) {
 /**
  * 执行（试跑）规格里某个位置上的动作
  * @param {string} id
- * @param {string} where 动作的位置，如 onClick、rules.r1.actions.0、view.children.2.action
+ * @param {string} where 动作的位置，如 onClick、rules.r1.actions.0、view.children.2.action、view.children.2.rowAction
+ * @param {string} [row] 行级动作（rowAction）被点的那一行的 id。只传 id 不传序号：列表随时会重新排序，按序号找会点到别的行
  * @returns {Promise<{ client?: object, ok?: boolean, pending?: boolean, message?: string }>}
  */
-export function runAction (id, where) {
-  return request(cardPath(id, '/actions/run'), { body: { where } })
+export function runAction (id, where, row) {
+  return request(cardPath(id, '/actions/run'), { body: row === undefined ? { where } : { where, row } })
 }
 
 /**
